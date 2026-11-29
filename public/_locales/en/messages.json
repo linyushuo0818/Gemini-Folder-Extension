@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Chat Organizer & Prompt Manager",
+    "description": "Extension name displayed in Chrome Web Store and browser UI (max 75 chars)."
+  },
+  "extDescription": {
+    "message": "Organize Gemini chats into folders & projects with a / prompt library. Local-first privacy and optional Google Drive sync.",
+    "description": "Short extension description displayed in Chrome Web Store (max 132 chars)."
+  }
+}

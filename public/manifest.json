@@ -1,9 +1,10 @@
 {
     "manifest_version": 3,
-    "name": "Projects for Gemini™: Projects and Prompt Manager",
+    "default_locale": "en",
+    "name": "__MSG_extName__",
     "version": "3.0.0",
     "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq+VR+mj2lbAo/yaXTqVExty6pVagMgsV6RgFO3qwsJa4JbN8SHjznCjdCV5VzSRGdrEZrKsl9rBWl+ETZhYxRVlCVXTpWRTke/rndzZturEvekgE9fqnKRAcN5zqKREylrmbrsnEtEATPTO4/mdqLSF4FZIva9GfsSLoUQCJGmAZXBgHRIcObUD5CbFIpuuRtOTG+gIC5TCmomrcwH8N4ckbJBMrbEAHq6oHrmFajqgex1wetuCGj04xdDVz/0mMIuw8muX4o+EnzDKSsq1O/mpjI4uhO15p2LCmcUv8SqJl2otl1cBinLgqssEdGADMGOLMq4QVUA+AYyEbebbRXwIDAQAB",
-    "description": "Group Gemini chats into Projects, manage prompts, and optionally sync across browsers via Google Drive.",
+    "description": "__MSG_extDescription__",
     "permissions": [
         "storage",
         "identity"
@@ -24,7 +25,7 @@
         }
     ],
     "action": {
-        "default_title": "Projects for Gemini™: Projects and Prompt Manager",
+        "default_title": "__MSG_extName__",
         "default_icon": {
             "16": "icons/icon-16.png",
             "32": "icons/icon-32.png",

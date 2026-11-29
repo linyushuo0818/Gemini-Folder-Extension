@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — チャットフォルダ整理・プロンプト管理",
+    "description": "Extension name in Japanese."
+  },
+  "extDescription": {
+    "message": "Gemini のチャットをフォルダ・プロジェクトで整理し、/ プロンプトライブラリで素早く呼び出し。ローカル優先のプライバシー保護と任意の Google Drive 同期に対応。",
+    "description": "Short description in Japanese."
+  }
+}

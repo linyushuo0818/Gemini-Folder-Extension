@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Chat-Ordner & Prompt-Manager",
+    "description": "Extension name in German."
+  },
+  "extDescription": {
+    "message": "Ordne Gemini-Chats in Ordnern & Projekten mit /-Prompt-Bibliothek. Lokal & privat, optional mit Google-Drive-Sync.",
+    "description": "Short description in German."
+  }
+}

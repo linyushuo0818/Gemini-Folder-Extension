@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Thư mục Chat & Quản lý Prompt",
+    "description": "Extension name in Vietnamese."
+  },
+  "extDescription": {
+    "message": "Sắp xếp chat Gemini vào thư mục & dự án kèm thư viện prompt /. Ưu tiên lưu trữ cục bộ riêng tư, tùy chọn đồng bộ Google Drive.",
+    "description": "Short description in Vietnamese."
+  }
+}

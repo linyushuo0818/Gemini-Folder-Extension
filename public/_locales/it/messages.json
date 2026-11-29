@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Cartelle Chat e Gestore Prompt",
+    "description": "Extension name in Italian."
+  },
+  "extDescription": {
+    "message": "Organizza le chat di Gemini in cartelle e progetti con libreria prompt /. Privacy locale e sincronizzazione opzionale su Drive.",
+    "description": "Short description in Italian."
+  }
+}

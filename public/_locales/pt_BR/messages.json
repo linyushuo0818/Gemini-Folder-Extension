@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Pastas de Chats e Prompts",
+    "description": "Extension name in Brazilian Portuguese."
+  },
+  "extDescription": {
+    "message": "Organize chats do Gemini em pastas e projetos com biblioteca de prompts /. Privacidade local e sincronização opcional no Drive.",
+    "description": "Short description in Brazilian Portuguese."
+  }
+}

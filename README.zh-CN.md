@@ -1,6 +1,6 @@
-# Projects for Gemini™: Projects and Prompt Manager
+# Projects & Folders for Gemini™ — 文件夹分组与提示词管理
 
-给 Gemini 添加本地 Projects 和 Prompt Library。
+为 Gemini 侧边栏添加项目文件夹与 `/` 提示词库，本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。
 
 [English](README.md) | 简体中文
 
@@ -63,14 +63,14 @@ Gemini Projects 主要面向 Chrome 和 Chromium 内核浏览器。
 ## 隐私
 
 - Projects 和提示词默认仅保存在浏览器本地扩展存储（`chrome.storage.local`）中；未连接 Google Drive 时不会发起任何云同步网络请求。
-- 可选的 **Google Drive 同步**（默认关闭，需手动授权）仅请求最小权限范围 `drive.appdata`，通过 Google OAuth 将单个同步文件（`gemini-projects-sync-v1.json`）保存在你自己的 Google Drive 隐藏应用数据目录（`appDataFolder`）中。连接时，扩展会通过同一 `drive.appdata` 权限下的 Google Drive `about` 接口读取你的 Google 账号邮箱（不请求额外权限），并**仅保存在本地** `gp_drive_auth_v1` 中作为 OAuth `login_hint`，以保证多账号环境下的静默续签可靠性；该邮箱绝不会写入 Drive 同步数据或导出备份。扩展无法访问你的普通网盘文件，断开连接会清除本地授权令牌和 `login_hint`，不会删除本地或云端数据。
+- 可选的 **Google Drive 同步**（默认关闭，需手动授权）仅请求最小权限范围 `drive.appdata`，通过 Google OAuth 将单个同步文件（`gemini-projects-sync-v1.json`）保存在你自己的 Google Drive 隐藏应用数据目录（`appDataFolder`）中。连接时，扩展会通过同一 `drive.appdata` 权限下的 Google Drive `about` 接口读取你的 Google 账号邮箱（不请求额外权限），保存在本地 `gp_drive_auth_v1` 中，并仅在静默续签时将其作为 `login_hint` 直接发送给 Google 官方 OAuth 端点（`accounts.google.com`），以保证多账号环境下的静默续签可靠性；该邮箱绝不会发送给第三方服务器，也不会写入 Drive 同步数据或导出备份。扩展无法访问你的普通网盘文件，断开连接会清除本地授权令牌和 `login_hint`，不会删除本地或云端数据。
 - 未归属的普通聊天记录、侧边栏折叠状态、提示词使用统计以及 Google Drive 授权令牌与同步元数据均不会写入 **Google Drive 同步**内容；本地 JSON 备份会导出本地 Projects 与 Prompts 数据（包含本地偏好设置与使用统计），同时严格排除授权令牌和同步元数据。
 - 扩展不连接任何第三方后端服务；启用 Google Drive 同步时数据直接在你的浏览器与 Google 官方接口间传输。
 - 扩展对从 Google API 接收信息的使用与传输遵守《[Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy)》（包括 Limited Use 有限使用要求）；Google Drive 存储与 Gemini 网站上的账号行为均以 Google 的相关政策为准。
 
 ## 构建与打包
 
-依次运行 `npm ci`、`npm run lint` 和 `npm run package:store`。打包使用 Node.js，macOS/Linux 需要系统 `zip` 工具，Windows 使用 PowerShell。发布 ZIP 只包含清单引用的运行脚本和图标，不包含 source map、未使用的历史脚本、个人数据或开发笔记。生成文件保存在 `release/`，不提交到源码仓库。
+依次运行 `npm ci`、`npm run lint`，再根据用途选择打包命令：手动解压加载（`Load unpacked`）请运行 `npm run package:github`（保留固定公钥 `key` 以匹配已配置的 Google Drive OAuth 重定向 ID）；上传 Chrome Web Store / Edge 商店请运行 `npm run package:store`（自动剔除 `key`）。打包使用 Node.js，macOS/Linux 需要系统 `zip` 工具，Windows 使用 PowerShell。发布 ZIP 仅包含清单引用的运行脚本、图标与 `_locales` 多语言文件，会核验最终归档条目清单并对文本/JSON/PNG 元数据执行常见隐私模式扫描（拦截本地路径、邮箱、私钥、常见密钥前缀与 `sourceMappingURL`），排除 source map、隐藏文件与开发笔记。生成文件保存在 `release/`，不提交到源码仓库。
 
 ## 当前版本
 

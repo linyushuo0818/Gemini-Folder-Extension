@@ -1,6 +1,6 @@
-# Projects for Gemini™: Projects and Prompt Manager
+# Projects & Folders for Gemini™ — Chat Organizer & Prompt Manager
 
-Add local project folders and a Prompt Library to Gemini.
+Organize Gemini chats into folders & projects with a `/` Prompt Library, local-first privacy, and optional Google Drive sync.
 
 English | [简体中文](README.zh-CN.md)
 
@@ -63,14 +63,14 @@ Gemini Projects is built for Chrome and other Chromium-based browsers.
 ## Privacy
 
 - Projects and prompts are stored locally in your browser's extension storage (`chrome.storage.local`) by default, with zero network requests unless you opt in to Google Drive Sync.
-- **Google Drive Sync** (optional, off by default) uses Google OAuth (`chrome.identity.launchWebAuthFlow`) with the narrow `drive.appdata` scope to store a single sync file (`gemini-projects-sync-v1.json`) inside your private, hidden Google Drive `appDataFolder`. When connected, the extension reads your Google account email from Google Drive's `about` endpoint (using the same `drive.appdata` scope, with no extra permissions) and stores it **locally only** in `gp_drive_auth_v1` as an OAuth `login_hint` for reliable multi-account silent token renewal; it is never written to Drive sync data or exported backups. The extension cannot see or access your regular Google Drive files, and disconnecting Google Drive clears the local auth token and `login_hint` without deleting your local or Drive data.
+- **Google Drive Sync** (optional, off by default) uses Google OAuth (`chrome.identity.launchWebAuthFlow`) with the narrow `drive.appdata` scope to store a single sync file (`gemini-projects-sync-v1.json`) inside your private, hidden Google Drive `appDataFolder`. When connected, the extension reads your Google account email from Google Drive's `about` endpoint (using the same `drive.appdata` scope, with no extra permissions), stores it locally in `gp_drive_auth_v1`, and passes it directly to Google's OAuth endpoint (`accounts.google.com`) as `login_hint` during silent token renewal for multi-account reliability; it is never sent to any third-party server or written to Drive sync data or exported backups. The extension cannot see or access your regular Google Drive files, and disconnecting Google Drive clears the local auth token and `login_hint` without deleting your local or Drive data.
 - Unassigned chat history, sidebar collapse preferences, prompt usage statistics, and Google Drive auth tokens/metadata are never included in Google Drive sync payloads. Local JSON backups export your local Projects and Prompts data (including local preferences and prompt usage statistics), while strictly excluding auth tokens and sync metadata.
 - No third-party backend is used; when Google Drive Sync is connected, the extension communicates directly between your browser and Google's APIs.
 - The extension's use and transfer to any other app of information received from Google APIs will adhere to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. Google's policies also govern your Google Drive storage and Gemini account activity.
 
 ## Build and Package
 
-Run `npm ci`, `npm run lint`, and `npm run package:store` in that order. Packaging uses Node.js and the system `zip` utility on macOS and Linux, or PowerShell on Windows. The ZIP contains only the runtime files listed in the manifest, keeping source maps, unused legacy scripts, personal data, and development notes outside the archive. Generated files stay in `release/`, outside version control.
+Run `npm ci`, `npm run lint`, and `npm run package:github` to build a ZIP for manual `Load unpacked` installation (retaining the pinned public extension `key` required for the configured Google Drive OAuth redirect URI), or `npm run package:store` for Chrome Web Store / Edge Add-ons submissions (which strips `key`). Packaging uses Node.js and the system `zip` utility on macOS and Linux, or PowerShell on Windows. The ZIP allowlists only the runtime files and `_locales` translations referenced by the manifest, verifies the final archive entry list, scans text/JSON/PNG metadata for common accidental leaks (local home paths, emails, private keys, tokens, and `sourceMappingURL`), and excludes source maps, dotfiles, and development notes. Generated files stay in `release/`, outside version control.
 
 ## Changelog
 

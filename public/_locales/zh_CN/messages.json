@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — 文件夹分组与提示词管理",
+    "description": "Extension name in Simplified Chinese."
+  },
+  "extDescription": {
+    "message": "为 Gemini 侧边栏添加彩色项目文件夹与 / 提示词库。支持拖拽整理对话、本地优先隐私存储，以及可选 Google Drive 跨浏览器同步。",
+    "description": "Short description in Simplified Chinese."
+  }
+}

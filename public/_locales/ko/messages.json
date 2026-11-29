@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — 채팅 폴더 정리 및 프롬프트 관리",
+    "description": "Extension name in Korean."
+  },
+  "extDescription": {
+    "message": "Gemini 채팅을 폴더와 프로젝트로 정리하고 / 프롬프트 라이브러리를 사용하세요. 로컬 우선 개인정보 보호 및 선택적 Google Drive 동기화 지원.",
+    "description": "Short description in Korean."
+  }
+}
