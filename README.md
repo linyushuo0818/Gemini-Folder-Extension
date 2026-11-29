@@ -74,6 +74,12 @@ Run `npm ci`, `npm run lint`, and `npm run package:github` to build a ZIP for ma
 
 ## Changelog
 
+### v3.0.1
+
+- Added Chrome Web Store multi-language extension metadata (`_locales/`) across 9 locales (`en`, `zh_CN`, `zh_TW`, `pt_BR`, `de`, `ko`, `ja`, `vi`, `it`) with updated **Projects & Folders for Gemini™** naming and summary.
+- Hardened store and GitHub release packaging with `_locales/` validation, clean staging resets, exact ZIP entry verification, and automated leak sanitization checks across scripts, JSON, and PNG metadata.
+- Clarified privacy documentation for Google Drive Sync `login_hint` silent token renewal and manual source-build instructions.
+
 ### v3.0.0
 
 - Added optional **Google Drive Sync** (`appDataFolder`) for cross-device and cross-browser syncing of Projects, project chat assignments, and the Prompt Library across Chrome, Edge, Brave, Aside, Arc, and other Chromium browsers (pure local-only by default).

@@ -74,6 +74,12 @@ Gemini Projects 主要面向 Chrome 和 Chromium 内核浏览器。
 
 ## 当前版本
 
+### v3.0.1
+
+- 新增 9 语种扩展元数据本地化（`_locales/`：`en`、`zh_CN`、`zh_TW`、`pt_BR`、`de`、`ko`、`ja`、`vi`、`it`），并更新为 **Projects & Folders for Gemini™** 名称与摘要。
+- 加固商店包与 GitHub 手动加载包的打包流程：支持 `_locales/` 自动校验与打包、构建前清空旧暂存目录、核验最终 ZIP 精确条目清单，并对脚本、JSON 与 PNG 元数据执行常见隐私泄露拦截扫描。
+- 完善 Google Drive 同步 `login_hint` 静默续签隐私说明与手动源码构建指引。
+
 ### v3.0.0
 
 - 新增可选的 **Google Drive 同步**（基于私密隐藏目录 `appDataFolder`），支持在 Chrome、Edge、Brave、Aside、Arc 等多设备与跨浏览器之间同步 Projects、已归属聊天与 Prompt Library；默认纯本地运行，按需开启。
