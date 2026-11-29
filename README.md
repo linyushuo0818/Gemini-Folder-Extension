@@ -2,42 +2,6 @@
 
 Organize Gemini chats into folders & projects with a `/` Prompt Library, local-first privacy, and optional Google Drive sync.
 
-<details>
-<summary>简体中文说明（点击原地展开）</summary>
-
-<br />
-
-为 Gemini 侧边栏添加项目文件夹与 `/` 提示词库，本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。
-
-### 它是做什么的
-
-Gemini Projects 可以在 Gemini 侧边栏里添加本地项目文件夹，帮你把不同主题、课程、客户、写作、研究或长期任务相关的聊天整理到一起，不用一直在一长串历史记录里找。内置的 Prompt Library 支持保存常用提示词，并在 Gemini 输入框中通过 `/` 或 `Alt+/`（`⌥/`）快速搜索和插入。
-
-### 主要功能
-
-- 在 Gemini 侧边栏创建项目文件夹（Projects），支持置顶、编辑、删除与对话计数
-- 通过原生聊天菜单或拖拽把对话归类到项目中；从项目移除不会删除 Gemini 原对话
-- 自动标记已在手机或其他设备从 Gemini 历史记录中删除的对话（`Missing`）
-- 30 款图标，每个项目可独立选择线条（Outline）、实心（Solid）或双色（Duotone）风格及多彩/预设配色
-- 内置 `/` 提示词库：搜索、编辑、插入时保留现有草稿与选区，支持 `{{placeholder}}` 自动选中
-- 一键折叠长回复，浏览长对话更清爽
-- **本地优先存储**：默认纯本地运行，无第三方后端；支持本地 JSON 一键备份与校验恢复
-- **可选 Google Drive 同步**：点击 Projects 标题栏 `⋮` 菜单按需连接，仅使用隐藏应用目录（`appDataFolder` / `drive.appdata`），在 Chrome、Edge、Brave、Aside、Arc 等 Chromium 浏览器间同步 Projects、已归属聊天与提示词库
-
-### 安装方式
-
-- **Chrome 应用商店（推荐）**：直接前往 [Chrome Web Store](https://chromewebstore.google.com/detail/projects-for-gemini-proje/okjjhdoncledadkchbbbcddpopbbgbic) 一键安装。
-- **手动安装（GitHub Releases）**：前往 [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases/latest) 下载最新版 ZIP 并解压，打开 `chrome://extensions` 开启开发者模式后点击「加载已解压的扩展程序」选择解压目录。
-
-### 隐私说明
-
-- 所有项目和提示词默认仅保存在浏览器本地（`chrome.storage.local`），未连接 Google Drive 时不发起任何同步网络请求，不经过任何第三方服务器。
-- 可选的 Google Drive 同步仅请求 `drive.appdata` 权限，在你的 Google Drive 隐藏目录中读写单个文件 `gemini-projects-sync-v1.json`，无法访问你的普通网盘文件；连接时会在本地缓存你的 Google 账号邮箱，并仅在静默续签时作为 `login_hint` 直接发送给 Google 官方 OAuth 端点（`accounts.google.com`），绝不写入同步文件或备份。随时可点击 Disconnect 断开，不删除本地或云端数据。
-
-完整中文文档也可单独查看 [README.zh-CN.md](README.zh-CN.md) · 版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
-
-</details>
-
 ## What It Does
 
 Gemini Projects adds project folders to the Gemini sidebar. Group chats by topic, class, client, writing project, or research so you can find related conversations in one place.
