@@ -10,6 +10,21 @@ Gemini Projects 可以在 Gemini 侧边栏里添加本地项目文件夹，帮�
 
 它还带有一个本地 Prompt Library，可以保存常用提示词，并在 Gemini 输入框中快速搜索和插入。
 
+## 界面预览
+
+![Gemini 侧边栏项目文件夹与提示词库](docs/screenshots/prompt-library.png)
+
+<table>
+  <tr>
+    <td width="66%" valign="top">
+      <img src="docs/screenshots/create-project.png" alt="新建项目弹窗（图标风格与配色选择）" />
+    </td>
+    <td width="34%" valign="top">
+      <img src="docs/screenshots/google-drive-sync.png" alt="Projects 菜单中的可选 Google Drive 同步与本地备份" />
+    </td>
+  </tr>
+</table>
+
 ## 主要功能
 
 - 在 Gemini 侧边栏创建项目文件夹（Projects）

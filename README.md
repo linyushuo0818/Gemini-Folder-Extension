@@ -10,6 +10,21 @@ Gemini Projects adds project folders to the Gemini sidebar. Group chats by topic
 
 The built-in Prompt Library lets you save prompts you use often, then search for and insert them directly in Gemini's message box.
 
+## Screenshots
+
+![Projects sidebar and Prompt Library in Gemini](docs/screenshots/prompt-library.png)
+
+<table>
+  <tr>
+    <td width="66%" valign="top">
+      <img src="docs/screenshots/create-project.png" alt="Create Project modal with icon styles and color palette" />
+    </td>
+    <td width="34%" valign="top">
+      <img src="docs/screenshots/google-drive-sync.png" alt="Projects menu with optional Google Drive sync and local backup" />
+    </td>
+  </tr>
+</table>
+
 ## Key Features
 
 - Create project folders in the Gemini sidebar
