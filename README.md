@@ -2,7 +2,41 @@
 
 Organize Gemini chats into folders & projects with a `/` Prompt Library, local-first privacy, and optional Google Drive sync.
 
-English | [简体中文](README.zh-CN.md)
+<details>
+<summary>简体中文说明（点击原地展开）</summary>
+
+<br />
+
+为 Gemini 侧边栏添加项目文件夹与 `/` 提示词库，本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。
+
+### 它是做什么的
+
+Gemini Projects 可以在 Gemini 侧边栏里添加本地项目文件夹，帮你把不同主题、课程、客户、写作、研究或长期任务相关的聊天整理到一起，不用一直在一长串历史记录里找。内置的 Prompt Library 支持保存常用提示词，并在 Gemini 输入框中通过 `/` 或 `Alt+/`（`⌥/`）快速搜索和插入。
+
+### 主要功能
+
+- 在 Gemini 侧边栏创建项目文件夹（Projects），支持置顶、编辑、删除与对话计数
+- 通过原生聊天菜单或拖拽把对话归类到项目中；从项目移除不会删除 Gemini 原对话
+- 自动标记已在手机或其他设备从 Gemini 历史记录中删除的对话（`Missing`）
+- 30 款图标，每个项目可独立选择线条（Outline）、实心（Solid）或双色（Duotone）风格及多彩/预设配色
+- 内置 `/` 提示词库：搜索、编辑、插入时保留现有草稿与选区，支持 `{{placeholder}}` 自动选中
+- 一键折叠长回复，浏览长对话更清爽
+- **本地优先存储**：默认纯本地运行，无第三方后端；支持本地 JSON 一键备份与校验恢复
+- **可选 Google Drive 同步**：点击 Projects 标题栏 `⋮` 菜单按需连接，仅使用隐藏应用目录（`appDataFolder` / `drive.appdata`），在 Chrome、Edge、Brave、Aside、Arc 等 Chromium 浏览器间同步 Projects、已归属聊天与提示词库
+
+### 安装方式
+
+- **Chrome 应用商店（推荐）**：直接前往 [Chrome Web Store](https://chromewebstore.google.com/detail/projects-for-gemini-proje/okjjhdoncledadkchbbbcddpopbbgbic) 一键安装。
+- **手动安装（GitHub Releases）**：前往 [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases/latest) 下载最新版 ZIP 并解压，打开 `chrome://extensions` 开启开发者模式后点击「加载已解压的扩展程序」选择解压目录。
+
+### 隐私说明
+
+- 所有项目和提示词默认仅保存在浏览器本地（`chrome.storage.local`），未连接 Google Drive 时不发起任何同步网络请求，不经过任何第三方服务器。
+- 可选的 Google Drive 同步仅请求 `drive.appdata` 权限，在你的 Google Drive 隐藏目录中读写单个文件 `gemini-projects-sync-v1.json`，无法访问你的普通网盘文件；连接时会在本地缓存你的 Google 账号邮箱，并仅在静默续签时作为 `login_hint` 直接发送给 Google 官方 OAuth 端点（`accounts.google.com`），绝不写入同步文件或备份。随时可点击 Disconnect 断开，不删除本地或云端数据。
+
+完整中文文档也可单独查看 [README.zh-CN.md](README.zh-CN.md) · 版本更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+
+</details>
 
 ## What It Does
 
@@ -16,10 +50,10 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 <table>
   <tr>
-    <td width="66%" valign="top">
+    <td width="50%">
       <img src="docs/screenshots/create-project.png" alt="Create Project modal with icon styles and color palette" />
     </td>
-    <td width="34%" valign="top">
+    <td width="50%">
       <img src="docs/screenshots/google-drive-sync.png" alt="Projects menu with optional Google Drive sync and local backup" />
     </td>
   </tr>
@@ -89,84 +123,7 @@ Run `npm ci`, `npm run lint`, and `npm run package:github` to build a ZIP for ma
 
 ## Changelog
 
-### v3.0.1
-
-- Added Chrome Web Store multi-language extension metadata (`_locales/`) across 9 locales (`en`, `zh_CN`, `zh_TW`, `pt_BR`, `de`, `ko`, `ja`, `vi`, `it`) with updated **Projects & Folders for Gemini™** naming and summary.
-- Hardened store and GitHub release packaging with `_locales/` validation, clean staging resets, exact ZIP entry verification, and automated leak sanitization checks across scripts, JSON, and PNG metadata.
-- Clarified privacy documentation for Google Drive Sync `login_hint` silent token renewal and manual source-build instructions.
-
-### v3.0.0
-
-- Added optional **Google Drive Sync** (`appDataFolder`) for cross-device and cross-browser syncing of Projects, project chat assignments, and the Prompt Library across Chrome, Edge, Brave, Aside, Arc, and other Chromium browsers (pure local-only by default).
-- Unified Google Drive controls (Connect, Sync now, Reconnect, Disconnect), inline `?` help guide, and local Backup / Restore into the Projects header `⋮` menu.
-- Hardened multi-device sync reliability: per-entity conflict merging with 30-day tombstones, deterministic default prompt IDs with automatic duplicate cleanup, multi-account silent token renewal with account verification, non-blocking local cold start, request timeouts, transient retry, and offline backoff recovery.
-- Upgraded local Backup Restore to write atomically and propagate cleanly to connected Google Drive devices.
-- Fixed Gemini's native chat menu remaining open after clicking a destination inside **Move to Project**.
-
-### v2.0.11
-
-- Replaced the Outline and Solid project icon sets with Kubai Icons (`icons-line/` at stroke width `1.75`) so Outline, Solid, and Duotone icons share one consistent visual language.
-- Unified extension UI control icons (Prompt Library entry and editor actions, sidebar and chat menus, backup/restore controls, and response folding toggle) with Kubai Icons.
-- Added per-instance SVG mask and clip-path IDs across all Kubai icons to prevent cross-icon rendering conflicts, and updated third-party notices and credits.
-
-### v2.0.10
-
-- Unified pill curvature and concentric outer corner radii across project dialogs, the Prompt Library, prompt editors, and context menus.
-- Replaced harsh focus and selection outlines with subtle luminance and tonal surface states across inputs, color swatches, icon tiles, and the icon style switcher.
-- Polished micro-interactions: smoother cross-fade when returning from the prompt editor to the Prompt Library, `Enter` and `Cmd/Ctrl+Enter` keyboard flow in the prompt editor, subtle list scroll fade, project chat counts on sidebar rows, and an animated chevron toggle for response folding.
-
-### v2.0.9
-
-- Added Duotone icons and let each project save its own icon style.
-- Made the multicolor palette the default for new projects. Preset colors are still available.
-
-### v2.0.8
-
-- Added Outline and Solid icons. The selection ring now matches the chosen color swatch.
-- Added drag-and-drop for chats and improved keyboard navigation in project menus.
-- Updated Prompt Library shortcuts and preserved drafts and active selections when inserting a prompt.
-- Improved syncing across tabs and added full validation before restoring a backup.
-
-### v2.0.6
-
-- Fixed the Prompt Library button appearing in Gemini's Chat / Task switch on initial load. The extension now looks for **Upload & tools** and skips the mode switch.
-- Updated the Prompt Library and its editor with neutral light and dark surfaces, consistent serif headings, larger concentric corner radii, and even spacing around controls. Added full two-line previews, a dedicated **New Prompt** button, clearer keyboard focus, and save feedback. Project and prompt dialogs now share the same heading style.
-- Gave the Prompt Library button a circular hover state that follows Gemini's theme, and added a subtle background and border to the edit button.
-- Kept the picker within the viewport when search results or window dimensions change.
-
-### v2.0.4
-
-- Saved pinned projects across sessions and added icons to the compact project menu.
-- Sized chat menus and project destination lists to fit their labels. Long lists scroll within the viewport.
-- Fixed a loop where folding responses repeatedly updated the page while idle.
-
-### v2.0.3
-
-- Renamed the extension to `Gemini Folders — Projects & Prompt Library`.
-- Used the same Conversation Index icon in the Chrome toolbar, on the extensions page, and in the store listing.
-
-### v2.0.2
-
-- Fixed sidebar jitter when the Projects panel was inserted outside Gemini's main navigation.
-- Updated chat history detection for Gemini's Chat and Spark sidebars.
-- Kept Projects visible when Recents is collapsed or the account has no chat history.
-- Fixed Projects disappearing when switching from Spark back to Chat.
-- Fixed duplicate response-fold buttons and project and chat menus that closed as soon as they opened.
-
-### v2.0.1
-
-- Limited website access to Gemini to meet Chrome Web Store requirements.
-- Removed permissions for ChatGPT and its legacy domain from the extension manifest.
-
-### v2.0.0
-
-- Restored Projects after the Gemini sidebar update.
-- Made it easier to choose icons and colors in the **New Project** dialog.
-- Improved how projects handle chats deleted from Gemini history on another device.
-- Marked missing chats so the rest of the project list stays intact.
-- Improved menus for moving, removing, editing, and deleting projects or chats.
-- Added controls for backing up and restoring local data.
-- Refined the Prompt Library layout and controls.
+See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for full version history.
 
 ## About
 
