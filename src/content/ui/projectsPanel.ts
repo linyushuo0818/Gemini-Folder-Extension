@@ -2939,6 +2939,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
         close(true);
       }
     } else if (action === 'native-share' || action === 'native-rename' || action === 'native-delete') {
+      event.stopPropagation();
       const activeCallbacks = callbacks;
       const nativeAction = action.slice('native-'.length) as NativeChatAction;
       // 不把焦点抢回侧栏按钮，让 Gemini 官方 Share / Rename / Delete 弹窗自然获得焦点。

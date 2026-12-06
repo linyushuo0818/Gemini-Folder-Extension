@@ -66,9 +66,9 @@ export function selectOwnedNativeMenu<T extends { id?: string; isClosing?: boole
   controlledId: string | null,
   preExisting: Set<T>
 ): T | null {
+  // 当触发器已通过 aria-controls 指向明确面板 ID 时，严格只认该 ID，绝不回退到其他会话的菜单。
   if (controlledId) {
-    const owned = candidates.find((item) => item.id === controlledId && !item.isClosing && !preExisting.has(item));
-    if (owned) return owned;
+    return candidates.find((item) => item.id === controlledId && !item.isClosing && !preExisting.has(item)) ?? null;
   }
   return candidates.find((item) => !item.isClosing && !preExisting.has(item)) ?? null;
 }
@@ -124,16 +124,11 @@ function watchNativeDeleteDialogConfirmation(onConfirmed: () => void): void {
     }
   }, { capture: true, signal });
 
+  // 原生 <button> 对鼠标点击、Enter 和 Space 都会在真正激活时派发 click，
+  // 只监听 click 与 Escape 即可避免 Space 按下未松手又改点 Cancel 时误判。
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       stopDeleteConfirmWatcher();
-      return;
-    }
-    if (event.key === 'Enter' || event.key === ' ') {
-      const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-      if (active && isInsideNativeDialog(active)) {
-        inspectButton(active);
-      }
     }
   }, { capture: true, signal });
 
@@ -174,18 +169,38 @@ function markClosingMenuHidden(menu: HTMLElement): void {
   if (pane) targets.add(pane);
   const boundingBox = menu.closest<HTMLElement>('.cdk-overlay-connected-position-bounding-box');
   if (boundingBox) targets.add(boundingBox);
-  document
-    .querySelectorAll<HTMLElement>('.cdk-overlay-container .cdk-overlay-transparent-backdrop')
-    .forEach((backdrop) => targets.add(backdrop));
+  if (!document.querySelector('.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container')) {
+    document
+      .querySelectorAll<HTMLElement>('.cdk-overlay-container .cdk-overlay-transparent-backdrop')
+      .forEach((backdrop) => targets.add(backdrop));
+  }
 
   targets.forEach((el) => el.setAttribute(PROXY_CLOSING_ATTR, 'true'));
 
-  // Angular 通常在 ~150ms 内卸载菜单节点；兜底定时清理属性，避免节点复用时残留隐藏态。
-  window.setTimeout(() => {
-    targets.forEach((el) => {
-      if (el.isConnected) el.removeAttribute(PROXY_CLOSING_ATTR);
-    });
-  }, CLOSING_MENU_CLEANUP_MS);
+  // Angular Material 会在退场卸载后缓存并复用同一个 OverlayRef/pane 节点：
+  // 节点一旦离树必须无条件清除退场标记，否则同一会话第二次触发原生代理时会带着旧标记被误判为退场中。
+  let cleaned = false;
+  let fallbackTimer: number | null = null;
+  const clearAll = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    targets.forEach((el) => el.removeAttribute(PROXY_CLOSING_ATTR));
+  };
+
+  const waitUntilDetached = () => {
+    if (cleaned) return;
+    if (!menu.isConnected) {
+      clearAll();
+      return;
+    }
+    requestAnimationFrame(waitUntilDetached);
+  };
+  requestAnimationFrame(waitUntilDetached);
+  fallbackTimer = window.setTimeout(clearAll, CLOSING_MENU_CLEANUP_MS);
 }
 
 function setProxyVisualSuppression(active: boolean): void {
@@ -414,6 +429,10 @@ export async function triggerNativeChatAction(
     }, PROXY_HARD_TIMEOUT_MS + 150);
 
     try {
+      // 等到下一帧再触发原生按钮点击，确保外层 Shadow DOM 菜单的原始 click 冒泡已完全结束，
+      // 不会撞上 Angular CDK 刚注册的 document outside-click 监听器导致原生菜单同帧自关。
+      await nextFrame();
+
       // 若当前触发器本身已处于展开态，先只关闭它自己的旧菜单。
       if (triggerHost.getAttribute('aria-expanded') === 'true') {
         const existingId = triggerHost.getAttribute('aria-controls');

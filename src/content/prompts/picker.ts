@@ -64,6 +64,7 @@ export class PromptPicker {
   private modalDiscardConfirm = false;
   private modalDiscardTimer: number | null = null;
   private modalSaving = false;
+  private modalSessionId = 0;
   private editingPrompt: Prompt | null = null;
 
   private constructor() {
@@ -519,6 +520,7 @@ export class PromptPicker {
     this.editingPrompt = prompt || null;
     this.modalInitialTitle = prompt?.title || '';
     this.modalInitialContent = prompt?.content || '';
+    this.modalSessionId += 1;
     this.modalSaving = false;
     this.resetDiscardConfirm();
     this.modalDeleteConfirm = false;
@@ -641,12 +643,15 @@ export class PromptPicker {
       }
       const status = overlay.querySelector<HTMLElement>('#form-status')!;
       const deletingId = this.editingPrompt.id;
+      const sessionId = this.modalSessionId;
       this.setModalBusy(true);
       try {
         await promptStore.delete(deletingId);
+        if (this.modalSessionId !== sessionId) return;
         this.setModalBusy(false);
         if (status.isConnected && this.isEditing()) this.closeModal();
       } catch {
+        if (this.modalSessionId !== sessionId) return;
         this.setModalBusy(false);
         status.textContent = 'Could not delete this prompt. Please try again.';
         updateSaveEnabled();
@@ -717,6 +722,7 @@ export class PromptPicker {
 
   private closeModal(restoreFocus = true, force = false) {
     if (this.modalSaving && !force) return;
+    this.modalSessionId += 1;
     this.modalSaving = false;
     this.resetDiscardConfirm();
     const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
@@ -761,6 +767,7 @@ export class PromptPicker {
     }
 
     const saveButton = this.shadow.getElementById('modal-save') as HTMLButtonElement | null;
+    const sessionId = this.modalSessionId;
     this.setModalBusy(true);
     if (saveButton) saveButton.textContent = 'Saving…';
     if (status) status.textContent = '';
@@ -770,9 +777,11 @@ export class PromptPicker {
         title,
         content
       });
+      if (this.modalSessionId !== sessionId) return;
       this.setModalBusy(false);
       if (status?.isConnected && this.isEditing()) this.closeModal();
     } catch {
+      if (this.modalSessionId !== sessionId) return;
       this.setModalBusy(false);
       if (saveButton) {
         saveButton.textContent = 'Save';

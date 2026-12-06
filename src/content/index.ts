@@ -90,6 +90,7 @@ let drivePollTimer: number | null = null;
 let syncStatus: CloudSyncStatus = createDefaultSyncStatus(true, false);
 let committedProjects: Project[] = [];
 let committedChatIndex = new Map<string, ChatRef>();
+let storageSyncSeq = 0;
 let optimisticSeq = 0;
 const pendingProjectPins = new Map<string, PendingPinOverlay>();
 const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
@@ -197,6 +198,7 @@ function installStorageSync() {
     const next = changes[STORAGE_KEY].newValue as StoredState | undefined;
     if (!next) return;
     stateReady = true;
+    storageSyncSeq += 1;
     applyCommittedState(next);
     pruneExpandedProjectIds();
     applyNativeChatVisibility();
@@ -423,6 +425,7 @@ function syncNativeChatsFromDom() {
   if (!chatsList) {
     state.nativeConversationIds = new Set();
     state.nativeChatsReady = false;
+    reconcileConfirmedNativeDeletes();
     return;
   }
 
@@ -583,6 +586,7 @@ function handleToggleProjectExpand(projectId: string) {
 
 async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
   const token = ++optimisticSeq;
+  const beforeStorageSeq = storageSyncSeq;
   pendingProjectPins.set(projectId, { token, isPinned });
   reprojectState();
   renderPanelIfChanged(true);
@@ -590,7 +594,8 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
   try {
     const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
     if (!response.ok) throw new Error(response.error);
-    if (response.state) {
+    // 仅当期间没有更新的 storage.onChanged 到达时才用响应快照兜底，防止覆盖 Drive 合并后的新状态。
+    if (response.state && storageSyncSeq === beforeStorageSeq) {
       committedProjects = response.state.projects;
       committedChatIndex = new Map(Object.entries(response.state.chatIndex));
     }
@@ -610,9 +615,12 @@ function handleToggleCollapse(collapsed: boolean) {
 }
 
 async function handleDeleteProject(projectId: string) {
+  const beforeStorageSeq = storageSyncSeq;
   const response = await sendMessage({ type: 'deleteProject', projectId });
   if (!response.ok || !response.state) return;
-  applyCommittedState(response.state);
+  if (storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+  }
   if (state.expandedProjectIds.delete(projectId)) {
     saveExpandedProjectIds(state.expandedProjectIds);
   }
@@ -625,6 +633,7 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
   const link = !existing?.lastUrl ? findNativeLinkByConversationId(conversationId) : null;
   const metadata = link ? readNativeMetadata(conversationId, link) : undefined;
   const token = ++optimisticSeq;
+  const beforeStorageSeq = storageSyncSeq;
 
   const now = Date.now();
   const canOptimisticallyUpdate =
@@ -648,7 +657,7 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
   try {
     const response = await sendMessage({ type: 'moveChat', conversationId, projectId, metadata });
     if (!response.ok) throw new Error(response.error);
-    if (response.state) {
+    if (response.state && storageSyncSeq === beforeStorageSeq) {
       committedProjects = response.state.projects;
       committedChatIndex = new Map(Object.entries(response.state.chatIndex));
     }
@@ -687,14 +696,17 @@ async function handleUndoMoveChat(
 }
 
 function reconcileConfirmedNativeDeletes() {
-  if (!confirmedNativeDeletes.size || !chatsList?.isConnected) return;
+  if (!confirmedNativeDeletes.size || !sidebarRoot?.isConnected || !isExpandedSidebar(sidebarRoot)) return;
   const now = Date.now();
   for (const [conversationId, expiresAt] of Array.from(confirmedNativeDeletes.entries())) {
     if (now > expiresAt) {
       confirmedNativeDeletes.delete(conversationId);
       continue;
     }
-    if (!state.nativeConversationIds.has(conversationId)) {
+    const stillInSidebar =
+      state.nativeConversationIds.has(conversationId) ||
+      collectNativeChatLinks(sidebarRoot).some((link) => getConversationId(link.href) === conversationId);
+    if (!stillInSidebar) {
       confirmedNativeDeletes.delete(conversationId);
       if (state.chatIndex.get(conversationId)?.projectId) {
         void handleMoveChat(conversationId, null).catch(() => undefined);

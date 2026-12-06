@@ -73,6 +73,8 @@ interface RuntimeState {
   foldState: Set<string>;
   pendingAdds: Set<string>;
   pendingDeletes: Set<string>;
+  inFlightAdds: Set<string>;
+  inFlightDeletes: Set<string>;
   persistTail: Promise<void>;
   observedRoots: Set<HTMLElement>;
   contentByRoot: WeakMap<HTMLElement, HTMLElement>;
@@ -94,6 +96,8 @@ const runtime: RuntimeState = {
   foldState: new Set<string>(),
   pendingAdds: new Set<string>(),
   pendingDeletes: new Set<string>(),
+  inFlightAdds: new Set<string>(),
+  inFlightDeletes: new Set<string>(),
   persistTail: Promise.resolve(),
   observedRoots: new Set<HTMLElement>(),
   contentByRoot: new WeakMap<HTMLElement, HTMLElement>(),
@@ -202,8 +206,9 @@ function startObservers(): void {
       if (area !== 'local' || !changes[FOLDS_KEY]) return;
       const raw = changes[FOLDS_KEY].newValue;
       const nextKeys = raw && typeof raw === 'object' ? Object.keys(raw as Record<string, unknown>).filter(Boolean) : [];
+      const afterInFlight = mergeFoldDelta(nextKeys, runtime.inFlightAdds, runtime.inFlightDeletes, runtime.maxRemembered);
       runtime.foldState = new Set(
-        mergeFoldDelta(nextKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+        mergeFoldDelta(afterInFlight, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
       );
       scheduleScan(0);
     };
@@ -551,22 +556,35 @@ function schedulePersist(): void {
 
     // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
     const task = async () => {
-      await guardedAsync('persist', async () => {
-        const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-        const raw = current?.[FOLDS_KEY];
-        const persistedKeys = raw && typeof raw === 'object'
-          ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
-          : [];
-        const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
-        const payload: FoldMap = {};
-        for (const key of mergedKeys) {
-          payload[key] = 1;
-        }
-        await storageLocalSet({ [FOLDS_KEY]: payload });
-        runtime.foldState = new Set(
-          mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
-        );
+      batchAdds.forEach((key) => {
+        runtime.inFlightDeletes.delete(key);
+        runtime.inFlightAdds.add(key);
       });
+      batchDeletes.forEach((key) => {
+        runtime.inFlightAdds.delete(key);
+        runtime.inFlightDeletes.add(key);
+      });
+      try {
+        await guardedAsync('persist', async () => {
+          const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
+          const raw = current?.[FOLDS_KEY];
+          const persistedKeys = raw && typeof raw === 'object'
+            ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
+            : [];
+          const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
+          const payload: FoldMap = {};
+          for (const key of mergedKeys) {
+            payload[key] = 1;
+          }
+          await storageLocalSet({ [FOLDS_KEY]: payload });
+          runtime.foldState = new Set(
+            mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+          );
+        });
+      } finally {
+        batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
+        batchDeletes.forEach((key) => runtime.inFlightDeletes.delete(key));
+      }
     };
     runtime.persistTail = runtime.persistTail.then(task, task);
   }, PERSIST_DELAY_MS);

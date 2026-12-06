@@ -129,9 +129,10 @@ function findComposer(): HTMLElement | null {
         'textarea'
     ];
     for (const selector of selectors) {
-        const candidate = document.querySelector(selector) as HTMLElement | null;
-        if (isVisibleElement(candidate)) {
-            return candidate;
+        const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
+        const visible = candidates.find((candidate) => isVisibleElement(candidate));
+        if (visible) {
+            return visible;
         }
     }
     return null;
