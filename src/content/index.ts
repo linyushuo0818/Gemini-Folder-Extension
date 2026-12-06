@@ -272,6 +272,13 @@ function rescanSidebar() {
   renderPanelIfChanged();
 }
 
+function syncActiveConversationFromUrl() {
+  const nextId = getConversationId(window.location.href);
+  if (nextId === state.activeConversationId) return;
+  state.activeConversationId = nextId;
+  renderPanelIfChanged();
+}
+
 function installLifecycleRescans() {
   window.addEventListener('pageshow', () => scheduleRescan(0));
   window.addEventListener('focus', () => {
@@ -279,7 +286,16 @@ function installLifecycleRescans() {
     requestSyncIfStale();
   });
   window.addEventListener('online', () => requestSyncIfStale(true));
-  window.addEventListener('popstate', () => scheduleRescan(0));
+  window.addEventListener('popstate', () => {
+    syncActiveConversationFromUrl();
+    scheduleRescan(0);
+  });
+  // Gemini 切换对话走 SPA history.pushState（不触发 popstate），使用原生 Navigation API 实时同步活跃对话。
+  const nav = (window as Window & { navigation?: EventTarget }).navigation;
+  nav?.addEventListener?.('currententrychange', () => {
+    syncActiveConversationFromUrl();
+    scheduleRescan(0);
+  });
   document.addEventListener('visibilitychange', () => {
     updateDrivePolling();
     if (document.visibilityState === 'visible') {
@@ -533,6 +549,7 @@ function pruneExpandedProjectIds() {
 }
 
 function handleToggleProjectExpand(projectId: string) {
+  state.activeConversationId = getConversationId(window.location.href);
   if (state.expandedProjectIds.has(projectId)) {
     state.expandedProjectIds.delete(projectId);
   } else {

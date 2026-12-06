@@ -160,13 +160,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   function syncActiveChatHighlight(state: RuntimeState) {
     const activeId = state.activeConversationId;
-    const activeProjectId = activeId ? (state.chatIndex.get(activeId)?.projectId ?? null) : null;
     panelRoot.querySelectorAll<HTMLElement>('.gp-chat-row').forEach((row) => {
       row.classList.toggle('active', activeId !== null && row.dataset.gpChatId === activeId);
-    });
-    panelRoot.querySelectorAll<HTMLElement>('.gp-project').forEach((projectEl) => {
-      const row = projectEl.querySelector<HTMLElement>('.gp-project-row');
-      row?.classList.toggle('has-active-chat', activeProjectId !== null && projectEl.dataset.gpProjectId === activeProjectId);
     });
   }
 
@@ -818,7 +813,6 @@ export function renderProjectsSection(
         .filter((chat) => chat.projectId === project.id)
         .sort((a, b) => b.updatedAt - a.updatedAt);
       const accentColor = getProjectAccentColor(project);
-      const hasActiveChat = activeConversationId !== null && chats.some((chat) => chat.conversationId === activeConversationId);
 
       const chatRows = `
           <div class="gp-project-chats" style="--gp-project-color: ${escapeAttr(accentColor)};">
@@ -847,11 +841,10 @@ export function renderProjectsSection(
         `;
 
       return `
-        <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}" style="--gp-project-color: ${escapeAttr(accentColor)};">
-          <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''} ${hasActiveChat ? 'has-active-chat' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
+        <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
+          <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
             <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
             <span class="gp-label">${escapeHtml(project.name)}</span>
-            <span class="gp-project-active-dot" aria-hidden="true"></span>
             ${project.isPinned ? `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderProjectActionIcon('pin')}</span>` : ''}
             <span class="gp-row-trailing">
               ${chats.length > 0 ? `<span class="gp-project-count" aria-hidden="true">${chats.length}</span>` : ''}
@@ -1140,21 +1133,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         align-items: center;
         flex-shrink: 0;
         color: var(--gp-fg-muted);
-      }
-      .gp-project-active-dot {
-        display: none;
-        width: 6px;
-        height: 6px;
-        flex: 0 0 6px;
-        border-radius: var(--gp-radius-circle);
-        background: var(--gp-project-color, var(--gp-fg-muted));
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--gp-project-color, var(--gp-fg-muted)) 20%, transparent);
-      }
-      .gp-project-row.has-active-chat:not(.active) .gp-project-active-dot {
-        display: block;
-      }
-      .gp-project-row.has-active-chat:not(.active) .gp-label {
-        font-weight: 500;
       }
       .gp-project-pin svg {
         width: 14px;
