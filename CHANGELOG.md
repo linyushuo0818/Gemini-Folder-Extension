@@ -2,6 +2,14 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.0
+
+- **Redesigned Extension Icon (Prism Index · Cotton Candy Sky V3)**: Replaced the toolbar and store icon set (`16 / 32 / 48 / 128px`) with a crisp multi-layer Liquid Glass design rendered via Apple Icon Composer, fully stripped of PNG metadata.
+- **Native Chat Actions Inside Projects (`Share`, `Rename`, `Delete`)**: Added seamless native action proxying directly inside project chat menus with zero menu flash, strict per-chat menu ownership isolation, and confirmed-delete cleanup.
+- **Optimistic UI & Forgiving `Undo` Toast**: Instant visual updates for moving chats and pinning projects with layered state replay (preventing stale storage snapshots from snapping back) and a hover-pausable `Undo` toast guarded against cross-tab overwrites.
+- **Submenu Precision & Menu Polish**: Added safe-triangle Steering Law + hover intent to **Move to Project** submenus (both native and project chat menus), drag-hover auto-expand on collapsed projects, session-level expanded-project persistence, and clean mouse-vs-keyboard menu focus behavior.
+- **Frame Pacing, SPA Sync & Reliability**: Synced active chat highlights instantly on Gemini SPA navigation via the Navigation API, replaced Prompt Library idle `rAF` polling with event/ResizeObserver positioning, added keyboard-vs-pointer selection disambiguation, unsaved-draft discard guard, and form locking while saving; improved response-folding scroll anchoring, invisible hit targets, and multi-tab fold delta merging.
+
 ## v3.0.1
 
 - Added Chrome Web Store multi-language extension metadata (`_locales/`) across 9 locales (`en`, `zh_CN`, `zh_TW`, `pt_BR`, `de`, `ko`, `ja`, `vi`, `it`) with updated **Projects & Folders for Gemini™** naming and summary.
