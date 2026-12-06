@@ -9,6 +9,11 @@ const PROXY_STYLE_ID = 'gp-native-proxy-style';
 const MENU_OPEN_MAX_FRAMES = 24;
 const PROXY_HARD_TIMEOUT_MS = 850;
 const CLOSING_MENU_CLEANUP_MS = 600;
+const DELETE_CONFIRM_WATCH_MS = 60_000;
+
+const DELETE_CONFIRM_TEST_IDS = ['confirm-button', 'delete-confirm-button', 'confirm-delete-button'];
+const DELETE_CONFIRM_TEXT_TOKENS = ['delete', '删除', '刪除', '削除', '삭제'];
+const CANCEL_TEXT_TOKENS = ['cancel', '取消', 'キャンセル', '취소', 'close', '关闭', '關閉'];
 
 const ACTION_SPECS: Record<NativeChatAction, {
   testIds: string[];
@@ -34,6 +39,108 @@ const ACTION_SPECS: Record<NativeChatAction, {
 
 let proxyActiveCount = 0;
 let activeProxyPromise: Promise<boolean> | null = null;
+let deleteConfirmController: AbortController | null = null;
+let deleteConfirmTimer: number | null = null;
+
+export function isDeleteConfirmButtonDescriptor(descriptor: {
+  testId?: string | null;
+  text?: string | null;
+  ariaLabel?: string | null;
+  disabled?: boolean;
+}): boolean {
+  if (descriptor.disabled) return false;
+  const testId = (descriptor.testId || '').trim().toLowerCase();
+  if (testId && DELETE_CONFIRM_TEST_IDS.includes(testId)) return true;
+
+  const combined = `${descriptor.text || ''} ${descriptor.ariaLabel || ''}`
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!combined || combined.length > 48) return false;
+  if (CANCEL_TEXT_TOKENS.some((token) => combined === token || combined.includes(token))) return false;
+  return DELETE_CONFIRM_TEXT_TOKENS.some((token) => combined === token || combined.includes(token));
+}
+
+export function selectOwnedNativeMenu<T extends { id?: string; isClosing?: boolean }>(
+  candidates: T[],
+  controlledId: string | null,
+  preExisting: Set<T>
+): T | null {
+  if (controlledId) {
+    const owned = candidates.find((item) => item.id === controlledId && !item.isClosing && !preExisting.has(item));
+    if (owned) return owned;
+  }
+  return candidates.find((item) => !item.isClosing && !preExisting.has(item)) ?? null;
+}
+
+function stopDeleteConfirmWatcher(): void {
+  deleteConfirmController?.abort();
+  deleteConfirmController = null;
+  if (deleteConfirmTimer !== null) {
+    window.clearTimeout(deleteConfirmTimer);
+    deleteConfirmTimer = null;
+  }
+}
+
+// 仅在用户实际点击 Gemini 官方删除确认框里的确认按钮时才通知已确认删除，避免点 Cancel 后误清理归属。
+function watchNativeDeleteDialogConfirmation(onConfirmed: () => void): void {
+  stopDeleteConfirmWatcher();
+  const controller = new AbortController();
+  deleteConfirmController = controller;
+  const { signal } = controller;
+
+  const isInsideNativeDialog = (target: EventTarget | null): HTMLElement | null => {
+    if (!(target instanceof Element)) return null;
+    return target.closest<HTMLElement>(
+      '.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container, .cdk-overlay-container [role="alertdialog"]'
+    );
+  };
+
+  const inspectButton = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    const dialog = isInsideNativeDialog(button);
+    if (!dialog) return;
+    const isConfirm = isDeleteConfirmButtonDescriptor({
+      testId: button.getAttribute('data-test-id') || button.getAttribute('data-testid'),
+      text: button.textContent,
+      ariaLabel: button.getAttribute('aria-label'),
+      disabled: button.disabled || button.getAttribute('aria-disabled') === 'true'
+    });
+    stopDeleteConfirmWatcher();
+    if (isConfirm) {
+      onConfirmed();
+    }
+  };
+
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const button = target?.closest<HTMLButtonElement>('button') ?? null;
+    if (button && isInsideNativeDialog(button)) {
+      inspectButton(button);
+      return;
+    }
+    if (target?.closest('.cdk-overlay-backdrop')) {
+      stopDeleteConfirmWatcher();
+    }
+  }, { capture: true, signal });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      stopDeleteConfirmWatcher();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+      if (active && isInsideNativeDialog(active)) {
+        inspectButton(active);
+      }
+    }
+  }, { capture: true, signal });
+
+  deleteConfirmTimer = window.setTimeout(() => {
+    stopDeleteConfirmWatcher();
+  }, DELETE_CONFIRM_WATCH_MS);
+}
 
 export function isNativeActionProxyActive(): boolean {
   return proxyActiveCount > 0;
@@ -200,12 +307,20 @@ export function findNativeMenuActionButton(
   return null;
 }
 
-function locateOpenedMenu(triggerHost: HTMLElement): HTMLElement | null {
+function isClosingMenuElement(el: HTMLElement): boolean {
+  return el.hasAttribute(PROXY_CLOSING_ATTR) || Boolean(el.closest(`[${PROXY_CLOSING_ATTR}="true"]`));
+}
+
+function locateOpenedMenu(
+  triggerHost: HTMLElement,
+  preExistingMenus: Set<HTMLElement>
+): HTMLElement | null {
   const controlledId = triggerHost.getAttribute('aria-controls');
+  const candidateNodes: HTMLElement[] = [];
   if (controlledId) {
-    const panel = document.getElementById(controlledId);
-    if (panel && panel.isConnected && panel.querySelector('button[role="menuitem"], button')) {
-      return panel;
+    const controlled = document.getElementById(controlledId);
+    if (controlled && controlled.isConnected && controlled.querySelector('button[role="menuitem"], button')) {
+      candidateNodes.push(controlled);
     }
   }
   const panels = Array.from(
@@ -213,15 +328,31 @@ function locateOpenedMenu(triggerHost: HTMLElement): HTMLElement | null {
       '.cdk-overlay-container .conversation-actions-menu[role="menu"], .cdk-overlay-container .mat-mdc-menu-panel[role="menu"]'
     )
   );
-  return panels.find((panel) => panel.isConnected && isGeminiChatMenu(panel)) ?? null;
+  for (const panel of panels) {
+    if (!candidateNodes.includes(panel) && panel.isConnected && isGeminiChatMenu(panel)) {
+      candidateNodes.push(panel);
+    }
+  }
+
+  const wrapped = candidateNodes.map((node) => ({
+    node,
+    id: node.id || undefined,
+    isClosing: isClosingMenuElement(node)
+  }));
+  const preExistingWrapped = new Set(wrapped.filter((entry) => preExistingMenus.has(entry.node)));
+  const selected = selectOwnedNativeMenu(wrapped, controlledId, preExistingWrapped);
+  return selected?.node ?? null;
 }
 
-function waitForNativeMenu(triggerHost: HTMLElement): Promise<HTMLElement | null> {
+function waitForNativeMenu(
+  triggerHost: HTMLElement,
+  preExistingMenus: Set<HTMLElement>
+): Promise<HTMLElement | null> {
   return new Promise((resolve) => {
     let frames = 0;
     const deadline = performance.now() + PROXY_HARD_TIMEOUT_MS;
     const poll = () => {
-      const menu = locateOpenedMenu(triggerHost);
+      const menu = locateOpenedMenu(triggerHost, preExistingMenus);
       if (menu) {
         resolve(menu);
         return;
@@ -241,23 +372,29 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function dismissAnyStrayChatMenu(triggerHost: HTMLElement, clickTarget: HTMLButtonElement): void {
-  const stray = locateOpenedMenu(triggerHost);
-  if (stray) {
-    dismissNativeMenu(stray, clickTarget);
-  }
-  const transparentBackdrops = document.querySelectorAll<HTMLElement>(
-    '.cdk-overlay-container .cdk-overlay-transparent-backdrop.cdk-overlay-backdrop-showing'
+function dismissMenuForcefully(menu: HTMLElement | null, clickTarget: HTMLButtonElement): void {
+  if (!menu || !menu.isConnected) return;
+  // menu 可能已经被设为 visibility:hidden，直接派发 Escape 给该菜单节点，避免操作其他正在退场的菜单遮罩。
+  menu.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      keyCode: 27,
+      which: 27,
+      bubbles: true,
+      cancelable: true
+    })
   );
-  if (transparentBackdrops.length > 0 && !document.querySelector('.cdk-overlay-container [role="dialog"]')) {
-    transparentBackdrops.forEach((backdrop) => backdrop.click());
+  if (menu.isConnected) {
+    dismissNativeMenu(menu, clickTarget);
   }
 }
 
 export async function triggerNativeChatAction(
   conversationId: string,
   action: NativeChatAction,
-  chatsList: HTMLElement | null
+  chatsList: HTMLElement | null,
+  options?: { onDeleteConfirmed?: () => void }
 ): Promise<boolean> {
   if (activeProxyPromise) {
     return false;
@@ -277,33 +414,53 @@ export async function triggerNativeChatAction(
     }, PROXY_HARD_TIMEOUT_MS + 150);
 
     try {
-      // 如果已有遗留原生聊天菜单，先清掉避免叠加。
-      dismissAnyStrayChatMenu(triggerHost, clickTarget);
+      // 若当前触发器本身已处于展开态，先只关闭它自己的旧菜单。
+      if (triggerHost.getAttribute('aria-expanded') === 'true') {
+        const existingId = triggerHost.getAttribute('aria-controls');
+        const existingMenu = existingId ? document.getElementById(existingId) : null;
+        if (existingMenu) {
+          markClosingMenuHidden(existingMenu);
+          dismissMenuForcefully(existingMenu, clickTarget);
+          await nextFrame();
+        }
+      }
+
+      // 记录点击前已存在的菜单节点（含上一条会话尚未卸载的退场菜单），严格防止误点上一条会话的按钮。
+      const preExistingMenus = new Set(
+        Array.from(document.querySelectorAll<HTMLElement>('.cdk-overlay-container [role="menu"]'))
+      );
 
       clickTarget.click();
-      const menu = await waitForNativeMenu(triggerHost);
+      const menu = await waitForNativeMenu(triggerHost, preExistingMenus);
       if (!menu) {
-        dismissAnyStrayChatMenu(triggerHost, clickTarget);
+        const maybeControlledId = triggerHost.getAttribute('aria-controls');
+        const maybeMenu = maybeControlledId ? document.getElementById(maybeControlledId) : null;
+        if (maybeMenu && !preExistingMenus.has(maybeMenu)) {
+          markClosingMenuHidden(maybeMenu);
+          dismissMenuForcefully(maybeMenu, clickTarget);
+        }
         return false;
       }
 
       const actionButton = findNativeMenuActionButton(menu, action);
       if (!actionButton) {
         markClosingMenuHidden(menu);
-        dismissNativeMenu(menu, clickTarget);
+        dismissMenuForcefully(menu, clickTarget);
         await nextFrame();
-        dismissAnyStrayChatMenu(triggerHost, clickTarget);
         return false;
       }
 
-      // 在触发原生按钮前锁定该退场菜单隐藏，覆盖 Angular ~150ms 的退场动画窗口，彻底消除左上角闪烁。
+      // 在触发原生按钮前锁定该退场菜单隐藏，覆盖 Angular ~250ms 的退场动画窗口，彻底消除左上角闪烁。
       markClosingMenuHidden(menu);
+      if (action === 'delete' && options?.onDeleteConfirmed) {
+        watchNativeDeleteDialogConfirmation(options.onDeleteConfirmed);
+      }
       actionButton.click();
       await nextFrame();
       return true;
     } catch (error) {
       console.warn(`[gemini-projects] native chat action failed (${action})`, error);
-      dismissAnyStrayChatMenu(triggerHost, clickTarget);
+      stopDeleteConfirmWatcher();
       return false;
     } finally {
       if (safetyTimer !== null) {

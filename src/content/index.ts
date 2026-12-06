@@ -1,4 +1,4 @@
-import { BackgroundRequest, BackgroundResponse, NativeChatMetadata, Project, RuntimeState, StoredState } from '../shared/types';
+import { BackgroundRequest, BackgroundResponse, ChatRef, NativeChatMetadata, Project, RuntimeState, StoredState } from '../shared/types';
 import { createEmptyState, isSafeId, normalizeChatUrl, STORAGE_KEY } from '../shared/storage';
 import { CloudSyncStatus, createDefaultSyncStatus, SYNC_LOCAL_META_KEY, SyncLocalMeta } from '../shared/sync';
 import { runtimeSendMessage, webext } from '../shared/webext';
@@ -15,6 +15,11 @@ import { attachChatMenuEnhancer } from './dom/menus';
 import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
 import { initGeminiResponseFolding } from './gemini/responseFolding';
+import {
+  PendingChatMoveOverlay,
+  PendingPinOverlay,
+  projectOptimisticState
+} from './optimisticState';
 import * as prompts from './prompts';
 import { createProjectsPanel } from './ui/projectsPanel';
 
@@ -83,11 +88,31 @@ let nativeDragSource: HTMLElement | null = null;
 const DRIVE_POLL_INTERVAL_MS = 15_000;
 let drivePollTimer: number | null = null;
 let syncStatus: CloudSyncStatus = createDefaultSyncStatus(true, false);
+let committedProjects: Project[] = [];
+let committedChatIndex = new Map<string, ChatRef>();
 let optimisticSeq = 0;
-const projectPinTokens = new Map<string, number>();
-const chatMoveTokens = new Map<string, number>();
-const pendingNativeDeletes = new Map<string, number>();
-const PENDING_DELETE_TTL_MS = 60_000;
+const pendingProjectPins = new Map<string, PendingPinOverlay>();
+const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
+const confirmedNativeDeletes = new Map<string, number>();
+const CONFIRMED_DELETE_TTL_MS = 20_000;
+
+function applyCommittedState(next: StoredState) {
+  committedProjects = next.projects;
+  committedChatIndex = new Map(Object.entries(next.chatIndex));
+  state.uiPrefs = next.uiPrefs;
+  reprojectState();
+}
+
+function reprojectState() {
+  const projected = projectOptimisticState(
+    committedProjects,
+    committedChatIndex,
+    pendingProjectPins,
+    pendingChatMoves
+  );
+  state.projects = projected.projects;
+  state.chatIndex = projected.chatIndex;
+}
 
 function sendMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
   return runtimeSendMessage<BackgroundResponse>(message);
@@ -147,9 +172,7 @@ async function loadInitialState() {
     if (!stateResponse.ok) throw new Error(stateResponse.error);
     if (stateReady || !stateResponse.state) return;
     stateReady = true;
-    state.projects = stateResponse.state.projects;
-    state.chatIndex = new Map(Object.entries(stateResponse.state.chatIndex));
-    state.uiPrefs = stateResponse.state.uiPrefs;
+    applyCommittedState(stateResponse.state);
     pruneExpandedProjectIds();
     requestSyncIfStale();
   } catch (error) {
@@ -174,9 +197,7 @@ function installStorageSync() {
     const next = changes[STORAGE_KEY].newValue as StoredState | undefined;
     if (!next) return;
     stateReady = true;
-    state.projects = next.projects;
-    state.chatIndex = new Map(Object.entries(next.chatIndex));
-    state.uiPrefs = next.uiPrefs;
+    applyCommittedState(next);
     pruneExpandedProjectIds();
     applyNativeChatVisibility();
     renderPanelIfChanged();
@@ -327,6 +348,7 @@ function ensurePanel() {
       onToggleCollapse: handleToggleCollapse,
       onRemoveChatFromProject: (conversationId) => handleMoveChat(conversationId, null),
       onMoveChatToProject: handleMoveChat,
+      onUndoMoveChat: handleUndoMoveChat,
       canRunNativeChatAction: (conversationId) => hasNativeChatKebab(conversationId, chatsList),
       onNativeChatAction: handleNativeChatAction
     });
@@ -353,7 +375,7 @@ function ensurePanel() {
         panel?.showToast(message, {
           label: 'Undo',
           onAction: () => {
-            void handleMoveChat(conversationId, previousProjectId).catch(showMoveError);
+            void handleUndoMoveChat(conversationId, projectId, previousProjectId).catch(showMoveError);
           }
         });
         void handleMoveChat(conversationId, projectId).catch((error) => {
@@ -417,7 +439,7 @@ function syncNativeChatsFromDom() {
   }
   state.nativeConversationIds = nativeConversationIds;
   state.nativeChatsReady = nativeConversationIds.size > 0;
-  reconcilePendingNativeDeletes();
+  reconcileConfirmedNativeDeletes();
 
   if (!stateReady || scanPending || !updates.length) return;
   scanPending = true;
@@ -560,33 +582,24 @@ function handleToggleProjectExpand(projectId: string) {
 }
 
 async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
-  const previous = state.projects.find((project) => project.id === projectId);
-  const previousPinned = previous?.isPinned === true;
   const token = ++optimisticSeq;
-  projectPinTokens.set(projectId, token);
-
-  if (previous && previousPinned !== isPinned) {
-    state.projects = state.projects.map((project) =>
-      project.id === projectId ? { ...project, isPinned } : project
-    );
-    renderPanelIfChanged(true);
-  }
+  pendingProjectPins.set(projectId, { token, isPinned });
+  reprojectState();
+  renderPanelIfChanged(true);
 
   try {
     const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
     if (!response.ok) throw new Error(response.error);
-  } catch (error) {
-    if (projectPinTokens.get(projectId) === token && previous) {
-      state.projects = state.projects.map((project) =>
-        project.id === projectId ? { ...project, isPinned: previousPinned } : project
-      );
-      renderPanelIfChanged(true);
+    if (response.state) {
+      committedProjects = response.state.projects;
+      committedChatIndex = new Map(Object.entries(response.state.chatIndex));
     }
-    throw error;
   } finally {
-    if (projectPinTokens.get(projectId) === token) {
-      projectPinTokens.delete(projectId);
+    if (pendingProjectPins.get(projectId)?.token === token) {
+      pendingProjectPins.delete(projectId);
     }
+    reprojectState();
+    renderPanelIfChanged(true);
   }
 }
 
@@ -599,6 +612,7 @@ function handleToggleCollapse(collapsed: boolean) {
 async function handleDeleteProject(projectId: string) {
   const response = await sendMessage({ type: 'deleteProject', projectId });
   if (!response.ok || !response.state) return;
+  applyCommittedState(response.state);
   if (state.expandedProjectIds.delete(projectId)) {
     saveExpandedProjectIds(state.expandedProjectIds);
   }
@@ -608,18 +622,16 @@ async function handleDeleteProject(projectId: string) {
 
 async function handleMoveChat(conversationId: string, projectId: string | null) {
   const existing = state.chatIndex.get(conversationId);
-  const previousSnapshot = existing ? { ...existing } : undefined;
   const link = !existing?.lastUrl ? findNativeLinkByConversationId(conversationId) : null;
   const metadata = link ? readNativeMetadata(conversationId, link) : undefined;
   const token = ++optimisticSeq;
-  chatMoveTokens.set(conversationId, token);
 
   const now = Date.now();
   const canOptimisticallyUpdate =
     Boolean(existing || metadata?.lastUrl) &&
     (projectId === null || state.projects.some((project) => project.id === projectId));
   if (canOptimisticallyUpdate) {
-    const nextChat = {
+    const fallbackChat = {
       conversationId,
       title: existing?.title || metadata?.title || 'Untitled chat',
       isPinned: existing?.isPinned ?? false,
@@ -627,7 +639,8 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
       updatedAt: existing ? Math.max(now, existing.updatedAt + 1) : now,
       lastUrl: existing?.lastUrl ?? metadata?.lastUrl
     };
-    state.chatIndex.set(conversationId, nextChat);
+    pendingChatMoves.set(conversationId, { token, projectId, fallbackChat });
+    reprojectState();
     applyNativeChatVisibility();
     renderPanelIfChanged(true);
   }
@@ -635,31 +648,54 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
   try {
     const response = await sendMessage({ type: 'moveChat', conversationId, projectId, metadata });
     if (!response.ok) throw new Error(response.error);
-  } catch (error) {
-    if (chatMoveTokens.get(conversationId) === token && canOptimisticallyUpdate) {
-      if (previousSnapshot) state.chatIndex.set(conversationId, previousSnapshot);
-      else state.chatIndex.delete(conversationId);
-      applyNativeChatVisibility();
-      renderPanelIfChanged(true);
+    if (response.state) {
+      committedProjects = response.state.projects;
+      committedChatIndex = new Map(Object.entries(response.state.chatIndex));
     }
-    throw error;
   } finally {
-    if (chatMoveTokens.get(conversationId) === token) {
-      chatMoveTokens.delete(conversationId);
+    if (pendingChatMoves.get(conversationId)?.token === token) {
+      pendingChatMoves.delete(conversationId);
     }
+    reprojectState();
+    applyNativeChatVisibility();
+    renderPanelIfChanged(true);
   }
 }
 
-function reconcilePendingNativeDeletes() {
-  if (!pendingNativeDeletes.size || !state.nativeChatsReady) return;
+async function handleUndoMoveChat(
+  conversationId: string,
+  expectedCurrentProjectId: string | null,
+  restoreProjectId: string | null
+) {
+  const localProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
+  if (localProjectId !== expectedCurrentProjectId) {
+    panel?.showToast('Chat was already moved elsewhere');
+    return;
+  }
+  const latest = await sendMessage({ type: 'getState' });
+  if (latest.ok && latest.state) {
+    const latestProjectId = latest.state.chatIndex[conversationId]?.projectId ?? null;
+    if (latestProjectId !== expectedCurrentProjectId) {
+      applyCommittedState(latest.state);
+      applyNativeChatVisibility();
+      renderPanelIfChanged(true);
+      panel?.showToast('Chat was already moved elsewhere');
+      return;
+    }
+  }
+  await handleMoveChat(conversationId, restoreProjectId);
+}
+
+function reconcileConfirmedNativeDeletes() {
+  if (!confirmedNativeDeletes.size || !chatsList?.isConnected) return;
   const now = Date.now();
-  for (const [conversationId, expiresAt] of Array.from(pendingNativeDeletes.entries())) {
+  for (const [conversationId, expiresAt] of Array.from(confirmedNativeDeletes.entries())) {
     if (now > expiresAt) {
-      pendingNativeDeletes.delete(conversationId);
+      confirmedNativeDeletes.delete(conversationId);
       continue;
     }
     if (!state.nativeConversationIds.has(conversationId)) {
-      pendingNativeDeletes.delete(conversationId);
+      confirmedNativeDeletes.delete(conversationId);
       if (state.chatIndex.get(conversationId)?.projectId) {
         void handleMoveChat(conversationId, null).catch(() => undefined);
       }
@@ -668,11 +704,12 @@ function reconcilePendingNativeDeletes() {
 }
 
 async function handleNativeChatAction(conversationId: string, action: NativeChatAction): Promise<boolean> {
-  const triggered = await triggerNativeChatAction(conversationId, action, chatsList);
-  if (triggered && action === 'delete') {
-    pendingNativeDeletes.set(conversationId, Date.now() + PENDING_DELETE_TTL_MS);
-  }
-  return triggered;
+  return triggerNativeChatAction(conversationId, action, chatsList, {
+    onDeleteConfirmed: () => {
+      confirmedNativeDeletes.set(conversationId, Date.now() + CONFIRMED_DELETE_TTL_MS);
+      scheduleRescan(350);
+    }
+  });
 }
 
 function readNativeMetadata(conversationId: string, link: HTMLAnchorElement): NativeChatMetadata {
@@ -772,7 +809,7 @@ function installNativeDragHandlers() {
     panel?.showToast('Removed from project', {
       label: 'Undo',
       onAction: () => {
-        void handleMoveChat(dragged.conversationId, previousProjectId).catch(showMoveError);
+        void handleUndoMoveChat(dragged.conversationId, null, previousProjectId).catch(showMoveError);
       }
     });
     void handleMoveChat(dragged.conversationId, null).catch((error) => {

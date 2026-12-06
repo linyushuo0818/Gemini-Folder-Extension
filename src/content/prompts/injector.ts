@@ -397,8 +397,13 @@ function scheduleTryInject() {
 function startObserver() {
     if (observer) return;
     observer = new MutationObserver((mutations) => {
-        // 流式输出期间高频 DOM 变动先走 O(1) 引用短路，避免每波 token 触发强制布局测量。
-        if (currentButton?.isConnected && currentComposerRoot?.isConnected && currentComposerRoot.contains(currentButton)) {
+        // 流式输出期间高频 DOM 变动先走 O(1) 短路；同时检查 offsetParent 防止旧输入区隐藏后卡死不重注。
+        if (
+            currentButton?.isConnected &&
+            currentButton.offsetParent !== null &&
+            currentComposerRoot?.isConnected &&
+            currentComposerRoot.contains(currentButton)
+        ) {
             return;
         }
         const shouldCheck = mutations.some((m) => m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0));
@@ -407,6 +412,10 @@ function startObserver() {
         }
     });
     observer.observe(document.body, { childList: true, subtree: true });
+    // Chat / Spark 等 SPA 路由切换时主动复核输入区，避免旧容器被隐藏但仍连接时漏注入。
+    window.addEventListener('popstate', scheduleTryInject);
+    const nav = (window as Window & { navigation?: EventTarget }).navigation;
+    nav?.addEventListener?.('currententrychange', scheduleTryInject);
 }
 
 function tryInject() {

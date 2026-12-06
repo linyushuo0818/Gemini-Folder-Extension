@@ -108,9 +108,22 @@ export interface SubmenuIntentController {
   reset: () => void;
 }
 
+export function computeShortenedCloseDelay(
+  now: number,
+  currentDeadline: number,
+  requestedDelayMs: number
+): number | null {
+  const target = now + Math.max(0, requestedDelayMs);
+  if (currentDeadline > 0 && target >= currentDeadline) {
+    return null;
+  }
+  return Math.max(0, target - now);
+}
+
 export function createSubmenuIntent(options: SubmenuIntentOptions): SubmenuIntentController {
   let openTimer: number | undefined;
   let closeTimer: number | undefined;
+  let closeDeadline = 0;
   let trackController: AbortController | null = null;
   let lastPoint: PointerPoint | null = null;
   let graceDeadline = 0;
@@ -133,18 +146,29 @@ export function createSubmenuIntent(options: SubmenuIntentOptions): SubmenuInten
       window.clearTimeout(closeTimer);
       closeTimer = undefined;
     }
+    closeDeadline = 0;
     stopTracking();
   }
 
   function armCloseTimer(delayMs: number) {
+    const safeDelay = Math.max(0, delayMs);
     if (closeTimer !== undefined) window.clearTimeout(closeTimer);
+    closeDeadline = performance.now() + safeDelay;
     closeTimer = window.setTimeout(() => {
       closeTimer = undefined;
+      closeDeadline = 0;
       stopTracking();
       if (!options.isFocusInsideSubmenu()) {
         options.onClose();
       }
-    }, Math.max(0, delayMs));
+    }, safeDelay);
+  }
+
+  function shortenCloseTimer(delayMs: number) {
+    const shortened = computeShortenedCloseDelay(performance.now(), closeDeadline, delayMs);
+    if (shortened !== null) {
+      armCloseTimer(shortened);
+    }
   }
 
   function scheduleOpen(openNow: () => void) {
@@ -203,7 +227,8 @@ export function createSubmenuIntent(options: SubmenuIntentOptions): SubmenuInten
       if (movingToward) {
         armCloseTimer(Math.min(SUBMENU_SAFE_TRIANGLE_GRACE_MS, remaining));
       } else {
-        armCloseTimer(SUBMENU_AWAY_CLOSE_DELAY_MS);
+        // 远离方向只缩短已有关闭期限，避免持续移动不断推迟关闭。
+        shortenCloseTimer(SUBMENU_AWAY_CLOSE_DELAY_MS);
       }
     }, { capture: true, passive: true, signal: controller.signal });
   }

@@ -1,4 +1,4 @@
-import { storageLocalGet, storageLocalSet } from '../../shared/webext';
+import { storageLocalGet, storageLocalSet, webext } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
@@ -71,10 +71,14 @@ interface RuntimeState {
   maxRemembered: number;
   errorThreshold: number;
   foldState: Set<string>;
+  pendingAdds: Set<string>;
+  pendingDeletes: Set<string>;
+  persistTail: Promise<void>;
   observedRoots: Set<HTMLElement>;
   contentByRoot: WeakMap<HTMLElement, HTMLElement>;
   observer: MutationObserver | null;
   stopThemeObserver: (() => void) | null;
+  storageChangeListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null;
   scanTimerId: number | null;
   persistTimerId: number | null;
   initialized: boolean;
@@ -88,16 +92,46 @@ const runtime: RuntimeState = {
   maxRemembered: DEFAULT_MAX_REMEMBERED,
   errorThreshold: DEFAULT_ERROR_THRESHOLD,
   foldState: new Set<string>(),
+  pendingAdds: new Set<string>(),
+  pendingDeletes: new Set<string>(),
+  persistTail: Promise.resolve(),
   observedRoots: new Set<HTMLElement>(),
   contentByRoot: new WeakMap<HTMLElement, HTMLElement>(),
   observer: null,
   stopThemeObserver: null,
+  storageChangeListener: null,
   scanTimerId: null,
   persistTimerId: null,
   initialized: false,
   tripped: false,
   consecutiveErrors: 0
 };
+
+export function mergeFoldDelta(
+  persistedKeys: Iterable<string>,
+  adds: Iterable<string>,
+  deletes: Iterable<string>,
+  maxRemembered: number
+): string[] {
+  const merged = new Set<string>();
+  for (const key of persistedKeys) {
+    if (key) merged.add(key);
+  }
+  for (const key of deletes) {
+    merged.delete(key);
+  }
+  for (const key of adds) {
+    if (!key) continue;
+    merged.delete(key);
+    merged.add(key);
+  }
+  while (merged.size > maxRemembered) {
+    const oldest = merged.values().next().value as string | undefined;
+    if (!oldest) break;
+    merged.delete(oldest);
+  }
+  return Array.from(merged);
+}
 
 export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}): void {
   if (runtime.initialized || runtime.tripped) {
@@ -162,6 +196,19 @@ function startObservers(): void {
   window.addEventListener('resize', onPassiveSignal, { passive: true });
   window.addEventListener('popstate', onPassiveSignal);
   window.addEventListener('hashchange', onPassiveSignal);
+
+  if (!runtime.storageChangeListener && webext.storage?.onChanged?.addListener) {
+    runtime.storageChangeListener = (changes, area) => {
+      if (area !== 'local' || !changes[FOLDS_KEY]) return;
+      const raw = changes[FOLDS_KEY].newValue;
+      const nextKeys = raw && typeof raw === 'object' ? Object.keys(raw as Record<string, unknown>).filter(Boolean) : [];
+      runtime.foldState = new Set(
+        mergeFoldDelta(nextKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+      );
+      scheduleScan(0);
+    };
+    webext.storage.onChanged.addListener(runtime.storageChangeListener);
+  }
 }
 
 function onPassiveSignal(): void {
@@ -346,8 +393,12 @@ function ensureToggleButton(root: HTMLElement): HTMLButtonElement {
         const beforeTop = nextCollapsed ? root.getBoundingClientRect().top : 0;
         if (nextCollapsed) {
           rememberFoldedKey(key);
+          runtime.pendingDeletes.delete(key);
+          runtime.pendingAdds.add(key);
         } else {
           runtime.foldState.delete(key);
+          runtime.pendingAdds.delete(key);
+          runtime.pendingDeletes.add(key);
         }
         applyCollapsedState(content, button as HTMLButtonElement, nextCollapsed);
         // 滚动锚定：收起已滚过顶部的长回复时把回复锚回视口，避免高度骤缩导致空间迷失。
@@ -492,13 +543,32 @@ function schedulePersist(): void {
   }
   runtime.persistTimerId = window.setTimeout(() => {
     runtime.persistTimerId = null;
-    void guardedAsync('persist', async () => {
-      const payload: FoldMap = {};
-      runtime.foldState.forEach((key) => {
-        payload[key] = 1;
+    const batchAdds = Array.from(runtime.pendingAdds);
+    const batchDeletes = Array.from(runtime.pendingDeletes);
+    runtime.pendingAdds.clear();
+    runtime.pendingDeletes.clear();
+    if (!batchAdds.length && !batchDeletes.length) return;
+
+    // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
+    const task = async () => {
+      await guardedAsync('persist', async () => {
+        const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
+        const raw = current?.[FOLDS_KEY];
+        const persistedKeys = raw && typeof raw === 'object'
+          ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
+          : [];
+        const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
+        const payload: FoldMap = {};
+        for (const key of mergedKeys) {
+          payload[key] = 1;
+        }
+        await storageLocalSet({ [FOLDS_KEY]: payload });
+        runtime.foldState = new Set(
+          mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+        );
       });
-      await storageLocalSet({ [FOLDS_KEY]: payload });
-    });
+    };
+    runtime.persistTail = runtime.persistTail.then(task, task);
   }, PERSIST_DELAY_MS);
 }
 
@@ -554,6 +624,11 @@ function stopRuntime(): void {
   window.removeEventListener('resize', onPassiveSignal);
   window.removeEventListener('popstate', onPassiveSignal);
   window.removeEventListener('hashchange', onPassiveSignal);
+
+  if (runtime.storageChangeListener && webext.storage?.onChanged?.removeListener) {
+    webext.storage.onChanged.removeListener(runtime.storageChangeListener);
+    runtime.storageChangeListener = null;
+  }
 }
 
 function removeInjectedUi(): void {

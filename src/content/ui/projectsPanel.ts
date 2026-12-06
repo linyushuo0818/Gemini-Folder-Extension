@@ -32,6 +32,11 @@ interface ProjectsPanelOptions {
   onToggleCollapse: (collapsed: boolean) => void;
   onRemoveChatFromProject: (conversationId: string) => Promise<void>;
   onMoveChatToProject: (conversationId: string, projectId: string) => Promise<void>;
+  onUndoMoveChat: (
+    conversationId: string,
+    expectedCurrentProjectId: string | null,
+    restoreProjectId: string | null
+  ) => Promise<void>;
   canRunNativeChatAction: (conversationId: string) => boolean;
   onNativeChatAction: (conversationId: string, action: NativeChatAction) => Promise<boolean>;
 }
@@ -289,7 +294,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
                 showToast(`Removed from ${project.name}`, {
                   label: 'Undo',
                   onAction: () => {
-                    void options.onMoveChatToProject(chatId, chatProjectId).catch(showMoveError);
+                    void options.onUndoMoveChat(chatId, null, chatProjectId).catch(showMoveError);
                   }
                 });
                 void options.onRemoveChatFromProject(chatId).catch(showMoveError);
@@ -300,7 +305,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
                   showToast(`Moved to ${targetProject.name}`, {
                     label: 'Undo',
                     onAction: () => {
-                      void options.onMoveChatToProject(chatId, chatProjectId).catch(showMoveError);
+                      void options.onUndoMoveChat(chatId, targetProjectId, chatProjectId).catch(showMoveError);
                     }
                   });
                 }
@@ -457,10 +462,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         showToast(`Moved to ${targetProject.name}`, {
           label: 'Undo',
           onAction: () => {
-            const undoPromise = previousProjectId
-              ? options.onMoveChatToProject(dragged.conversationId, previousProjectId)
-              : options.onRemoveChatFromProject(dragged.conversationId);
-            void undoPromise.catch(showMoveError);
+            void options.onUndoMoveChat(dragged.conversationId, targetProjectId, previousProjectId).catch(showMoveError);
           }
         });
       }

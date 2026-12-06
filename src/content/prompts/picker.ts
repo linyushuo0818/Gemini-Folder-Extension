@@ -63,6 +63,7 @@ export class PromptPicker {
   private modalInitialContent = '';
   private modalDiscardConfirm = false;
   private modalDiscardTimer: number | null = null;
+  private modalSaving = false;
   private editingPrompt: Prompt | null = null;
 
   private constructor() {
@@ -181,7 +182,7 @@ export class PromptPicker {
     this.session = null;
     this.opener = null;
     this.stopPositionTracking();
-    if (this.isEditing()) this.closeModal(false);
+    if (this.isEditing()) this.closeModal(false, true);
     this.host.style.pointerEvents = 'none';
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     hideSurface(picker, () => {
@@ -518,6 +519,7 @@ export class PromptPicker {
     this.editingPrompt = prompt || null;
     this.modalInitialTitle = prompt?.title || '';
     this.modalInitialContent = prompt?.content || '';
+    this.modalSaving = false;
     this.resetDiscardConfirm();
     this.modalDeleteConfirm = false;
     if (this.modalDeleteTimer) {
@@ -576,7 +578,7 @@ export class PromptPicker {
       const currentTitle = (titleInput?.value || '').trim();
       const currentContent = (contentInput?.value || '').trim();
       if (saveBtn) {
-        saveBtn.disabled = !(currentTitle.length > 0 && currentContent.length > 0);
+        saveBtn.disabled = this.modalSaving || !(currentTitle.length > 0 && currentContent.length > 0);
       }
     };
 
@@ -613,7 +615,7 @@ export class PromptPicker {
     overlay.querySelector('#modal-save')?.addEventListener('click', () => this.savePrompt());
     overlay.querySelector('#modal-delete')?.addEventListener('click', async () => {
       const deleteBtn = overlay.querySelector('#modal-delete') as HTMLButtonElement | null;
-      if (!this.editingPrompt || !deleteBtn) return;
+      if (!this.editingPrompt || !deleteBtn || this.modalSaving) return;
 
       if (!this.modalDeleteConfirm) {
         this.modalDeleteConfirm = true;
@@ -639,14 +641,14 @@ export class PromptPicker {
       }
       const status = overlay.querySelector<HTMLElement>('#form-status')!;
       const deletingId = this.editingPrompt.id;
-      deleteBtn.disabled = true;
-      if (saveBtn) saveBtn.disabled = true;
+      this.setModalBusy(true);
       try {
         await promptStore.delete(deletingId);
+        this.setModalBusy(false);
         if (status.isConnected && this.isEditing()) this.closeModal();
       } catch {
+        this.setModalBusy(false);
         status.textContent = 'Could not delete this prompt. Please try again.';
-        deleteBtn.disabled = false;
         updateSaveEnabled();
       }
     });
@@ -682,6 +684,7 @@ export class PromptPicker {
   }
 
   private requestCloseModal(source: 'escape' | 'backdrop') {
+    if (this.modalSaving) return;
     if (!this.hasUnsavedModalDraft() || this.modalDiscardConfirm) {
       this.closeModal();
       return;
@@ -700,7 +703,21 @@ export class PromptPicker {
     }, 3000);
   }
 
-  private closeModal(restoreFocus = true) {
+  private setModalBusy(busy: boolean) {
+    this.modalSaving = busy;
+    const overlay = this.shadow.getElementById('modal-overlay');
+    const dialog = overlay?.querySelector<HTMLElement>('.modal');
+    dialog?.setAttribute('aria-busy', String(busy));
+    overlay?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(
+      'input, textarea, button'
+    ).forEach((control) => {
+      control.disabled = busy;
+    });
+  }
+
+  private closeModal(restoreFocus = true, force = false) {
+    if (this.modalSaving && !force) return;
+    this.modalSaving = false;
     this.resetDiscardConfirm();
     const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
     hideSurface(overlay, () => { overlay.innerHTML = ''; });
@@ -730,8 +747,11 @@ export class PromptPicker {
   }
 
   private async savePrompt() {
-    const title = (this.shadow.getElementById('prompt-title') as HTMLInputElement)?.value.trim();
-    const content = (this.shadow.getElementById('prompt-content') as HTMLTextAreaElement)?.value.trim();
+    if (this.modalSaving) return;
+    const titleInput = this.shadow.getElementById('prompt-title') as HTMLInputElement | null;
+    const contentInput = this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null;
+    const title = titleInput?.value.trim() ?? '';
+    const content = contentInput?.value.trim() ?? '';
     const status = this.shadow.getElementById('form-status');
 
     if (this.shadow.querySelector<HTMLButtonElement>('#modal-save')?.disabled) return;
@@ -741,10 +761,8 @@ export class PromptPicker {
     }
 
     const saveButton = this.shadow.getElementById('modal-save') as HTMLButtonElement | null;
-    if (saveButton) {
-      saveButton.disabled = true;
-      saveButton.textContent = 'Saving…';
-    }
+    this.setModalBusy(true);
+    if (saveButton) saveButton.textContent = 'Saving…';
     if (status) status.textContent = '';
     try {
       await promptStore.save({
@@ -752,14 +770,15 @@ export class PromptPicker {
         title,
         content
       });
+      this.setModalBusy(false);
       if (status?.isConnected && this.isEditing()) this.closeModal();
     } catch {
-      if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
-    } finally {
+      this.setModalBusy(false);
       if (saveButton) {
-        saveButton.disabled = false;
         saveButton.textContent = 'Save';
+        saveButton.disabled = !(title.length > 0 && content.length > 0);
       }
+      if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
     }
   }
 

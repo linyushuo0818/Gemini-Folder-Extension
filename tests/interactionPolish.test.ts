@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isPointerMovingTowardSubmenu } from '../src/content/ui/submenuIntent';
-import { matchNativeMenuAction } from '../src/content/dom/nativeChatActions';
+import { computeShortenedCloseDelay, isPointerMovingTowardSubmenu } from '../src/content/ui/submenuIntent';
+import {
+  isDeleteConfirmButtonDescriptor,
+  matchNativeMenuAction,
+  selectOwnedNativeMenu
+} from '../src/content/dom/nativeChatActions';
+import { projectOptimisticState } from '../src/content/optimisticState';
+import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
+import type { ChatRef, Project } from '../src/shared/types';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
 const LEFT_SUBMENU = { left: 20, top: 100, right: 240, bottom: 320 };
@@ -74,4 +81,76 @@ test('matchNativeMenuAction matches by data-test-id, mat-icon, and localized tex
   assert.equal(matchNativeMenuAction({ testId: 'pin-button', iconNames: ['push_pin'], text: ' Pin ' }, 'share'), false);
   assert.equal(matchNativeMenuAction({ testId: 'delete-button', disabled: true, text: 'Delete' }, 'delete'), false);
   assert.equal(matchNativeMenuAction({ isExtensionItem: true, text: 'Delete' }, 'delete'), false);
+});
+
+test('selectOwnedNativeMenu strictly excludes pre-existing and closing menus from previous chat A when proxying chat B', () => {
+  const menuA = { id: 'mat-menu-panel-1', isClosing: true };
+  const preExistingVisible = { id: 'mat-menu-panel-2', isClosing: false };
+  const menuB = { id: 'mat-menu-panel-3', isClosing: false };
+  const preExisting = new Set([menuA, preExistingVisible]);
+
+  // Before B's menu mounts, fallback must return null instead of picking A's dying menu
+  assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible], null, preExisting), null);
+  assert.equal(selectOwnedNativeMenu([menuA], 'mat-menu-panel-1', preExisting), null);
+
+  // Once B's menu mounts, selects B cleanly (with or without aria-controls)
+  assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], 'mat-menu-panel-3', preExisting), menuB);
+  assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], null, preExisting), menuB);
+});
+
+test('isDeleteConfirmButtonDescriptor accepts official delete confirm buttons and rejects Cancel/disabled buttons', () => {
+  assert.equal(isDeleteConfirmButtonDescriptor({ testId: 'confirm-button', text: 'Delete' }), true);
+  assert.equal(isDeleteConfirmButtonDescriptor({ text: 'Delete' }), true);
+  assert.equal(isDeleteConfirmButtonDescriptor({ text: '删除' }), true);
+  assert.equal(isDeleteConfirmButtonDescriptor({ text: 'Cancel' }), false);
+  assert.equal(isDeleteConfirmButtonDescriptor({ text: '取消' }), false);
+  assert.equal(isDeleteConfirmButtonDescriptor({ testId: 'confirm-button', text: 'Delete', disabled: true }), false);
+});
+
+test('projectOptimisticState keeps C visible when stale storage snapshot from A->B arrives mid-flight', () => {
+  const projects: Project[] = [
+    { id: 'pA', name: 'A', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 1 },
+    { id: 'pB', name: 'B', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 2, updatedAt: 2, sortIndex: 2 },
+    { id: 'pC', name: 'C', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 3, updatedAt: 3, sortIndex: 3 }
+  ];
+  // Stale storage.onChanged snapshot from intermediate move A -> B
+  const committedChats = new Map<string, ChatRef>([
+    ['chat-1', { conversationId: 'chat-1', title: 'Test', projectId: 'pB', updatedAt: 100, lastUrl: '/app/chat-1' }]
+  ]);
+  // Newer move B -> C is still pending in flight, and pA pin is still pending
+  const pendingPins = new Map([['pA', { token: 1, isPinned: true }]]);
+  const pendingMoves = new Map([
+    ['chat-1', {
+      token: 2,
+      projectId: 'pC',
+      fallbackChat: { conversationId: 'chat-1', title: 'Test', projectId: 'pC', updatedAt: 200, lastUrl: '/app/chat-1' }
+    }]
+  ]);
+
+  const projected = projectOptimisticState(projects, committedChats, pendingPins, pendingMoves);
+  assert.equal(projected.chatIndex.get('chat-1')?.projectId, 'pC');
+  assert.equal(projected.projects.find((p) => p.id === 'pA')?.isPinned, true);
+});
+
+test('computeShortenedCloseDelay never postpones an already-shorter away close deadline', () => {
+  // Initial base close deadline is 180ms out; moving away shortens it to 60ms
+  assert.equal(computeShortenedCloseDelay(1000, 1180, 60), 60);
+  // 20ms later while still moving away, deadline is 1060 (40ms left); must NOT postpone back to 1080
+  assert.equal(computeShortenedCloseDelay(1020, 1060, 60), null);
+  // If no timer exists (deadline 0), arms the requested delay
+  assert.equal(computeShortenedCloseDelay(1000, 0, 60), 60);
+});
+
+test('mergeFoldDelta preserves concurrent fold toggles from two tabs without overwriting', () => {
+  // Tab A persisted k1; Tab B folds k2 concurrently while unaware of k1
+  const afterTabB = mergeFoldDelta(['k1'], ['k2'], [], 10);
+  assert.deepEqual(afterTabB, ['k1', 'k2']);
+
+  // Tab A unfolds k1 while Tab B's k2 stays intact
+  const afterUnfold = mergeFoldDelta(afterTabB, [], ['k1'], 10);
+  assert.deepEqual(afterUnfold, ['k2']);
+
+  // Enforces LRU maxRemembered cap
+  const capped = mergeFoldDelta(['k1', 'k2'], ['k3'], [], 2);
+  assert.deepEqual(capped, ['k2', 'k3']);
 });
