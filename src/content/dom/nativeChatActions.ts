@@ -4,9 +4,11 @@ import { dismissNativeMenu, isGeminiChatMenu } from './menus';
 export type NativeChatAction = 'share' | 'rename' | 'delete';
 
 const PROXY_ACTIVE_ATTR = 'data-gp-proxy-native-menu';
+const PROXY_CLOSING_ATTR = 'data-gp-proxy-closing-menu';
 const PROXY_STYLE_ID = 'gp-native-proxy-style';
 const MENU_OPEN_MAX_FRAMES = 24;
 const PROXY_HARD_TIMEOUT_MS = 850;
+const CLOSING_MENU_CLEANUP_MS = 600;
 
 const ACTION_SPECS: Record<NativeChatAction, {
   testIds: string[];
@@ -41,11 +43,15 @@ function ensureProxyStyle(): void {
   if (document.getElementById(PROXY_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = PROXY_STYLE_ID;
-  // 仅透明化临时打开的原生菜单和透明遮罩，绝不隐藏随后弹出的官方对话框（Share / Rename / Delete）。
+  // 仅隐藏临时打开与退场中的原生菜单及其透明遮罩，绝不隐藏随后弹出的官方对话框（Share / Rename / Delete）。
+  // 隐藏原生行 rect 为 (0,0)，若在 Angular 菜单退场动画结束前解除抑制，会在左上角短暂闪现菜单。
   style.textContent = `
+    :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-pane:has(.conversation-actions-menu, .mat-mdc-menu-panel),
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .conversation-actions-menu,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .mat-mdc-menu-panel,
-    :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-transparent-backdrop {
+    :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-transparent-backdrop,
+    [${PROXY_CLOSING_ATTR}="true"] {
+      visibility: hidden !important;
       opacity: 0 !important;
       pointer-events: none !important;
       transition: none !important;
@@ -53,6 +59,26 @@ function ensureProxyStyle(): void {
     }
   `;
   document.documentElement.appendChild(style);
+}
+
+function markClosingMenuHidden(menu: HTMLElement): void {
+  const targets = new Set<HTMLElement>([menu]);
+  const pane = menu.closest<HTMLElement>('.cdk-overlay-pane');
+  if (pane) targets.add(pane);
+  const boundingBox = menu.closest<HTMLElement>('.cdk-overlay-connected-position-bounding-box');
+  if (boundingBox) targets.add(boundingBox);
+  document
+    .querySelectorAll<HTMLElement>('.cdk-overlay-container .cdk-overlay-transparent-backdrop')
+    .forEach((backdrop) => targets.add(backdrop));
+
+  targets.forEach((el) => el.setAttribute(PROXY_CLOSING_ATTR, 'true'));
+
+  // Angular 通常在 ~150ms 内卸载菜单节点；兜底定时清理属性，避免节点复用时残留隐藏态。
+  window.setTimeout(() => {
+    targets.forEach((el) => {
+      if (el.isConnected) el.removeAttribute(PROXY_CLOSING_ATTR);
+    });
+  }, CLOSING_MENU_CLEANUP_MS);
 }
 
 function setProxyVisualSuppression(active: boolean): void {
@@ -263,14 +289,16 @@ export async function triggerNativeChatAction(
 
       const actionButton = findNativeMenuActionButton(menu, action);
       if (!actionButton) {
+        markClosingMenuHidden(menu);
         dismissNativeMenu(menu, clickTarget);
         await nextFrame();
         dismissAnyStrayChatMenu(triggerHost, clickTarget);
         return false;
       }
 
+      // 在触发原生按钮前锁定该退场菜单隐藏，覆盖 Angular ~150ms 的退场动画窗口，彻底消除左上角闪烁。
+      markClosingMenuHidden(menu);
       actionButton.click();
-      // 等一帧让 Angular CDK 卸载透明菜单并挂载官方弹窗，再恢复遮罩样式。
       await nextFrame();
       return true;
     } catch (error) {
