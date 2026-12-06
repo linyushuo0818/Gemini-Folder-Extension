@@ -7,8 +7,9 @@ import {
   getIconLabel, getPaletteIconColor, renderIconSvg, resolveProjectIconColor
 } from './icons';
 import { renderUiIcon, UiIconName } from './uiIcons';
-import { showSurface, hideSurface, setSurfaceOrigin, installMotionStyles, shouldAnimateMotion, MOTION_EASE } from './motion';
+import { showSurface, hideSurface, setSurfaceOrigin, installMotionStyles, shouldAnimateMotion, isKeyboardInput, MOTION_EASE } from './motion';
 import { createSubmenuIntent } from './submenuIntent';
+import { NativeChatAction } from '../dom/nativeChatActions';
 import { PROJECT_ICON_STYLE_CSS } from './projectIconStyle';
 import { PANEL_TITLE_TYPOGRAPHY } from './typography';
 import { SURFACE_THEME_CSS } from './surfaceTheme';
@@ -31,6 +32,8 @@ interface ProjectsPanelOptions {
   onToggleCollapse: (collapsed: boolean) => void;
   onRemoveChatFromProject: (conversationId: string) => Promise<void>;
   onMoveChatToProject: (conversationId: string, projectId: string) => Promise<void>;
+  canRunNativeChatAction: (conversationId: string) => boolean;
+  onNativeChatAction: (conversationId: string, action: NativeChatAction) => Promise<boolean>;
 }
 
 type ModalMode = 'create' | 'edit';
@@ -254,12 +257,13 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        const openedByKeyboard = (event as MouseEvent).detail === 0 || isKeyboardInput();
         projectMenu.close();
         chatMenu.close();
         if (sectionMenu.isOpen()) {
           sectionMenu.close(true);
         } else {
-          openSectionMenu(sectionMenuButton);
+          openSectionMenu(sectionMenuButton, openedByKeyboard);
         }
         return;
       }
@@ -269,6 +273,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        const openedByKeyboard = (event as MouseEvent).detail === 0 || isKeyboardInput();
         sectionMenu.close();
         projectMenu.close();
         const chatRow = chatMenuButton.closest<HTMLElement>('[data-gp-chat-id]');
@@ -277,11 +282,14 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         const chatProjectId = chatRow.dataset.gpProjectId as string;
         const project = state.projects.find((p) => p.id === chatProjectId);
         if (project) {
+          const hasNativeActions = options.canRunNativeChatAction(chatId);
           chatMenu.open(
             chatMenuButton,
             chatProjectId,
             project.name,
             {
+              hasNativeActions,
+              openedByKeyboard,
               onRemove: () => {
                 showToast(`Removed from ${project.name}`, {
                   label: 'Undo',
@@ -302,6 +310,12 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
                   });
                 }
                 void options.onMoveChatToProject(chatId, targetProjectId).catch(showMoveError);
+              },
+              onNativeAction: async (action) => {
+                const ok = await options.onNativeChatAction(chatId, action);
+                if (!ok) {
+                  showToast('Action unavailable right now. Please try again.');
+                }
               }
             }
           );
@@ -329,13 +343,14 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        const openedByKeyboard = (event as MouseEvent).detail === 0 || isKeyboardInput();
         sectionMenu.close();
         chatMenu.close();
         const projectRow = projectMenuButton.closest<HTMLElement>('[data-gp-project-id]');
         const projectId = projectRow?.dataset.gpProjectId;
         const project = state.projects.find((item) => item.id === projectId);
         if (project) {
-          openProjectMenu(project, projectMenuButton);
+          openProjectMenu(project, projectMenuButton, openedByKeyboard);
         }
         return;
       }
@@ -661,8 +676,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     });
   }
 
-  function openProjectMenu(project: Project, anchor: HTMLButtonElement) {
+  function openProjectMenu(project: Project, anchor: HTMLButtonElement, openedByKeyboard = false) {
     projectMenu.open(anchor, project, {
+      openedByKeyboard,
       onReturnFocus: () => {
         const row = panelRoot.querySelector(`.gp-project[data-gp-project-id="${CSS.escape(project.id)}"]`);
         const target = row?.querySelector<HTMLElement>('[data-gp-action="project-menu"]') ??
@@ -717,8 +733,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     sectionMenu.update(currentSyncStatus);
   }
 
-  function openSectionMenu(anchor: HTMLButtonElement) {
+  function openSectionMenu(anchor: HTMLButtonElement, openedByKeyboard = false) {
     sectionMenu.open(anchor, currentSyncStatus, {
+      openedByKeyboard,
       onReturnFocus: () => {
         panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
       },
@@ -1848,6 +1865,9 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         color: var(--gp-fg);
         z-index: 2147483647;
       }
+      .gp-menu:focus {
+        outline: none;
+      }
       .gp-menu-item {
         display: flex;
         align-items: center;
@@ -2317,9 +2337,11 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   menu.className = 'gp-menu gp-project-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'Project actions');
+  menu.tabIndex = -1;
   layer.appendChild(menu);
 
   type ProjectMenuCallbacks = {
+    openedByKeyboard?: boolean;
     onTogglePin: () => Promise<void>;
     onPinError: (error: unknown) => void;
     onEdit: () => void;
@@ -2364,7 +2386,11 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       menu.style.top = `${top}px`;
       setSurfaceOrigin(menu, anchorRect, left, top);
     });
-    menu.querySelector<HTMLButtonElement>('[data-gp-menu]')?.focus();
+    if (nextCallbacks.openedByKeyboard) {
+      menu.querySelector<HTMLButtonElement>('[data-gp-menu]')?.focus({ preventScroll: true });
+    } else {
+      menu.focus({ preventScroll: true });
+    }
   }
 
   function close(restoreFocus = false) {
@@ -2434,9 +2460,11 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   menu.className = 'gp-menu gp-section-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', 'Projects options');
+  menu.tabIndex = -1;
   layer.appendChild(menu);
 
   type SectionMenuCallbacks = {
+    openedByKeyboard?: boolean;
     onReturnFocus: () => void;
     onSyncNow: () => Promise<void>;
     onConnectGoogleDrive: () => Promise<void>;
@@ -2591,7 +2619,11 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     const anchorRect = anchor.getBoundingClientRect();
     renderItems();
     showSurface(menu, 'menu', 'block', () => positionMenu(anchorRect));
-    menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    if (nextCallbacks.openedByKeyboard) {
+      menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    } else {
+      menu.focus({ preventScroll: true });
+    }
   }
 
   function update(nextStatus: CloudSyncStatus) {
@@ -2744,11 +2776,15 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
   menu.className = 'gp-menu gp-chat-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('data-gp-motion-fixed-children', '');
+  menu.tabIndex = -1;
   layer.appendChild(menu);
 
   let callbacks: {
+    hasNativeActions?: boolean;
+    openedByKeyboard?: boolean;
     onRemove: () => void;
     onMoveToProject: (projectId: string) => void;
+    onNativeAction: (action: NativeChatAction) => Promise<void>;
   } | null = null;
   let opener: HTMLElement | null = null;
   let closeSubmenu: ((restoreFocus?: boolean) => void) | null = null;
@@ -2768,8 +2804,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     projectId: string,
     projectName: string,
     nextCallbacks: {
+      hasNativeActions?: boolean;
+      openedByKeyboard?: boolean;
       onRemove: () => void;
       onMoveToProject: (projectId: string) => void;
+      onNativeAction: (action: NativeChatAction) => Promise<void>;
     }
   ) {
     close();
@@ -2780,6 +2819,22 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
 
     // 获取其他项目列表（排除当前项目）
     const otherProjects = getProjects().filter(p => p.id !== projectId);
+
+    const nativeActionsMarkup = nextCallbacks.hasNativeActions ? `
+      <div class="gp-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="native-share">
+        ${renderUiIcon('share', 18)}
+        <span>Share</span>
+      </button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="native-rename">
+        ${renderUiIcon('pencil', 18)}
+        <span>Rename</span>
+      </button>
+      <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-chat-action="native-delete">
+        ${renderUiIcon('trash', 18)}
+        <span>Delete</span>
+      </button>
+    ` : '';
 
     menu.innerHTML = `
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="remove">
@@ -2801,6 +2856,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
           `).join('')}
         </div>
       ` : ''}
+      ${nativeActionsMarkup}
     `;
 
     // 显示后按实际内容尺寸定位，不再依赖固定宽度。
@@ -2816,7 +2872,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
       menu.style.top = `${top}px`;
       setSurfaceOrigin(menu, anchorRect, left, top);
     });
-    menu.querySelector('button')?.focus({ preventScroll: true });
+    if (nextCallbacks.openedByKeyboard) {
+      menu.querySelector('button')?.focus({ preventScroll: true });
+    } else {
+      menu.focus({ preventScroll: true });
+    }
 
     const trigger = menu.querySelector<HTMLButtonElement>('.gp-submenu-trigger');
     const submenu = menu.querySelector<HTMLElement>('.gp-submenu');
@@ -2898,6 +2958,12 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
         callbacks.onMoveToProject(targetProjectId);
         close(true);
       }
+    } else if (action === 'native-share' || action === 'native-rename' || action === 'native-delete') {
+      const activeCallbacks = callbacks;
+      const nativeAction = action.slice('native-'.length) as NativeChatAction;
+      // 不把焦点抢回侧栏按钮，让 Gemini 官方 Share / Rename / Delete 弹窗自然获得焦点。
+      close(false);
+      void activeCallbacks.onNativeAction(nativeAction);
     }
   });
 

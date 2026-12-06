@@ -1,5 +1,6 @@
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { createSubmenuIntent, PointerPoint } from '../ui/submenuIntent';
+import { isNativeActionProxyActive } from './nativeChatActions';
 import { Project } from '../../shared/types';
 import {
   findChatsListContainer,
@@ -86,7 +87,7 @@ function isElementStillVisible(el: HTMLElement | null): boolean {
 
 // Shadow DOM 子菜单位于 CDK 遮罩层之上，且 kebab 按钮在遮罩激活时未必带有 aria-expanded="true" 或支持二次点击关闭，
 // 因此依次通过 CDK backdrop 点击、Escape 键盘事件与触发按钮兜底关闭原生菜单。
-function dismissNativeMenu(menu: HTMLElement | null, nativeButton: HTMLElement | null): void {
+export function dismissNativeMenu(menu: HTMLElement | null, nativeButton: HTMLElement | null): void {
   if (!menu || !isElementStillVisible(menu)) {
     if (!menu && nativeButton?.isConnected && nativeButton.getAttribute('aria-expanded') === 'true') {
       nativeButton.click();
@@ -238,6 +239,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
   }
 
   function begin(target: Element) {
+    if (isNativeActionProxyActive()) return;
     const button = target.closest<HTMLElement>('button, [role="button"], [aria-haspopup]');
     if (!button || !isChatKebabButton(button)) return;
     close();
@@ -317,8 +319,16 @@ export function moveMenuFocus(menu: HTMLElement, event: KeyboardEvent) {
     .filter((item) => item.getClientRects().length > 0 && !item.disabled);
   if (!items.length) return;
   const current = items.indexOf(event.target as HTMLButtonElement);
-  const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-    : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  let index: number;
+  if (event.key === 'Home') {
+    index = 0;
+  } else if (event.key === 'End') {
+    index = items.length - 1;
+  } else if (current < 0) {
+    index = event.key === 'ArrowUp' ? items.length - 1 : 0;
+  } else {
+    index = (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  }
   event.preventDefault();
   event.stopPropagation();
   items[index].focus();

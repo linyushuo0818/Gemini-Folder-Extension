@@ -12,6 +12,7 @@ import {
   injectProjectsSection
 } from './dom/anchors';
 import { attachChatMenuEnhancer } from './dom/menus';
+import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
 import { initGeminiResponseFolding } from './gemini/responseFolding';
 import * as prompts from './prompts';
@@ -85,6 +86,8 @@ let syncStatus: CloudSyncStatus = createDefaultSyncStatus(true, false);
 let optimisticSeq = 0;
 const projectPinTokens = new Map<string, number>();
 const chatMoveTokens = new Map<string, number>();
+const pendingNativeDeletes = new Map<string, number>();
+const PENDING_DELETE_TTL_MS = 60_000;
 
 function sendMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
   return runtimeSendMessage<BackgroundResponse>(message);
@@ -307,7 +310,9 @@ function ensurePanel() {
       onDeleteProject: handleDeleteProject,
       onToggleCollapse: handleToggleCollapse,
       onRemoveChatFromProject: (conversationId) => handleMoveChat(conversationId, null),
-      onMoveChatToProject: handleMoveChat
+      onMoveChatToProject: handleMoveChat,
+      canRunNativeChatAction: (conversationId) => hasNativeChatKebab(conversationId, chatsList),
+      onNativeChatAction: handleNativeChatAction
     });
     panel.setSyncStatus(syncStatus);
     panelHost = host;
@@ -396,6 +401,7 @@ function syncNativeChatsFromDom() {
   }
   state.nativeConversationIds = nativeConversationIds;
   state.nativeChatsReady = nativeConversationIds.size > 0;
+  reconcilePendingNativeDeletes();
 
   if (!stateReady || scanPending || !updates.length) return;
   scanPending = true;
@@ -625,6 +631,31 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
       chatMoveTokens.delete(conversationId);
     }
   }
+}
+
+function reconcilePendingNativeDeletes() {
+  if (!pendingNativeDeletes.size || !state.nativeChatsReady) return;
+  const now = Date.now();
+  for (const [conversationId, expiresAt] of Array.from(pendingNativeDeletes.entries())) {
+    if (now > expiresAt) {
+      pendingNativeDeletes.delete(conversationId);
+      continue;
+    }
+    if (!state.nativeConversationIds.has(conversationId)) {
+      pendingNativeDeletes.delete(conversationId);
+      if (state.chatIndex.get(conversationId)?.projectId) {
+        void handleMoveChat(conversationId, null).catch(() => undefined);
+      }
+    }
+  }
+}
+
+async function handleNativeChatAction(conversationId: string, action: NativeChatAction): Promise<boolean> {
+  const triggered = await triggerNativeChatAction(conversationId, action, chatsList);
+  if (triggered && action === 'delete') {
+    pendingNativeDeletes.set(conversationId, Date.now() + PENDING_DELETE_TTL_MS);
+  }
+  return triggered;
 }
 
 function readNativeMetadata(conversationId: string, link: HTMLAnchorElement): NativeChatMetadata {

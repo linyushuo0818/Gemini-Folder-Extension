@@ -11,23 +11,29 @@ const releasePress = () => {
   pressedControl?.removeAttribute('data-gp-pressing');
   pressedControl = null;
 };
-document.addEventListener('keydown', () => { keyboardInput = true; }, true);
-document.addEventListener('pointerdown', (event) => {
-  keyboardInput = false;
-  releasePress();
-  if (event.button !== 0) return;
-  const control = event.composedPath().find((node) =>
-    node instanceof HTMLElement && node.hasAttribute('data-gp-press')
-  ) as HTMLButtonElement | undefined;
-  if (control && !control.disabled) {
-    pressedControl = control;
-    control.setAttribute('data-gp-pressing', '');
-    control.addEventListener('pointerleave', releasePress, { once: true });
-  }
-}, true);
-document.addEventListener('pointerup', releasePress, true);
-document.addEventListener('pointercancel', releasePress, true);
-window.addEventListener('blur', releasePress);
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+  document.addEventListener('keydown', () => { keyboardInput = true; }, true);
+  document.addEventListener('pointerdown', (event) => {
+    keyboardInput = false;
+    releasePress();
+    if (event.button !== 0) return;
+    const control = event.composedPath().find((node) =>
+      node instanceof HTMLElement && node.hasAttribute('data-gp-press')
+    ) as HTMLButtonElement | undefined;
+    if (control && !control.disabled) {
+      pressedControl = control;
+      control.setAttribute('data-gp-pressing', '');
+      control.addEventListener('pointerleave', releasePress, { once: true });
+    }
+  }, true);
+  document.addEventListener('pointerup', releasePress, true);
+  document.addEventListener('pointercancel', releasePress, true);
+  window.addEventListener('blur', releasePress);
+}
+
+export function isKeyboardInput() {
+  return keyboardInput;
+}
 
 export function shouldAnimateMotion() {
   return !keyboardInput && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isPointerMovingTowardSubmenu } from '../src/content/ui/submenuIntent';
+import { matchNativeMenuAction } from '../src/content/dom/nativeChatActions';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
 const LEFT_SUBMENU = { left: 20, top: 100, right: 240, bottom: 320 };
@@ -51,4 +52,26 @@ test('safe triangle accepts pointer already within submenu tolerance band', () =
     isPointerMovingTowardSubmenu({ x: 230, y: 150 }, { x: 236, y: 150 }, RIGHT_SUBMENU),
     true
   );
+});
+
+test('matchNativeMenuAction matches by data-test-id, mat-icon, and localized text while skipping extension/disabled items', () => {
+  // Exact Gemini DOM contracts verified on live gemini.google.com
+  assert.equal(matchNativeMenuAction({ testId: 'share-button', iconNames: ['share_2'], text: ' Share conversation ' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ testId: 'rename-button', iconNames: ['edit'], text: ' Rename ' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ testId: 'delete-button', iconNames: ['delete'], text: ' Delete ' }, 'delete'), true);
+
+  // Icon fallback without testId or English text
+  assert.equal(matchNativeMenuAction({ iconNames: ['share_2'], text: 'Partager' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ iconNames: ['edit'], text: 'Renommer' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ iconNames: ['delete'], text: 'Supprimer' }, 'delete'), true);
+
+  // Localized text fallback
+  assert.equal(matchNativeMenuAction({ text: '分享对话' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: '重命名' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: '删除' }, 'delete'), true);
+
+  // Never match unrelated, disabled, or extension-injected items
+  assert.equal(matchNativeMenuAction({ testId: 'pin-button', iconNames: ['push_pin'], text: ' Pin ' }, 'share'), false);
+  assert.equal(matchNativeMenuAction({ testId: 'delete-button', disabled: true, text: 'Delete' }, 'delete'), false);
+  assert.equal(matchNativeMenuAction({ isExtensionItem: true, text: 'Delete' }, 'delete'), false);
 });
