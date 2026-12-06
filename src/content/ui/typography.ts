@@ -7,4 +7,6 @@ export const PANEL_TITLE_TYPOGRAPHY = `
   line-height: 30px;
   font-weight: 600;
   letter-spacing: -.02em;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
 `;

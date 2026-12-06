@@ -1,4 +1,5 @@
-import { showSurface, setSurfaceOrigin } from '../ui/motion';
+import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
+import { createSubmenuIntent, PointerPoint } from '../ui/submenuIntent';
 import { Project } from '../../shared/types';
 import {
   findChatsListContainer,
@@ -129,24 +130,29 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
   let trigger: HTMLElement | null = null;
   let kebab: HTMLElement | null = null;
   let submenu: HTMLElement | null = null;
-  let closeTimer: number | undefined;
+  const submenuIntent = createSubmenuIntent({
+    getSubmenu: () => submenu,
+    getTrigger: () => trigger,
+    isFocusInsideSubmenu: () => Boolean(submenu?.contains(options.overlayShadow.activeElement)),
+    onClose: () => closeSubmenu(),
+    signal: lifecycle.signal
+  });
 
-  function cancelClose() {
-    window.clearTimeout(closeTimer);
-    closeTimer = undefined;
-  }
-
-  function closeSubmenu(restoreFocus = false) {
-    cancelClose();
-    submenu?.remove();
+  function closeSubmenu(restoreFocus = false, immediate = false) {
+    submenuIntent.reset();
+    const closing = submenu;
     submenu = null;
+    if (closing) {
+      if (immediate) closing.remove();
+      else hideSurface(closing, () => closing.remove());
+    }
     trigger?.setAttribute('aria-expanded', 'false');
     trigger?.style.setProperty('background', 'transparent', 'important');
     if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
   }
 
   function close(restoreFocus = false) {
-    closeSubmenu();
+    closeSubmenu(false, true);
     session?.abort();
     session = null;
     trigger?.remove();
@@ -156,15 +162,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     kebab = null;
   }
 
-  function scheduleClose() {
-    cancelClose();
-    closeTimer = window.setTimeout(() => {
-      if (!submenu?.contains(options.overlayShadow.activeElement)) closeSubmenu();
-    }, 200);
-  }
-
   function openSubmenu(item: HTMLElement, conversationId: string, keyboard: boolean) {
-    cancelClose();
+    submenuIntent.reset();
     if (submenu) {
       if (keyboard) submenu.querySelector('button')?.focus();
       return;
@@ -208,8 +207,11 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     }
     if (current) addAction('Remove from Project', '', () => options.onMoveChat(conversationId, null));
 
-    menu.onmouseenter = cancelClose;
-    menu.onmouseleave = scheduleClose;
+    menu.onmouseenter = () => submenuIntent.cancelClose();
+    menu.onmouseleave = (event) => {
+      if (event.relatedTarget instanceof Node && trigger?.contains(event.relatedTarget)) return;
+      submenuIntent.scheduleClose({ x: event.clientX, y: event.clientY });
+    };
     menu.onkeydown = (event) => {
       if (event.key === 'Escape' || event.key === 'ArrowLeft') {
         event.preventDefault();
@@ -255,8 +257,9 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       if (root) {
         nativeMenu = findActualMenuRoot(findMenuContainer(root));
         trigger = injectMoveToProject(nativeMenu, {
+          hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
           open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
-          leave: scheduleClose,
+          leave: (origin) => submenuIntent.scheduleClose(origin),
           close
         });
         if (trigger) {
@@ -575,8 +578,9 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
 }
 
 function injectMoveToProject(menuRoot: HTMLElement, actions: {
+  hoverEnter: (item: HTMLElement) => void;
   open: (item: HTMLElement, keyboard: boolean) => void;
-  leave: () => void;
+  leave: (origin: PointerPoint) => void;
   close: (restoreFocus: boolean) => void;
 }): HTMLElement | null {
   const { container, deleteItem } = findMenuListContainer(menuRoot);
@@ -650,8 +654,8 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   item.appendChild(label);
   item.appendChild(arrow);
 
-  item.addEventListener('mouseenter', () => actions.open(item, false));
-  item.addEventListener('mouseleave', actions.leave);
+  item.addEventListener('mouseenter', () => actions.hoverEnter(item));
+  item.addEventListener('mouseleave', (event) => actions.leave({ x: event.clientX, y: event.clientY }));
   item.addEventListener('focus', () => {
     item.style.outline = '2px solid currentColor';
     item.style.outlineOffset = '-2px';
@@ -778,6 +782,7 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       max-width: calc(100vw - 16px);
       max-height: calc(100vh - 16px);
       overflow-y: auto;
+      overscroll-behavior: contain;
       box-sizing: border-box;
       padding: var(--gp-menu-inset, 6px);
       border-radius: var(--gp-radius-menu, 25px);

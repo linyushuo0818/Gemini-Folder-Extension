@@ -45,12 +45,24 @@ export class PromptPicker {
   private opener: HTMLElement | null = null;
   private editorOpener: HTMLElement | null = null;
   private positionFrame = 0;
+  private transitionDeadline = 0;
+  private positionController: AbortController | null = null;
+  private positionResizeObserver: ResizeObserver | null = null;
+  private livenessTimer: number | null = null;
   private geometry = '';
   private loadError = false;
   private selectedPromptId: string | null = null;
   private visiblePromptIds: string[] = [];
+  private keyboardNavigating = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private hasPointerSample = false;
   private modalDeleteConfirm = false;
   private modalDeleteTimer: number | null = null;
+  private modalInitialTitle = '';
+  private modalInitialContent = '';
+  private modalDiscardConfirm = false;
+  private modalDiscardTimer: number | null = null;
   private editingPrompt: Prompt | null = null;
 
   private constructor() {
@@ -85,7 +97,7 @@ export class PromptPicker {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (editing) this.closeModal();
+        if (editing) this.requestCloseModal('escape');
         else this.close(true);
         return;
       }
@@ -109,6 +121,7 @@ export class PromptPicker {
       if (!(target instanceof HTMLElement) || !target.matches('.search-input, .item-insert')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
+        this.setKeyboardNavigating(true);
         this.moveSelection(event.key === 'ArrowDown' ? 1 : -1);
       } else if (event.key === 'Enter' && (target.matches('.search-input') || event.ctrlKey || event.metaKey)) {
         event.preventDefault();
@@ -144,6 +157,8 @@ export class PromptPicker {
     this.selectedPromptId = null;
     this.visiblePromptIds = [];
     this.searchQuery = '';
+    this.setKeyboardNavigating(false);
+    this.hasPointerSample = false;
 
     this.host.style.display = 'block';
     this.host.style.pointerEvents = 'auto';
@@ -153,7 +168,7 @@ export class PromptPicker {
     this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     input.focus({ preventScroll: true });
-    this.positionPicker();
+    this.startPositionTracking();
     void promptStore.refresh().catch(() => {
       this.loadError = true;
       if (this.isOpen) this.updateList();
@@ -165,7 +180,7 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
-    cancelAnimationFrame(this.positionFrame);
+    this.stopPositionTracking();
     if (this.isEditing()) this.closeModal(false);
     this.host.style.pointerEvents = 'none';
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
@@ -178,16 +193,100 @@ export class PromptPicker {
     }
   }
 
-  private positionPicker = () => {
+  private setKeyboardNavigating(active: boolean) {
+    if (this.keyboardNavigating === active) return;
+    this.keyboardNavigating = active;
+    this.shadow.getElementById('list-container')?.toggleAttribute('data-gp-keyboard-nav', active);
+  }
+
+  private isSessionAlive(): boolean {
     const composer = this.session?.composer;
-    if (!composer?.isConnected || this.session?.url !== location.href ||
-        !composer.getClientRects().length) {
+    return Boolean(
+      composer &&
+      composer.isConnected &&
+      this.session?.url === location.href &&
+      composer.getClientRects().length > 0
+    );
+  }
+
+  private syncPositionOrClose = () => {
+    if (!this.isOpen) return;
+    if (!this.isSessionAlive()) {
       this.close();
       return;
     }
     this.updatePosition();
-    this.positionFrame = requestAnimationFrame(this.positionPicker);
   };
+
+  private trackTransitionFrames = () => {
+    this.positionFrame = 0;
+    if (!this.isOpen) return;
+    this.syncPositionOrClose();
+    if (this.isOpen && performance.now() < this.transitionDeadline) {
+      this.positionFrame = requestAnimationFrame(this.trackTransitionFrames);
+    }
+  };
+
+  private pulsePositionTracking(durationMs = 360) {
+    if (!this.isOpen) return;
+    this.transitionDeadline = Math.max(this.transitionDeadline, performance.now() + durationMs);
+    if (!this.positionFrame) {
+      this.positionFrame = requestAnimationFrame(this.trackTransitionFrames);
+    }
+  }
+
+  private startPositionTracking() {
+    this.stopPositionTracking();
+    const controller = new AbortController();
+    this.positionController = controller;
+    const { signal } = controller;
+
+    // 仅在窗口变化、滚动、容器尺寸变动或侧栏过渡期间更新定位，静止时零帧开销。
+    window.addEventListener('resize', this.syncPositionOrClose, { passive: true, signal });
+    window.addEventListener('popstate', this.syncPositionOrClose, { signal });
+    document.addEventListener('scroll', this.syncPositionOrClose, { capture: true, passive: true, signal });
+    document.addEventListener('transitionrun', (event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && !target.closest(`#${PICKER_ID}`)) {
+        this.pulsePositionTracking(380);
+      }
+    }, { capture: true, passive: true, signal });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => this.syncPositionOrClose());
+      this.positionResizeObserver = ro;
+      const composer = this.session?.composer;
+      if (composer) ro.observe(composer);
+      const main = document.querySelector<HTMLElement>('main, [role="main"]');
+      if (main) ro.observe(main);
+      const sidenav = document.querySelector<HTMLElement>('bard-sidenav, nav, aside');
+      if (sidenav) ro.observe(sidenav);
+      ro.observe(document.documentElement);
+    }
+
+    this.livenessTimer = window.setInterval(() => {
+      if (!this.isOpen) return;
+      if (!this.isSessionAlive()) this.close();
+    }, 400);
+
+    this.syncPositionOrClose();
+  }
+
+  private stopPositionTracking() {
+    if (this.positionFrame) {
+      cancelAnimationFrame(this.positionFrame);
+      this.positionFrame = 0;
+    }
+    this.transitionDeadline = 0;
+    this.positionController?.abort();
+    this.positionController = null;
+    this.positionResizeObserver?.disconnect();
+    this.positionResizeObserver = null;
+    if (this.livenessTimer !== null) {
+      window.clearInterval(this.livenessTimer);
+      this.livenessTimer = null;
+    }
+  }
 
   private updatePosition() {
     if (!this.session) return;
@@ -263,7 +362,7 @@ export class PromptPicker {
       .header { padding: 18px var(--gp-library-inset) 12px; flex-shrink: 0; }
       .library-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-inline: 8px; gap: 8px; }
       .library-title, .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
-      .library-count { font-size: 12px; color: var(--gp-fg-secondary); }
+      .library-count { font-size: 12px; color: var(--gp-fg-secondary); font-variant-numeric: tabular-nums; }
       .search-row { border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-pill); background: var(--gp-surface-sunken); transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
       .search-row:focus-within { background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .search-box { display: flex; align-items: center; height: 38px; padding: 0 8px 0 14px; gap: 8px; }
@@ -280,8 +379,10 @@ export class PromptPicker {
       .empty-box { min-height: 112px; display: grid; place-content: center; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .item { position: relative; border-radius: var(--gp-radius-library-item); margin-bottom: 4px; border: .5px solid transparent; transition: background var(--gp-transition); }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
-      .list:has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
-      .list:has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
+      .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
+      .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
+      .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
+      .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
       .item-insert { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 12px 14px; border-radius: inherit; }
       .item-content { min-width: 0; }
       .item-head { display: flex; align-items: center; min-height: 24px; padding-right: 36px; margin-bottom: 4px; }
@@ -314,7 +415,7 @@ export class PromptPicker {
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
       .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); }
       .content-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-      .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; }
+      .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
@@ -343,16 +444,16 @@ export class PromptPicker {
       <style>${this.getStyles()}</style>
       <div class="picker" role="dialog" aria-label="Prompt Library">
         <div class="header">
-          <div class="library-heading"><h2 class="library-title">Prompt Library</h2><span class="library-count" id="library-count"></span></div>
+          <div class="library-heading"><h2 class="library-title">Prompt Library</h2><span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span></div>
           <div class="search-row">
             <div class="search-box">
               <span class="search-icon">${ICONS.search}</span>
-              <input class="search-input" type="text" placeholder="Search prompts..." aria-label="Search prompts" />
+              <input class="search-input" type="text" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
               <button class="search-clear" type="button" aria-label="Clear search" hidden>${ICONS.close}</button>
             </div>
           </div>
         </div>
-        <div class="list" id="list-container"></div>
+        <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
         <div class="footer-action">
           <div class="footer-buttons">
             <span class="footer-hint">${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'Type / or ⌥/' : 'Type / or Alt+/'}</span>
@@ -389,6 +490,21 @@ export class PromptPicker {
     });
     const list = this.shadow.getElementById('list-container');
     list?.addEventListener('scroll', () => this.syncListScrollFade(list), { passive: true });
+    list?.addEventListener('pointermove', (event) => {
+      if (!this.hasPointerSample) {
+        this.lastPointerX = event.clientX;
+        this.lastPointerY = event.clientY;
+        this.hasPointerSample = true;
+        return;
+      }
+      const dx = event.clientX - this.lastPointerX;
+      const dy = event.clientY - this.lastPointerY;
+      if (dx * dx + dy * dy >= 4) {
+        this.lastPointerX = event.clientX;
+        this.lastPointerY = event.clientY;
+        this.setKeyboardNavigating(false);
+      }
+    }, { passive: true });
   }
 
   private syncListScrollFade(list: HTMLElement | null) {
@@ -400,6 +516,9 @@ export class PromptPicker {
   private showModal(prompt?: Prompt) {
     this.editorOpener = this.shadow.activeElement as HTMLElement | null;
     this.editingPrompt = prompt || null;
+    this.modalInitialTitle = prompt?.title || '';
+    this.modalInitialContent = prompt?.content || '';
+    this.resetDiscardConfirm();
     this.modalDeleteConfirm = false;
     if (this.modalDeleteTimer) {
       window.clearTimeout(this.modalDeleteTimer);
@@ -461,7 +580,10 @@ export class PromptPicker {
       }
     };
 
-    titleInput?.addEventListener('input', updateSaveEnabled);
+    titleInput?.addEventListener('input', () => {
+      this.resetDiscardConfirm(true);
+      updateSaveEnabled();
+    });
     titleInput?.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -473,6 +595,7 @@ export class PromptPicker {
       }
     });
     contentInput?.addEventListener('input', () => {
+      this.resetDiscardConfirm(true);
       updateContentMeta();
       updateSaveEnabled();
     });
@@ -529,7 +652,7 @@ export class PromptPicker {
     });
 
     overlay.onclick = (e) => {
-      if (e.target === overlay) this.closeModal();
+      if (e.target === overlay) this.requestCloseModal('backdrop');
     };
 
     setTimeout(() => {
@@ -537,7 +660,48 @@ export class PromptPicker {
     }, 50);
   }
 
+  private hasUnsavedModalDraft(): boolean {
+    const title = (this.shadow.getElementById('prompt-title') as HTMLInputElement | null)?.value ?? '';
+    const content = (this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null)?.value ?? '';
+    return title !== this.modalInitialTitle || content !== this.modalInitialContent;
+  }
+
+  private resetDiscardConfirm(clearMessage = false) {
+    this.modalDiscardConfirm = false;
+    if (this.modalDiscardTimer !== null) {
+      window.clearTimeout(this.modalDiscardTimer);
+      this.modalDiscardTimer = null;
+    }
+    if (clearMessage) {
+      const status = this.shadow.getElementById('form-status');
+      if (status?.dataset.gpDiscardNotice === '1') {
+        status.textContent = '';
+        delete status.dataset.gpDiscardNotice;
+      }
+    }
+  }
+
+  private requestCloseModal(source: 'escape' | 'backdrop') {
+    if (!this.hasUnsavedModalDraft() || this.modalDiscardConfirm) {
+      this.closeModal();
+      return;
+    }
+    this.modalDiscardConfirm = true;
+    const status = this.shadow.getElementById('form-status');
+    if (status) {
+      status.dataset.gpDiscardNotice = '1';
+      status.textContent = source === 'escape'
+        ? 'Unsaved changes — press Esc again to discard.'
+        : 'Unsaved changes — click outside again to discard.';
+    }
+    if (this.modalDiscardTimer !== null) window.clearTimeout(this.modalDiscardTimer);
+    this.modalDiscardTimer = window.setTimeout(() => {
+      this.resetDiscardConfirm(true);
+    }, 3000);
+  }
+
   private closeModal(restoreFocus = true) {
+    this.resetDiscardConfirm();
     const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
     hideSurface(overlay, () => { overlay.innerHTML = ''; });
     this.shadow.querySelector('.picker')?.removeAttribute('inert');
@@ -608,16 +772,25 @@ export class PromptPicker {
 
     const list = this.shadow.getElementById('list-container') as HTMLElement | null;
     if (!list) return;
+    let activeOptionId = '';
     list.querySelectorAll('.item').forEach((el) => {
       const row = el as HTMLElement;
-      row.classList.toggle('selected', row.dataset.id === this.selectedPromptId);
-      if (row.dataset.id === this.selectedPromptId) {
+      const isSelected = row.dataset.id === this.selectedPromptId;
+      row.classList.toggle('selected', isSelected);
+      row.setAttribute('aria-selected', String(isSelected));
+      if (isSelected) {
+        activeOptionId = row.id;
         row.scrollIntoView({ block: 'nearest' });
         if (followFocus && this.shadow.activeElement?.classList.contains('item-insert')) {
           row.querySelector<HTMLButtonElement>('.item-insert')?.focus();
         }
       }
     });
+    const input = this.shadow.querySelector<HTMLInputElement>('.search-input');
+    if (input) {
+      if (activeOptionId) input.setAttribute('aria-activedescendant', activeOptionId);
+      else input.removeAttribute('aria-activedescendant');
+    }
   }
 
   private insertSelectedPrompt(keepOpen: boolean) {
@@ -652,6 +825,7 @@ export class PromptPicker {
       if (this.loadError) empty.setAttribute('role', 'status');
       list.appendChild(empty);
       this.selectedPromptId = null;
+      this.shadow.querySelector<HTMLInputElement>('.search-input')?.removeAttribute('aria-activedescendant');
       this.geometry = '';
       this.updatePosition();
       this.syncListScrollFade(list);
@@ -662,11 +836,17 @@ export class PromptPicker {
       this.selectedPromptId = this.visiblePromptIds[0];
     }
 
-    displayPrompts.forEach((prompt) => {
+    let activeOptionId = '';
+    displayPrompts.forEach((prompt, index) => {
       const item = document.createElement('div');
+      const isSelected = this.selectedPromptId === prompt.id;
+      item.id = `gp-prompt-opt-${index}`;
       item.className = 'item library';
-      if (this.selectedPromptId === prompt.id) {
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(isSelected));
+      if (isSelected) {
         item.classList.add('selected');
+        activeOptionId = item.id;
       }
       item.dataset.id = prompt.id;
 
@@ -718,7 +898,7 @@ export class PromptPicker {
         void this.onSelect(prompt, false);
       });
       item.addEventListener('mouseenter', () => {
-        if (this.selectedPromptId === prompt.id) return;
+        if (this.keyboardNavigating || this.selectedPromptId === prompt.id) return;
         this.selectedPromptId = prompt.id;
         this.moveSelection(0, false);
       });
@@ -728,6 +908,11 @@ export class PromptPicker {
         (focused?.classList.contains('item-action-btn') ? editBtn : insertButton).focus({ preventScroll: true });
       }
     });
+    const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');
+    if (searchInput) {
+      if (activeOptionId) searchInput.setAttribute('aria-activedescendant', activeOptionId);
+      else searchInput.removeAttribute('aria-activedescendant');
+    }
     this.geometry = '';
     this.updatePosition();
     this.syncListScrollFade(list);

@@ -7,6 +7,7 @@ export const MOTION_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 let keyboardInput = false;
 let pressedControl: HTMLElement | null = null;
 const releasePress = () => {
+  pressedControl?.removeEventListener('pointerleave', releasePress);
   pressedControl?.removeAttribute('data-gp-pressing');
   pressedControl = null;
 };
@@ -21,6 +22,7 @@ document.addEventListener('pointerdown', (event) => {
   if (control && !control.disabled) {
     pressedControl = control;
     control.setAttribute('data-gp-pressing', '');
+    control.addEventListener('pointerleave', releasePress, { once: true });
   }
 }, true);
 document.addEventListener('pointerup', releasePress, true);
@@ -50,9 +52,9 @@ const styles = `
     transition: transform var(--gp-motion-close) var(--gp-motion-ease);
   }
   [data-gp-motion="toast"] {
-    --gp-motion-open: 250ms;
-    --gp-motion-close: 250ms;
-    transform: translateY(16px) scale(.97);
+    --gp-motion-open: 220ms;
+    --gp-motion-close: 160ms;
+    transform: translateY(14px) scale(.97);
   }
   [data-gp-motion][data-gp-motion-state="open"] {
     opacity: 1;
@@ -130,9 +132,10 @@ export function hideSurface(element: HTMLElement, onHidden?: () => void) {
   element.toggleAttribute('data-gp-motion-instant', keyboardInput);
   element.dataset.gpMotionState = 'closed';
   if (element.dataset.gpMotion !== 'toast') element.inert = true;
-  const duration = Math.max(...getComputedStyle(element).transitionDuration.split(',').map((value) =>
-    parseFloat(value) * (value.trim().endsWith('ms') ? 1 : 1000)
-  ));
+  const duration = Math.max(0, ...getComputedStyle(element).transitionDuration.split(',').map((value) => {
+    const parsed = parseFloat(value);
+    return Number.isFinite(parsed) ? parsed * (value.trim().endsWith('ms') ? 1 : 1000) : 0;
+  }));
   const finish = () => {
     state.timer = undefined;
     element.style.display = 'none';

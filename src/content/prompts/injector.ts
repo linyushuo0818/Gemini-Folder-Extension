@@ -19,6 +19,7 @@ const PROMPT_ICON_SVG = renderUiIcon('messageSquareText', 24);
 
 let observer: MutationObserver | null = null;
 let currentButton: HTMLElement | null = null;
+let currentComposerRoot: HTMLElement | null = null;
 let onClickHandler: (() => void) | null = null;
 let injectTimer: number | null = null;
 const INJECT_THROTTLE_MS = 160;
@@ -357,7 +358,7 @@ function ensurePromptButtonStyle() {
         background-color: transparent !important;
         box-shadow: none !important;
         outline: none !important;
-        transition: background-color .18s ease, box-shadow .18s ease !important;
+        transition: background-color .18s ease, box-shadow .18s ease, transform .14s cubic-bezier(0.22, 1, 0.36, 1) !important;
       }
       #gp-prompt-btn:hover {
         background-color: color-mix(in srgb, currentColor 14%, transparent) !important;
@@ -365,6 +366,7 @@ function ensurePromptButtonStyle() {
       }
       #gp-prompt-btn:active {
         background-color: color-mix(in srgb, currentColor 20%, transparent) !important;
+        transform: scale(.94) !important;
       }
       #gp-prompt-btn:focus-visible {
         background-color: color-mix(in srgb, currentColor 14%, transparent) !important;
@@ -395,11 +397,9 @@ function scheduleTryInject() {
 function startObserver() {
     if (observer) return;
     observer = new MutationObserver((mutations) => {
-        if (currentButton && currentButton.isConnected) {
-            const composer = findComposer();
-            if (composer && findComposerRoot(composer).contains(currentButton)) {
-                return;
-            }
+        // 流式输出期间高频 DOM 变动先走 O(1) 引用短路，避免每波 token 触发强制布局测量。
+        if (currentButton?.isConnected && currentComposerRoot?.isConnected && currentComposerRoot.contains(currentButton)) {
+            return;
         }
         const shouldCheck = mutations.some((m) => m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0));
         if (shouldCheck) {
@@ -411,13 +411,20 @@ function startObserver() {
 
 function tryInject() {
     const composer = findComposer();
-    if (!composer) return;
+    if (!composer) {
+        currentComposerRoot = null;
+        return;
+    }
+    const root = findComposerRoot(composer);
     if (currentButton && document.body.contains(currentButton)) {
-        const root = findComposerRoot(composer);
-        if (root.contains(currentButton) && !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) return;
+        if (root.contains(currentButton) && !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) {
+            currentComposerRoot = root;
+            return;
+        }
         // Gemini 可能保留旧节点但把输入区换走，避免入口留在模式切换或旧输入区中。
         currentButton.remove();
         currentButton = null;
+        currentComposerRoot = null;
     }
 
     const anchorButton = findToolsAnchorByText(composer) || findAnchorNearComposer(composer);
@@ -434,10 +441,11 @@ function tryInject() {
     }
 
     const insertion = resolveInsertionTarget(composer, anchorButton);
-    const targetContainer = insertion.container || findComposerRoot(composer);
+    const targetContainer = insertion.container || root;
     if (!targetContainer) return;
 
     createAndInjectButton(targetContainer, insertion.sibling);
+    currentComposerRoot = root;
 }
 
 function createAndInjectButton(container: HTMLElement, sibling: Element) {

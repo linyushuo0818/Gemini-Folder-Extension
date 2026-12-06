@@ -25,11 +25,32 @@ const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
 const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
+const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
+
+function loadExpandedProjectIds(): Set<string> {
+  try {
+    const raw = window.sessionStorage?.getItem(EXPANDED_PROJECTS_SESSION_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && isSafeId(id)));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveExpandedProjectIds(ids: Set<string>) {
+  try {
+    window.sessionStorage?.setItem(EXPANDED_PROJECTS_SESSION_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // 隐私模式或禁用 storage 时静默降级为纯内存态。
+  }
+}
 
 const state: RuntimeState = {
   projects: [],
   chatIndex: new Map(),
-  expandedProjectIds: new Set(),
+  expandedProjectIds: loadExpandedProjectIds(),
   nativeConversationIds: new Set(),
   nativeChatsReady: false,
   activeConversationId: getConversationId(window.location.href),
@@ -61,6 +82,9 @@ let nativeDragSource: HTMLElement | null = null;
 const DRIVE_POLL_INTERVAL_MS = 15_000;
 let drivePollTimer: number | null = null;
 let syncStatus: CloudSyncStatus = createDefaultSyncStatus(true, false);
+let optimisticSeq = 0;
+const projectPinTokens = new Map<string, number>();
+const chatMoveTokens = new Map<string, number>();
 
 function sendMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
   return runtimeSendMessage<BackgroundResponse>(message);
@@ -123,6 +147,7 @@ async function loadInitialState() {
     state.projects = stateResponse.state.projects;
     state.chatIndex = new Map(Object.entries(stateResponse.state.chatIndex));
     state.uiPrefs = stateResponse.state.uiPrefs;
+    pruneExpandedProjectIds();
     requestSyncIfStale();
   } catch (error) {
     console.warn('[gemini-projects] getState failed', error);
@@ -149,6 +174,7 @@ function installStorageSync() {
     state.projects = next.projects;
     state.chatIndex = new Map(Object.entries(next.chatIndex));
     state.uiPrefs = next.uiPrefs;
+    pruneExpandedProjectIds();
     applyNativeChatVisibility();
     renderPanelIfChanged();
   });
@@ -297,7 +323,21 @@ function ensurePanel() {
       getProjects: () => state.projects,
       getChatProjectId: (conversationId) => state.chatIndex.get(conversationId)?.projectId ?? null,
       onMoveChat: (conversationId, projectId) => {
-        void handleMoveChat(conversationId, projectId).catch(showMoveError);
+        const previousProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
+        const targetProject = projectId ? state.projects.find((p) => p.id === projectId) : null;
+        const sourcePanel = panel;
+        const message = targetProject
+          ? `Moved to ${targetProject.name}`
+          : 'Removed from project';
+        panel?.showToast(message, {
+          label: 'Undo',
+          onAction: () => {
+            void handleMoveChat(conversationId, previousProjectId).catch(showMoveError);
+          }
+        });
+        void handleMoveChat(conversationId, projectId).catch((error) => {
+          if (panel === sourcePanel) showMoveError(error);
+        });
       },
       onCreateProject: () => panel?.openCreateModal()
     });
@@ -473,18 +513,58 @@ async function handleSaveProject(project: Project, editing: boolean) {
   if (!response.ok) throw new Error(response.error);
 }
 
+function pruneExpandedProjectIds() {
+  if (!state.expandedProjectIds.size) return;
+  const validIds = new Set(state.projects.map((project) => project.id));
+  let changed = false;
+  for (const id of Array.from(state.expandedProjectIds)) {
+    if (!validIds.has(id)) {
+      state.expandedProjectIds.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) saveExpandedProjectIds(state.expandedProjectIds);
+}
+
 function handleToggleProjectExpand(projectId: string) {
   if (state.expandedProjectIds.has(projectId)) {
     state.expandedProjectIds.delete(projectId);
   } else {
     state.expandedProjectIds.add(projectId);
   }
+  saveExpandedProjectIds(state.expandedProjectIds);
   renderPanelIfChanged(true);
 }
 
 async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
-  const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
-  if (!response.ok) throw new Error(response.error);
+  const previous = state.projects.find((project) => project.id === projectId);
+  const previousPinned = previous?.isPinned === true;
+  const token = ++optimisticSeq;
+  projectPinTokens.set(projectId, token);
+
+  if (previous && previousPinned !== isPinned) {
+    state.projects = state.projects.map((project) =>
+      project.id === projectId ? { ...project, isPinned } : project
+    );
+    renderPanelIfChanged(true);
+  }
+
+  try {
+    const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
+    if (!response.ok) throw new Error(response.error);
+  } catch (error) {
+    if (projectPinTokens.get(projectId) === token && previous) {
+      state.projects = state.projects.map((project) =>
+        project.id === projectId ? { ...project, isPinned: previousPinned } : project
+      );
+      renderPanelIfChanged(true);
+    }
+    throw error;
+  } finally {
+    if (projectPinTokens.get(projectId) === token) {
+      projectPinTokens.delete(projectId);
+    }
+  }
 }
 
 function handleToggleCollapse(collapsed: boolean) {
@@ -496,17 +576,55 @@ function handleToggleCollapse(collapsed: boolean) {
 async function handleDeleteProject(projectId: string) {
   const response = await sendMessage({ type: 'deleteProject', projectId });
   if (!response.ok || !response.state) return;
-  state.expandedProjectIds.delete(projectId);
+  if (state.expandedProjectIds.delete(projectId)) {
+    saveExpandedProjectIds(state.expandedProjectIds);
+  }
   applyNativeChatVisibility();
   renderPanelIfChanged(true);
 }
 
 async function handleMoveChat(conversationId: string, projectId: string | null) {
   const existing = state.chatIndex.get(conversationId);
+  const previousSnapshot = existing ? { ...existing } : undefined;
   const link = !existing?.lastUrl ? findNativeLinkByConversationId(conversationId) : null;
   const metadata = link ? readNativeMetadata(conversationId, link) : undefined;
-  const response = await sendMessage({ type: 'moveChat', conversationId, projectId, metadata });
-  if (!response.ok) throw new Error(response.error);
+  const token = ++optimisticSeq;
+  chatMoveTokens.set(conversationId, token);
+
+  const now = Date.now();
+  const canOptimisticallyUpdate =
+    Boolean(existing || metadata?.lastUrl) &&
+    (projectId === null || state.projects.some((project) => project.id === projectId));
+  if (canOptimisticallyUpdate) {
+    const nextChat = {
+      conversationId,
+      title: existing?.title || metadata?.title || 'Untitled chat',
+      isPinned: existing?.isPinned ?? false,
+      projectId,
+      updatedAt: existing ? Math.max(now, existing.updatedAt + 1) : now,
+      lastUrl: existing?.lastUrl ?? metadata?.lastUrl
+    };
+    state.chatIndex.set(conversationId, nextChat);
+    applyNativeChatVisibility();
+    renderPanelIfChanged(true);
+  }
+
+  try {
+    const response = await sendMessage({ type: 'moveChat', conversationId, projectId, metadata });
+    if (!response.ok) throw new Error(response.error);
+  } catch (error) {
+    if (chatMoveTokens.get(conversationId) === token && canOptimisticallyUpdate) {
+      if (previousSnapshot) state.chatIndex.set(conversationId, previousSnapshot);
+      else state.chatIndex.delete(conversationId);
+      applyNativeChatVisibility();
+      renderPanelIfChanged(true);
+    }
+    throw error;
+  } finally {
+    if (chatMoveTokens.get(conversationId) === token) {
+      chatMoveTokens.delete(conversationId);
+    }
+  }
 }
 
 function readNativeMetadata(conversationId: string, link: HTMLAnchorElement): NativeChatMetadata {
@@ -602,11 +720,16 @@ function installNativeDragHandlers() {
 
     event.preventDefault();
     const sourcePanel = panel;
-    handleMoveChat(dragged.conversationId, null)
-      .then(() => {
-        if (panel === sourcePanel) panel?.showToast('Removed from project');
-      })
-      .catch(showMoveError);
+    const previousProjectId = dragged.sourceProjectId;
+    panel?.showToast('Removed from project', {
+      label: 'Undo',
+      onAction: () => {
+        void handleMoveChat(dragged.conversationId, previousProjectId).catch(showMoveError);
+      }
+    });
+    void handleMoveChat(dragged.conversationId, null).catch((error) => {
+      if (panel === sourcePanel) showMoveError(error);
+    });
   });
 
   document.addEventListener('keydown', (event) => {

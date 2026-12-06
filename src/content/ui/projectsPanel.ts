@@ -8,6 +8,7 @@ import {
 } from './icons';
 import { renderUiIcon, UiIconName } from './uiIcons';
 import { showSurface, hideSurface, setSurfaceOrigin, installMotionStyles, shouldAnimateMotion, MOTION_EASE } from './motion';
+import { createSubmenuIntent } from './submenuIntent';
 import { PROJECT_ICON_STYLE_CSS } from './projectIconStyle';
 import { PANEL_TITLE_TYPOGRAPHY } from './typography';
 import { SURFACE_THEME_CSS } from './surfaceTheme';
@@ -33,9 +34,14 @@ interface ProjectsPanelOptions {
 }
 
 type ModalMode = 'create' | 'edit';
+export interface ToastAction {
+  label: string;
+  onAction: () => void;
+}
 const MULTICOLOR = 'multicolor';
 const PANEL_COLLAPSE_ANIMATION_MS = 190;
 const PROJECT_COLLAPSE_ANIMATION_MS = 180;
+const DRAG_EXPAND_DELAY_MS = 450;
 
 const PROJECT_ACTION_ICONS: Record<'pin' | 'unpin' | 'edit' | 'delete', UiIconName> = {
   pin: 'pin',
@@ -64,7 +70,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let currentState: RuntimeState | null = null;
   let currentSyncStatus: CloudSyncStatus = options.getSyncStatus?.() ?? createDefaultSyncStatus();
   const chatMenu = createChatMenu(overlayLayer, () => currentState?.projects || [], lifecycleController.signal);
-  let panelEventsController: AbortController | null = null;
+  let dragExpandTimer: number | null = null;
+  let dragExpandProjectId: string | null = null;
 
   let modalMode: ModalMode = 'create';
   let modalProjectId: string | null = null;
@@ -104,13 +111,65 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     renderModalIcons();
   }, { signal: lifecycleController.signal });
 
+  function buildStructureSignature(state: RuntimeState): string {
+    const projects = state.projects
+      .map((project) =>
+        `${project.id}:${project.name}:${project.icon}:${project.iconStyle}:${project.color || ''}:${project.useIconPalette === true}:${project.sortIndex}:${project.isPinned === true}`
+      )
+      .join('|');
+    const assignedChats = Array.from(state.chatIndex.values())
+      .filter((chat) => chat.projectId)
+      .map((chat) => {
+        const missing =
+          state.nativeChatsReady &&
+          chat.conversationId !== state.activeConversationId &&
+          !state.nativeConversationIds.has(chat.conversationId);
+        return `${chat.conversationId}:${chat.title}:${chat.projectId}:${chat.lastUrl || ''}:${chat.updatedAt}:${missing}`;
+      })
+      .sort()
+      .join('|');
+    return `${projects}#${assignedChats}`;
+  }
+
+  function capturePanelFocus(): (() => HTMLElement | null) | null {
+    const active = options.shadow.activeElement as HTMLElement | null;
+    if (!active || !panelRoot.contains(active)) return null;
+    const action = active.dataset.gpAction;
+    const chatId = active.closest<HTMLElement>('[data-gp-chat-id]')?.dataset.gpChatId;
+    const projectId = active.closest<HTMLElement>('[data-gp-project-id]')?.dataset.gpProjectId;
+    if (chatId) {
+      const selector = action
+        ? `[data-gp-chat-id="${CSS.escape(chatId)}"] [data-gp-action="${CSS.escape(action)}"]`
+        : `[data-gp-chat-id="${CSS.escape(chatId)}"] .gp-chat-link`;
+      return () => panelRoot.querySelector<HTMLElement>(selector);
+    }
+    if (projectId) {
+      const selector = action
+        ? `.gp-project[data-gp-project-id="${CSS.escape(projectId)}"] [data-gp-action="${CSS.escape(action)}"]`
+        : `.gp-project[data-gp-project-id="${CSS.escape(projectId)}"] [data-gp-action="toggle-project"]`;
+      return () => panelRoot.querySelector<HTMLElement>(selector);
+    }
+    if (action) {
+      return () => panelRoot.querySelector<HTMLElement>(`[data-gp-action="${CSS.escape(action)}"]`);
+    }
+    return null;
+  }
+
+  function syncActiveChatHighlight(state: RuntimeState) {
+    const activeId = state.activeConversationId;
+    const activeProjectId = activeId ? (state.chatIndex.get(activeId)?.projectId ?? null) : null;
+    panelRoot.querySelectorAll<HTMLElement>('.gp-chat-row').forEach((row) => {
+      row.classList.toggle('active', activeId !== null && row.dataset.gpChatId === activeId);
+    });
+    panelRoot.querySelectorAll<HTMLElement>('.gp-project').forEach((projectEl) => {
+      const row = projectEl.querySelector<HTMLElement>('.gp-project-row');
+      row?.classList.toggle('has-active-chat', activeProjectId !== null && projectEl.dataset.gpProjectId === activeProjectId);
+    });
+  }
+
   function render(state: RuntimeState) {
     currentState = state;
-    const signature = JSON.stringify([
-      state.projects, [...state.chatIndex.values()],
-      [...state.nativeConversationIds], state.nativeChatsReady,
-      state.activeConversationId
-    ]);
+    const signature = buildStructureSignature(state);
     const pinChanged = state.projects.some((project) =>
       pinnedSnapshot.has(project.id) && pinnedSnapshot.get(project.id) !== (project.isPinned === true)
     );
@@ -120,13 +179,19 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         previousRects.set(project.dataset.gpProjectId!, project.getBoundingClientRect());
       });
     }
-    // 仅折叠状态变化时保留节点，避免打断过渡或丢失键盘焦点。
+    // 仅折叠态或活跃对话变化时保留节点，避免打断过渡或丢失键盘焦点。
     if (signature !== structureSignature) {
+      const restoreFocus = capturePanelFocus();
       panelRoot.innerHTML = buildPanelMarkup(state, currentSyncStatus);
       structureSignature = signature;
+      const focusTarget = restoreFocus?.();
+      if (focusTarget && !focusTarget.closest('[inert]')) {
+        focusTarget.focus({ preventScroll: true });
+      }
     }
     syncHeaderIndicator();
     setPanelCollapsed(state.uiPrefs.projectsCollapsed);
+    syncActiveChatHighlight(state);
     panelRoot.querySelectorAll<HTMLElement>('.gp-project').forEach((project) => {
       const expanded = state.expandedProjectIds.has(project.dataset.gpProjectId!);
       const toggle = project.querySelector<HTMLElement>('[data-gp-action="toggle-project"]');
@@ -147,14 +212,40 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       }
     });
     pinnedSnapshot = new Map(state.projects.map((project) => [project.id, project.isPinned === true]));
-    attachPanelEvents(state);
   }
 
-  function attachPanelEvents(state: RuntimeState) {
-    panelEventsController?.abort();
-    panelEventsController = new AbortController();
+  function clearDragExpandTimer() {
+    if (dragExpandTimer !== null) {
+      window.clearTimeout(dragExpandTimer);
+      dragExpandTimer = null;
+    }
+    dragExpandProjectId = null;
+  }
+
+  function scheduleDragExpand(projectId: string) {
+    if (!currentState || currentState.expandedProjectIds.has(projectId)) {
+      clearDragExpandTimer();
+      return;
+    }
+    if (dragExpandProjectId === projectId) return;
+    clearDragExpandTimer();
+    dragExpandProjectId = projectId;
+    dragExpandTimer = window.setTimeout(() => {
+      dragExpandTimer = null;
+      const targetId = dragExpandProjectId;
+      dragExpandProjectId = null;
+      if (targetId && getActiveDraggedChat() && currentState && !currentState.expandedProjectIds.has(targetId)) {
+        options.onToggleProjectExpand(targetId);
+      }
+    }, DRAG_EXPAND_DELAY_MS);
+  }
+
+  function installPanelEvents() {
+    const signal = lifecycleController.signal;
 
     panelRoot.addEventListener('click', (event) => {
+      const state = currentState;
+      if (!state) return;
       const target = event.target as HTMLElement | null;
       if (!target) return;
 
@@ -191,8 +282,27 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
             chatProjectId,
             project.name,
             {
-              onRemove: () => options.onRemoveChatFromProject(chatId).catch(showMoveError),
-              onMoveToProject: (targetProjectId) => options.onMoveChatToProject(chatId, targetProjectId).catch(showMoveError)
+              onRemove: () => {
+                showToast(`Removed from ${project.name}`, {
+                  label: 'Undo',
+                  onAction: () => {
+                    void options.onMoveChatToProject(chatId, chatProjectId).catch(showMoveError);
+                  }
+                });
+                void options.onRemoveChatFromProject(chatId).catch(showMoveError);
+              },
+              onMoveToProject: (targetProjectId) => {
+                const targetProject = currentState?.projects.find((p) => p.id === targetProjectId);
+                if (targetProject) {
+                  showToast(`Moved to ${targetProject.name}`, {
+                    label: 'Undo',
+                    onAction: () => {
+                      void options.onMoveChatToProject(chatId, chatProjectId).catch(showMoveError);
+                    }
+                  });
+                }
+                void options.onMoveChatToProject(chatId, targetProjectId).catch(showMoveError);
+              }
             }
           );
         }
@@ -260,7 +370,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           options.onToggleProjectExpand(projectId);
         }
       }
-    }, { capture: true, signal: panelEventsController.signal });
+    }, { capture: true, signal });
 
     panelRoot.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -269,7 +379,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         target.click();
       }
-    }, { signal: panelEventsController.signal });
+    }, { signal });
 
     panelRoot.addEventListener('dragstart', (event) => {
       const target = event.target as HTMLElement | null;
@@ -285,7 +395,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.dataTransfer.setData('application/x-gemini-chat-id', conversationId);
         event.dataTransfer.effectAllowed = 'move';
       }
-    }, { signal: panelEventsController.signal });
+    }, { signal });
 
     panelRoot.addEventListener('dragover', (event) => {
       const dragged = getActiveDraggedChat();
@@ -294,6 +404,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       const projectEl = target?.closest<HTMLElement>('.gp-project');
       const targetProjectId = projectEl?.dataset.gpProjectId;
       if (!projectEl || !targetProjectId || targetProjectId === dragged.sourceProjectId) {
+        clearDragExpandTimer();
         clearDropTargets();
         return;
       }
@@ -305,16 +416,20 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         clearDropTargets();
         row.classList.add('gp-drop-target');
       }
-    }, { signal: panelEventsController.signal });
+      scheduleDragExpand(targetProjectId);
+    }, { signal });
 
     panelRoot.addEventListener('dragleave', (event) => {
       const target = event.target as HTMLElement | null;
       const projectEl = target?.closest<HTMLElement>('.gp-project');
       const related = event.relatedTarget as Node | null;
       if (!projectEl || !related || !projectEl.contains(related)) {
+        if (projectEl?.dataset.gpProjectId === dragExpandProjectId) {
+          clearDragExpandTimer();
+        }
         projectEl?.querySelector<HTMLElement>('.gp-project-row')?.classList.remove('gp-drop-target');
       }
-    }, { signal: panelEventsController.signal });
+    }, { signal });
 
     panelRoot.addEventListener('drop', (event) => {
       const dragged = getActiveDraggedChat();
@@ -326,18 +441,31 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
       event.preventDefault();
       clearActiveDraggedChat();
-      const targetProject = state.projects.find((item) => item.id === targetProjectId);
-      void options.onMoveChatToProject(dragged.conversationId, targetProjectId)
-        .then(() => { if (targetProject) showToast(`Moved to ${targetProject.name}`); })
-        .catch(showMoveError);
-    }, { signal: panelEventsController.signal });
+      const targetProject = currentState?.projects.find((item) => item.id === targetProjectId);
+      const previousProjectId = dragged.sourceProjectId;
+      if (targetProject) {
+        showToast(`Moved to ${targetProject.name}`, {
+          label: 'Undo',
+          onAction: () => {
+            const undoPromise = previousProjectId
+              ? options.onMoveChatToProject(dragged.conversationId, previousProjectId)
+              : options.onRemoveChatFromProject(dragged.conversationId);
+            void undoPromise.catch(showMoveError);
+          }
+        });
+      }
+      void options.onMoveChatToProject(dragged.conversationId, targetProjectId).catch(showMoveError);
+    }, { signal });
   }
+
+  installPanelEvents();
 
   function clearDropTargets() {
     panelRoot.querySelectorAll('.gp-drop-target').forEach((node) => node.classList.remove('gp-drop-target'));
   }
 
   function clearDragFeedback() {
+    clearDragExpandTimer();
     clearDropTargets();
     panelRoot.querySelectorAll('.gp-dragging').forEach((node) => node.classList.remove('gp-dragging'));
   }
@@ -541,10 +669,10 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           panelRoot.querySelector<HTMLElement>('[data-gp-action="new-project"]');
         target?.focus({ preventScroll: true });
       },
-      onTogglePin: async () => {
+      onTogglePin: () => {
         const isPinned = !project.isPinned;
-        await options.onToggleProjectPin(project.id, isPinned);
         showToast(isPinned ? 'Project pinned' : 'Project unpinned');
+        return options.onToggleProjectPin(project.id, isPinned);
       },
       onPinError: (error) => {
         console.warn('[Gemini Projects] Pin update failed', error);
@@ -555,8 +683,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     });
   }
 
-  function showToast(message: string) {
-    if (!lifecycleController.signal.aborted) toast.show(message);
+  function showToast(message: string, action?: ToastAction) {
+    if (!lifecycleController.signal.aborted) toast.show(message, action);
   }
 
   async function handleBackupClick() {
@@ -636,8 +764,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     clearDragFeedback();
     closeAllOverlays();
     overlayLayer.replaceChildren();
-    panelEventsController?.abort();
-    panelEventsController = null;
     lifecycleController.abort();
     stopThemeObserver();
   }
@@ -675,6 +801,7 @@ export function renderProjectsSection(
         .filter((chat) => chat.projectId === project.id)
         .sort((a, b) => b.updatedAt - a.updatedAt);
       const accentColor = getProjectAccentColor(project);
+      const hasActiveChat = activeConversationId !== null && chats.some((chat) => chat.conversationId === activeConversationId);
 
       const chatRows = `
           <div class="gp-project-chats" style="--gp-project-color: ${escapeAttr(accentColor)};">
@@ -703,10 +830,11 @@ export function renderProjectsSection(
         `;
 
       return `
-        <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-          <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
+        <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}" style="--gp-project-color: ${escapeAttr(accentColor)};">
+          <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''} ${hasActiveChat ? 'has-active-chat' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
             <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
             <span class="gp-label">${escapeHtml(project.name)}</span>
+            <span class="gp-project-active-dot" aria-hidden="true"></span>
             ${project.isPinned ? `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderProjectActionIcon('pin')}</span>` : ''}
             <span class="gp-row-trailing">
               ${chats.length > 0 ? `<span class="gp-project-count" aria-hidden="true">${chats.length}</span>` : ''}
@@ -875,7 +1003,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         display: flex;
         align-items: center;
         justify-content: center;
-        transition: transform ${PANEL_COLLAPSE_ANIMATION_MS}ms cubic-bezier(0.2, 0, 0, 1);
+        transition: transform ${PANEL_COLLAPSE_ANIMATION_MS}ms var(--gp-motion-ease);
         color: var(--gp-fg-muted);
         opacity: 0.82;
       }
@@ -897,8 +1025,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         overflow: hidden;
         opacity: 1;
         transition:
-          grid-template-rows ${PANEL_COLLAPSE_ANIMATION_MS}ms cubic-bezier(0.2, 0, 0, 1),
-          opacity 120ms ease;
+          grid-template-rows ${PANEL_COLLAPSE_ANIMATION_MS}ms var(--gp-motion-ease),
+          opacity 140ms var(--gp-motion-ease);
       }
 
       .gp-list-container.collapsed {
@@ -995,6 +1123,21 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         align-items: center;
         flex-shrink: 0;
         color: var(--gp-fg-muted);
+      }
+      .gp-project-active-dot {
+        display: none;
+        width: 6px;
+        height: 6px;
+        flex: 0 0 6px;
+        border-radius: var(--gp-radius-circle);
+        background: var(--gp-project-color, var(--gp-fg-muted));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--gp-project-color, var(--gp-fg-muted)) 20%, transparent);
+      }
+      .gp-project-row.has-active-chat:not(.active) .gp-project-active-dot {
+        display: block;
+      }
+      .gp-project-row.has-active-chat:not(.active) .gp-label {
+        font-weight: 500;
       }
       .gp-project-pin svg {
         width: 14px;
@@ -1195,6 +1338,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       }
 
       .gp-chat-kebab {
+        position: relative;
         width: 24px;
         height: 24px;
         border-radius: var(--gp-radius-circle);
@@ -1209,6 +1353,13 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         transition: background 0.15s ease, opacity 0.15s ease;
         margin-right: -6px; /* Scaled margin (-8px * 0.75 = -6px) */
         flex-shrink: 0;
+      }
+      /* 视觉保持 24px 克制尺寸，透明热区扩展至 32px 以对齐行高（菲茨定律）。 */
+      .gp-chat-kebab::after {
+        content: '';
+        position: absolute;
+        inset: -4px;
+        border-radius: var(--gp-radius-circle);
       }
 
       .gp-chat-kebab svg {
@@ -1431,8 +1582,6 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         ${PANEL_TITLE_TYPOGRAPHY}
         margin: 0;
         font-style: normal;
-        text-rendering: optimizeLegibility;
-        -webkit-font-smoothing: antialiased;
       }
       .gp-modal-close {
         border: none;
@@ -1871,7 +2020,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         display: grid;
         grid-template-rows: 0fr;
         opacity: 0;
-        transition: grid-template-rows 0.18s ease, opacity 0.15s ease;
+        transition: grid-template-rows 180ms var(--gp-motion-ease), opacity 150ms var(--gp-motion-ease);
       }
       .gp-sync-help-collapse.open {
         grid-template-rows: 1fr;
@@ -1940,6 +2089,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         max-width: calc(100vw - 16px);
         max-height: calc(100vh - 16px);
         overflow-y: auto;
+        overscroll-behavior: contain;
         box-sizing: border-box;
         background: var(--gp-surface);
         border-radius: var(--gp-radius-menu);
@@ -1981,10 +2131,36 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         font-size: 13px;
         font-weight: 500;
         display: none;
+        align-items: center;
+        gap: 10px;
         pointer-events: auto;
         border: .5px solid var(--gp-border);
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font);
+      }
+      .gp-toast-action {
+        border: 0;
+        background: color-mix(in srgb, currentColor 16%, transparent);
+        color: inherit;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        padding: 5px 10px;
+        margin: -3px -6px -3px 2px;
+        border-radius: var(--gp-radius-pill);
+        cursor: pointer;
+        transition: background-color 140ms ease, transform 120ms var(--gp-motion-ease);
+      }
+      .gp-toast-action:hover {
+        background: color-mix(in srgb, currentColor 26%, transparent);
+      }
+      .gp-toast-action:active {
+        transform: scale(.96);
+      }
+      .gp-toast-action:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 2px;
       }
     `;
     shadow.appendChild(style);
@@ -2152,7 +2328,6 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   };
   let callbacks: ProjectMenuCallbacks | null = null;
   let opener: HTMLElement | null = null;
-  let pinPending = false;
   let deleteConfirming = false;
   let deleteConfirmTimer: number | null = null;
 
@@ -2167,7 +2342,6 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   }
 
   function open(anchor: HTMLButtonElement, project: Project, nextCallbacks: ProjectMenuCallbacks) {
-    if (pinPending) return;
     resetDeleteConfirm();
     callbacks = nextCallbacks;
     opener = anchor;
@@ -2201,31 +2375,19 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     opener = null;
   }
 
-  menu.addEventListener('click', async (event) => {
+  menu.addEventListener('click', (event) => {
     const target = (event.target as HTMLElement).closest('[data-gp-menu]') as HTMLElement | null;
-    if (!target || !callbacks || pinPending) {
+    if (!target || !callbacks) {
       return;
     }
     const action = target.dataset.gpMenu;
     if (action === 'pin') {
       const activeCallbacks = callbacks;
-      const label = target.querySelector('span')!;
-      const originalLabel = label.textContent;
-      pinPending = true;
-      menu.setAttribute('aria-busy', 'true');
-      menu.querySelectorAll<HTMLButtonElement>('button').forEach((button) => { button.disabled = true; });
-      label.textContent = originalLabel === 'Unpin' ? 'Unpinning…' : 'Pinning…';
-      try {
-        await activeCallbacks.onTogglePin();
-        close(true);
-      } catch (error) {
+      // 乐观更新：立刻关闭菜单并触发 FLIP 位移，避免云同步推送期间锁死交互。
+      close(true);
+      void activeCallbacks.onTogglePin().catch((error) => {
         activeCallbacks.onPinError(error);
-      } finally {
-        pinPending = false;
-        menu.removeAttribute('aria-busy');
-        label.textContent = originalLabel;
-        menu.querySelectorAll<HTMLButtonElement>('button').forEach((button) => { button.disabled = false; });
-      }
+      });
       return;
     }
     if (action === 'delete') {
@@ -2253,7 +2415,7 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       close(true);
     } else if (event.key === 'Tab') {
       close(true);
-    } else if (!pinPending) {
+    } else {
       moveMenuFocus(menu, event);
     }
   });
@@ -2590,19 +2752,16 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
   } | null = null;
   let opener: HTMLElement | null = null;
   let closeSubmenu: ((restoreFocus?: boolean) => void) | null = null;
-  let submenuCloseTimer: number | undefined;
+  let activeSubmenuEl: HTMLElement | null = null;
+  let activeTriggerEl: HTMLElement | null = null;
   let hoverController: AbortController | null = null;
-  function cancelSubmenuClose() {
-    window.clearTimeout(submenuCloseTimer);
-    submenuCloseTimer = undefined;
-  }
-  function scheduleSubmenuClose(submenu: HTMLElement) {
-    cancelSubmenuClose();
-    submenuCloseTimer = window.setTimeout(() => {
-      submenuCloseTimer = undefined;
-      if (!submenu.contains((layer.getRootNode() as ShadowRoot).activeElement)) closeSubmenu?.();
-    }, 150);
-  }
+  const submenuIntent = createSubmenuIntent({
+    getSubmenu: () => activeSubmenuEl,
+    getTrigger: () => activeTriggerEl,
+    isFocusInsideSubmenu: () => Boolean(activeSubmenuEl?.contains((layer.getRootNode() as ShadowRoot).activeElement)),
+    onClose: () => closeSubmenu?.(),
+    signal
+  });
 
   function open(
     anchor: HTMLElement,
@@ -2662,9 +2821,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     const trigger = menu.querySelector<HTMLButtonElement>('.gp-submenu-trigger');
     const submenu = menu.querySelector<HTMLElement>('.gp-submenu');
     if (trigger && submenu) {
+      activeTriggerEl = trigger;
       const listeners = { signal: hoverController.signal };
       const openSubmenu = (focus: boolean) => {
-        cancelSubmenuClose();
+        submenuIntent.reset();
+        activeSubmenuEl = submenu;
         trigger.setAttribute('aria-expanded', 'true');
         showSurface(submenu, 'menu', 'block', () => {
           const triggerRect = trigger.getBoundingClientRect();
@@ -2683,12 +2844,13 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
         if (focus) submenu.querySelector('button')?.focus({ preventScroll: true });
       };
       closeSubmenu = (restoreFocus = false) => {
-        cancelSubmenuClose();
+        submenuIntent.reset();
+        activeSubmenuEl = null;
         trigger.setAttribute('aria-expanded', 'false');
         hideSurface(submenu);
         if (restoreFocus) trigger.focus({ preventScroll: true });
       };
-      trigger.addEventListener('mouseenter', () => openSubmenu(false), listeners);
+      trigger.addEventListener('mouseenter', () => submenuIntent.scheduleOpen(() => openSubmenu(false)), listeners);
       trigger.addEventListener('click', () => openSubmenu(true), listeners);
       trigger.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowRight') return;
@@ -2698,12 +2860,12 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
       trigger.addEventListener('mouseleave', (e) => {
         const related = (e as MouseEvent).relatedTarget as HTMLElement | null;
         if (related && submenu.contains(related)) return;
-        scheduleSubmenuClose(submenu);
+        submenuIntent.scheduleClose({ x: e.clientX, y: e.clientY });
       }, listeners);
-      submenu.addEventListener('mouseenter', cancelSubmenuClose, listeners);
+      submenu.addEventListener('mouseenter', () => submenuIntent.cancelClose(), listeners);
       submenu.addEventListener('mouseleave', (event) => {
         if (event.relatedTarget instanceof Node && trigger.contains(event.relatedTarget)) return;
-        scheduleSubmenuClose(submenu);
+        submenuIntent.scheduleClose({ x: event.clientX, y: event.clientY });
       }, listeners);
     }
   }
@@ -2711,9 +2873,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
   function close(restoreFocus = false) {
     closeSubmenu?.();
     closeSubmenu = null;
+    activeSubmenuEl = null;
+    activeTriggerEl = null;
     hoverController?.abort();
     hoverController = null;
-    cancelSubmenuClose();
+    submenuIntent.reset();
     hideSurface(menu);
     callbacks = null;
     if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
@@ -2768,22 +2932,81 @@ function createToast(layer: HTMLElement) {
   toast.setAttribute('aria-atomic', 'true');
   layer.appendChild(toast);
   let timeoutId: number | null = null;
+  let currentDuration = 2200;
+  let pointerHovering = false;
+  let focusInside = false;
 
-  function show(message: string) {
-    toast.textContent = message;
-    showSurface(toast, 'toast');
-    if (timeoutId) {
+  function clearTimer() {
+    if (timeoutId !== null) {
       window.clearTimeout(timeoutId);
-    }
-    timeoutId = window.setTimeout(() => {
-      hideSurface(toast);
       timeoutId = null;
-    }, 2200);
+    }
+  }
+
+  function scheduleHide(delayMs = currentDuration) {
+    clearTimer();
+    if (pointerHovering || focusInside) return;
+    timeoutId = window.setTimeout(() => {
+      timeoutId = null;
+      hideSurface(toast);
+    }, delayMs);
+  }
+
+  toast.addEventListener('mouseenter', () => {
+    pointerHovering = true;
+    clearTimer();
+  });
+  toast.addEventListener('mouseleave', () => {
+    pointerHovering = false;
+    if (toast.dataset.gpMotionState === 'open') scheduleHide(1400);
+  });
+  toast.addEventListener('focusin', () => {
+    focusInside = true;
+    clearTimer();
+  });
+  toast.addEventListener('focusout', () => {
+    focusInside = false;
+    if (toast.dataset.gpMotionState === 'open') scheduleHide(1400);
+  });
+
+  function show(message: string, action?: ToastAction) {
+    const wasOpen = toast.dataset.gpMotionState === 'open';
+    toast.replaceChildren();
+    const copy = document.createElement('span');
+    copy.textContent = message;
+    toast.appendChild(copy);
+
+    if (action) {
+      let invoked = false;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'gp-toast-action';
+      button.textContent = action.label;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (invoked) return;
+        invoked = true;
+        hide();
+        action.onAction();
+      });
+      toast.appendChild(button);
+    }
+
+    currentDuration = action ? 4500 : 2200;
+    showSurface(toast, 'toast', 'inline-flex');
+    if (wasOpen && shouldAnimateMotion()) {
+      toast.animate(
+        [{ transform: 'scale(1)' }, { transform: 'scale(1.028)' }, { transform: 'scale(1)' }],
+        { duration: 180, easing: MOTION_EASE }
+      );
+    }
+    scheduleHide(currentDuration);
   }
 
   function hide() {
-    if (timeoutId) window.clearTimeout(timeoutId);
-    timeoutId = null;
+    clearTimer();
+    pointerHovering = false;
+    focusInside = false;
     hideSurface(toast);
   }
 

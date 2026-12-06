@@ -1,5 +1,6 @@
 import { storageLocalGet, storageLocalSet } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
+import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
 import { observeGeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
@@ -142,7 +143,11 @@ function startObservers(): void {
   runtime.observer = new MutationObserver((mutations) => {
     const relevant = mutations.some((mutation) => {
       if (mutation.target instanceof HTMLElement) {
-        if (mutation.target.closest(EXCLUDED_ROOT_SELECTOR) || mutation.target.classList.contains(BUTTON_CLASS)) {
+        if (
+          mutation.target.closest(EXCLUDED_ROOT_SELECTOR) ||
+          mutation.target.classList.contains(BUTTON_CLASS) ||
+          mutation.target.closest('nav, aside, bard-sidenav')
+        ) {
           return false;
         }
       }
@@ -185,13 +190,21 @@ function renderResponseFolding(): void {
   const candidates = collectCandidates();
   const seenRoots = new Set<HTMLElement>();
 
-  for (const candidate of candidates) {
+  // 读写分批：先统一测量所有候选节点的折叠条件，再批量写 DOM，避免交替读写触发布局抖动。
+  const measured = candidates.map((candidate) => ({
+    candidate,
+    foldable: isFoldable(candidate.content)
+  }));
+
+  for (const { candidate, foldable } of measured) {
     seenRoots.add(candidate.root);
     runtime.observedRoots.add(candidate.root);
     runtime.contentByRoot.set(candidate.root, candidate.content);
-    candidate.root.setAttribute(ROOT_KEY_ATTR, candidate.key);
+    if (candidate.root.getAttribute(ROOT_KEY_ATTR) !== candidate.key) {
+      candidate.root.setAttribute(ROOT_KEY_ATTR, candidate.key);
+    }
 
-    if (!isFoldable(candidate.content)) {
+    if (!foldable) {
       clearRootUi(candidate.root);
       continue;
     }
@@ -330,12 +343,20 @@ function ensureToggleButton(root: HTMLElement): HTMLButtonElement {
         }
 
         const nextCollapsed = !content.classList.contains(COLLAPSED_CLASS);
+        const beforeTop = nextCollapsed ? root.getBoundingClientRect().top : 0;
         if (nextCollapsed) {
           rememberFoldedKey(key);
         } else {
           runtime.foldState.delete(key);
         }
         applyCollapsedState(content, button as HTMLButtonElement, nextCollapsed);
+        // 滚动锚定：收起已滚过顶部的长回复时把回复锚回视口，避免高度骤缩导致空间迷失。
+        if (nextCollapsed && (beforeTop < 0 || root.getBoundingClientRect().top < 0)) {
+          root.scrollIntoView({
+            block: 'nearest',
+            behavior: shouldAnimateMotion() ? 'smooth' : 'auto'
+          });
+        }
         schedulePersist();
       });
     });
@@ -608,7 +629,15 @@ function ensureStyles(): void {
       justify-content: center;
       opacity: .72;
       z-index: 3;
-      transition: opacity .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease, transform .14s ease;
+      transition: opacity .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease, transform .14s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* 保持 26px 视觉克制，同时将可点击热区扩至 36px（菲茨定律）。 */
+    .${BUTTON_CLASS}::after {
+      content: '';
+      position: absolute;
+      inset: -5px;
+      border-radius: inherit;
     }
 
     .${BUTTON_CLASS} svg {
