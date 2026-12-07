@@ -3,8 +3,8 @@ import { webext } from './webext';
 
 export const REVIEW_PROMPT_STORAGE_KEY = 'gp_review_prompt_v1';
 export const CWS_REVIEW_URL = 'https://chromewebstore.google.com/detail/okjjhdoncledadkchbbbcddpopbbgbic/reviews';
-// Edge Add-ons 建草稿拿到扩展 ID 后填入，即可让 Edge 端好评按钮自动跳转 Edge 商店评价页。
-export const EDGE_ADDONS_EXTENSION_ID = '';
+// Microsoft Edge Add-ons CRX ID，用于将 Edge 商店安装用户的评分按钮路由到 Edge Add-ons 评价页。
+export const EDGE_ADDONS_EXTENSION_ID = 'dldeonbnhlhdhogliiomgkfpjmagdjmk';
 export const FEEDBACK_URL = 'https://github.com/linyushuo0818/Gemini-Folder-Extension/issues/new';
 
 export const MIN_INSTALL_AGE_MS = 7 * 24 * 60 * 60 * 1000;
