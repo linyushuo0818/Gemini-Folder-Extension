@@ -93,6 +93,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let structureSignature = '';
   let pinnedSnapshot = new Map<string, boolean>();
 
+  const iconStyleSwitcher = modal.element.querySelector<HTMLElement>('.gp-icon-style-switcher');
   const iconStyleInputs = modal.element.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
   const iconOptions = modal.element.querySelectorAll<HTMLButtonElement>('[data-gp-template]');
   const colorOptions = modal.element.querySelectorAll<HTMLButtonElement>('[data-gp-color]');
@@ -104,8 +105,15 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     }, { signal: lifecycleController.signal });
   });
 
-  function renderModalIcons() {
+  function renderModalIcons(instant = false) {
+    if (instant && iconStyleSwitcher) {
+      iconStyleSwitcher.setAttribute('data-gp-motion-instant', '');
+    }
     iconStyleInputs.forEach((input) => { input.checked = input.value === modalIconStyle; });
+    if (instant && iconStyleSwitcher) {
+      void iconStyleSwitcher.offsetWidth;
+      iconStyleSwitcher.removeAttribute('data-gp-motion-instant');
+    }
     iconOptions.forEach((option) => {
       option.innerHTML = renderIconSvg(option.dataset.gpTemplate as ProjectIcon, modalIconStyle);
     });
@@ -612,7 +620,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
     confirm!.textContent = config.confirmLabel;
     confirm!.disabled = input?.value.trim().length === 0;
-    renderModalIcons();
+    renderModalIcons(true);
     syncModalIconSelection();
     syncModalColorSelection();
 
@@ -2103,6 +2111,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         box-sizing: border-box;
         background: var(--gp-surface);
         border-radius: var(--gp-radius-menu);
+        corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         border: .5px solid var(--gp-border);
         padding: var(--gp-menu-inset);
@@ -2210,6 +2219,7 @@ function createModal(layer: HTMLElement, signal: AbortSignal) {
                 <span>${style[0].toUpperCase() + style.slice(1)}</span>
               </label>
             `).join('')}
+            <span class="gp-icon-style-thumb" aria-hidden="true"></span>
           </div>
         </div>
         <div class="gp-template-grid">
