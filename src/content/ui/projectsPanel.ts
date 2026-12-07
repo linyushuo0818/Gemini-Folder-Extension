@@ -807,6 +807,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   return {
     render,
     setSyncStatus,
+    hasActiveOverlay: () => modal.isOpen() || projectMenu.isOpen() || sectionMenu.isOpen() || chatMenu.isOpen() || toast.isOpen(),
     closeAllOverlays,
     showToast,
     clearDragFeedback,
@@ -2380,7 +2381,7 @@ function createModal(layer: HTMLElement, signal: AbortSignal) {
     }
   }, { capture: true, signal });
 
-  return { element: backdrop, open, close, setError, setSaving, isSaving: () => saving };
+  return { element: backdrop, open, close, setError, setSaving, isSaving: () => saving, isOpen: () => backdrop.dataset.gpMotionState === 'open' };
 
 }
 
@@ -2504,7 +2505,7 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   }, { signal, capture: true });
   window.addEventListener('resize', () => close(), { signal });
 
-  return { open, close };
+  return { open, close, isOpen: () => menu.dataset.gpMotionState === 'open' };
 }
 
 function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
@@ -3067,7 +3068,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
   }, { signal, capture: true });
   window.addEventListener('resize', () => close(), { signal });
 
-  return { open, close };
+  return { open, close, isOpen: () => menu.dataset.gpMotionState === 'open' };
 }
 
 function createToast(layer: HTMLElement) {
@@ -3156,7 +3157,7 @@ function createToast(layer: HTMLElement) {
     hideSurface(toast);
   }
 
-  return { show, hide };
+  return { show, hide, isOpen: () => toast.dataset.gpMotionState === 'open' };
 }
 
 function navigateToProjectChat(conversationId: string, fallbackHref: string) {

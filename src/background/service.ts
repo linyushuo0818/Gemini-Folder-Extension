@@ -16,6 +16,13 @@ import {
   STORAGE_KEY
 } from '../shared/storage';
 import { createSeedData, normalizePromptsData, PROMPTS_KEY, PromptsData } from '../shared/prompts';
+import {
+  applyReviewPromptAction,
+  isReviewPromptEligible,
+  markReviewPromptShown,
+  normalizeReviewPromptState,
+  REVIEW_PROMPT_STORAGE_KEY
+} from '../shared/reviewPrompt';
 import { validateBackup } from '../shared/backup';
 import { SYNC_LOCAL_META_KEY } from '../shared/sync';
 import { CloudSyncManager, StorageAreaLike } from './cloudSync';
@@ -49,6 +56,23 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
     const next = mutationTail.then(task, task);
     mutationTail = next.then(() => undefined, () => undefined);
     return next;
+  }
+
+  async function readReviewPromptStateRaw(now: number) {
+    const raw = (await deps.local.get(REVIEW_PROMPT_STORAGE_KEY))[REVIEW_PROMPT_STORAGE_KEY];
+    return { exists: raw !== undefined, state: normalizeReviewPromptState(raw, now) };
+  }
+
+  async function incrementReviewCoreAction() {
+    try {
+      const { state } = await readReviewPromptStateRaw(clockNow());
+      if (state.dismissedPermanently || state.outcome !== null) return;
+      await deps.local.set({
+        [REVIEW_PROMPT_STORAGE_KEY]: { ...state, coreActionsCount: state.coreActionsCount + 1 }
+      });
+    } catch {
+      // 评价提示存储不可用时，核心操作仍然成功。
+    }
   }
 
   async function readRawLocalSnapshot() {
@@ -245,6 +269,44 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
 
     return runSerialized<BackgroundResponse>(async () => {
       switch (message.type) {
+        case 'claimReviewPrompt': {
+          try {
+            const now = clockNow();
+            const { exists, state } = await readReviewPromptStateRaw(now);
+            if (!exists) await deps.local.set({ [REVIEW_PROMPT_STORAGE_KEY]: state });
+            const snapshot = await readRawLocalSnapshot();
+            const projects = snapshot.state.projects;
+            let earliestProjectCreatedAt: number | null = null;
+            for (const { createdAt } of projects) {
+              if (Number.isFinite(createdAt) && createdAt > 0) {
+                earliestProjectCreatedAt = Math.min(earliestProjectCreatedAt ?? createdAt, createdAt);
+              }
+            }
+            const signals = {
+              projectCount: projects.length,
+              earliestProjectCreatedAt,
+              assignedChatCount: Object.values(snapshot.state.chatIndex).filter(chat => chat.projectId).length,
+              promptUsageCount: Object.values(snapshot.prompts.prompts)
+                .reduce((total, prompt) => total + (prompt.usageCount > 0 ? prompt.usageCount : 0), 0)
+            };
+            if (!isReviewPromptEligible(state, signals, now)) return { ok: true, shouldShowReviewPrompt: false };
+            await deps.local.set({ [REVIEW_PROMPT_STORAGE_KEY]: markReviewPromptShown(state, now) });
+            return { ok: true, shouldShowReviewPrompt: true };
+          } catch {
+            return { ok: false, error: 'Review prompt storage unavailable.' };
+          }
+        }
+        case 'updateReviewPrompt': {
+          try {
+            const now = clockNow();
+            const { state } = await readReviewPromptStateRaw(now);
+            const next = applyReviewPromptAction(state, message.action, Boolean(message.permanent), now);
+            await deps.local.set({ [REVIEW_PROMPT_STORAGE_KEY]: next });
+            return { ok: true };
+          } catch {
+            return { ok: false, error: 'Review prompt storage unavailable.' };
+          }
+        }
         case 'getSyncStatus': {
           await cloudSync.ensureInitialized();
           return { ok: true, syncStatus: await cloudSync.getStatus() };
@@ -345,7 +407,9 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           const next = { ...current, prompts };
           await deps.local.set({ [PROMPTS_KEY]: next });
           cachedPrompts = next;
-          if (message.type !== 'trackPromptUsage') {
+          if (message.type === 'trackPromptUsage') {
+            await incrementReviewCoreAction();
+          } else {
             await cloudSync.pushCurrentState();
           }
           return { ok: true };
@@ -367,6 +431,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           const baseNow = existingProject ? Math.max(clockNow(), existingProject.updatedAt + 1) : clockNow();
           const updatedAt = await cloudSync.recordProjectAlive(message.project.id, baseNow);
           const nextState = await commitState(buildUpsertProjectState(state, message.project, updatedAt));
+          if (!message.editing) await incrementReviewCoreAction();
           await cloudSync.pushCurrentState();
           return { ok: true, state: nextState };
         }
@@ -427,6 +492,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
               [conversationId]: { ...chat, projectId, updatedAt }
             }
           });
+          if (projectId !== null) await incrementReviewCoreAction();
           await cloudSync.pushCurrentState();
           return { ok: true, state: nextState };
         }

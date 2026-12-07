@@ -139,6 +139,10 @@ export class PromptPicker {
     return PromptPicker.instance ??= new PromptPicker();
   }
 
+  public isVisible(): boolean {
+    return this.isOpen || this.isEditing();
+  }
+
   public isEditing(): boolean {
     return this.shadow.querySelector<HTMLElement>('#modal-overlay')?.dataset.gpMotionState === 'open';
   }

@@ -94,6 +94,8 @@ export interface RuntimeState {
 }
 
 export type BackgroundRequest =
+  | { type: 'claimReviewPrompt' }
+  | { type: 'updateReviewPrompt'; action: 'rated' | 'feedback' | 'dismiss'; permanent?: boolean }
   | { type: 'getState' }
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
@@ -112,5 +114,5 @@ export type BackgroundRequest =
   | { type: 'syncIfStale'; bypassBackoff?: boolean };
 
 export type BackgroundResponse =
-  | { ok: true; state?: StoredState; prompts?: PromptsData; syncStatus?: CloudSyncStatus; warning?: string }
+  | { ok: true; shouldShowReviewPrompt?: boolean; state?: StoredState; prompts?: PromptsData; syncStatus?: CloudSyncStatus; warning?: string }
   | { ok: false; error: string; syncStatus?: CloudSyncStatus };

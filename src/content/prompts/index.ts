@@ -60,6 +60,10 @@ function installPromptTriggers() {
   }, true);
 }
 
+export function isUiOpen(): boolean {
+  return PromptPicker.getInstance().isVisible();
+}
+
 export function bootstrap() {
   injectPromptButton(() => {
     const composer = findComposer();

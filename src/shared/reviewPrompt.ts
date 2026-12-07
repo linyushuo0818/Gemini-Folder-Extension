@@ -1,5 +1,5 @@
 import { isRecord } from './storage';
-import { storageLocalGet, storageLocalSet } from './webext';
+import { webext } from './webext';
 
 export const REVIEW_PROMPT_STORAGE_KEY = 'gp_review_prompt_v1';
 export const CWS_REVIEW_URL = 'https://chromewebstore.google.com/detail/okjjhdoncledadkchbbbcddpopbbgbic/reviews';
@@ -14,6 +14,8 @@ export const MIN_PROJECTS_FOR_REVIEW = 3;
 export const MIN_CORE_ACTIONS_FOR_REVIEW = 5;
 
 export type ReviewPromptOutcome = 'rated' | 'feedback' | null;
+
+export type ReviewPromptAction = 'rated' | 'feedback' | 'dismiss';
 
 export interface ReviewPromptState {
   firstSeenAt: number;
@@ -57,8 +59,9 @@ export function normalizeReviewPromptState(raw: unknown, now = Date.now()): Revi
   const shownCount = isNonNegativeInt(raw.shownCount) ? Math.floor(raw.shownCount) : 0;
   const dismissedPermanently = raw.dismissedPermanently === true || outcome !== null || shownCount >= MAX_REVIEW_PROMPT_SHOWS;
 
+  const firstSeenAt = isFinitePositiveNumber(raw.firstSeenAt) ? raw.firstSeenAt : now;
   return {
-    firstSeenAt: isFinitePositiveNumber(raw.firstSeenAt) ? raw.firstSeenAt : now,
+    firstSeenAt: isFinitePositiveNumber(now) ? Math.min(firstSeenAt, now) : firstSeenAt,
     coreActionsCount: isNonNegativeInt(raw.coreActionsCount) ? Math.floor(raw.coreActionsCount) : 0,
     shownCount,
     lastShownAt: isFinitePositiveNumber(raw.lastShownAt) ? raw.lastShownAt : null,
@@ -82,9 +85,10 @@ export function isReviewPromptEligible(
   signals: ReviewPromptSignals,
   now = Date.now()
 ): boolean {
+  if (!Number.isFinite(now) || now <= 0) return false;
   if (state.dismissedPermanently || state.outcome !== null) return false;
   if (state.shownCount >= MAX_REVIEW_PROMPT_SHOWS) return false;
-  if (state.lastShownAt !== null && now - state.lastShownAt < REVIEW_PROMPT_COOLDOWN_MS) {
+  if (state.lastShownAt !== null && state.lastShownAt <= now && now - state.lastShownAt < REVIEW_PROMPT_COOLDOWN_MS) {
     return false;
   }
 
@@ -126,52 +130,28 @@ export function markReviewPromptOutcome(
     ...state,
     lastShownAt: now,
     dismissedPermanently: true,
-    outcome
+    outcome: state.outcome ?? outcome
   };
+}
+
+export function applyReviewPromptAction(
+  state: ReviewPromptState,
+  action: ReviewPromptAction,
+  permanent = false,
+  now = Date.now()
+): ReviewPromptState {
+  return action === 'dismiss'
+    ? markReviewPromptDismissed(state, permanent, now)
+    : markReviewPromptOutcome(state, action, now);
 }
 
 export function resolveReviewUrl(
-  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  runtimeId = typeof webext !== 'undefined' ? (webext.runtime?.id ?? '') : '',
   edgeExtensionId = EDGE_ADDONS_EXTENSION_ID
 ): string {
   const trimmedEdgeId = edgeExtensionId.trim();
-  if (trimmedEdgeId && /\bEdg\//.test(userAgent)) {
+  if (trimmedEdgeId && runtimeId === trimmedEdgeId) {
     return `https://microsoftedge.microsoft.com/addons/detail/${encodeURIComponent(trimmedEdgeId)}`;
   }
   return CWS_REVIEW_URL;
-}
-
-export async function loadReviewPromptState(now = Date.now()): Promise<ReviewPromptState> {
-  try {
-    const raw = (await storageLocalGet<Record<string, unknown>>(REVIEW_PROMPT_STORAGE_KEY))[REVIEW_PROMPT_STORAGE_KEY];
-    if (raw === undefined) {
-      const initial = createDefaultReviewPromptState(now);
-      await storageLocalSet({ [REVIEW_PROMPT_STORAGE_KEY]: initial });
-      return initial;
-    }
-    return normalizeReviewPromptState(raw, now);
-  } catch {
-    return createDefaultReviewPromptState(now);
-  }
-}
-
-export async function saveReviewPromptState(state: ReviewPromptState): Promise<void> {
-  try {
-    await storageLocalSet({ [REVIEW_PROMPT_STORAGE_KEY]: state });
-  } catch {
-    // 本地存储不可用时静默忽略，不影响主功能。
-  }
-}
-
-export async function recordReviewCoreAction(now = Date.now()): Promise<ReviewPromptState> {
-  const current = await loadReviewPromptState(now);
-  if (current.dismissedPermanently || current.outcome !== null) {
-    return current;
-  }
-  const next: ReviewPromptState = {
-    ...current,
-    coreActionsCount: current.coreActionsCount + 1
-  };
-  await saveReviewPromptState(next);
-  return next;
 }

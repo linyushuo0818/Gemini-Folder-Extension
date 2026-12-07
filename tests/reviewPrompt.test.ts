@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyReviewPromptAction,
   createDefaultReviewPromptState,
   CWS_REVIEW_URL,
   isReviewPromptEligible,
@@ -10,8 +11,13 @@ import {
   MIN_INSTALL_AGE_MS,
   normalizeReviewPromptState,
   resolveReviewUrl,
-  REVIEW_PROMPT_COOLDOWN_MS
+  REVIEW_PROMPT_COOLDOWN_MS,
+  REVIEW_PROMPT_STORAGE_KEY
 } from '../src/shared/reviewPrompt';
+
+import { createBackgroundService } from '../src/background/service';
+import type { StorageAreaLike } from '../src/background/cloudSync';
+import { DEFAULT_PROJECT_ICON_STYLE } from '../src/shared/types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -103,14 +109,89 @@ test('review prompt enforces 14-day cooldown, max 2 shows, and permanent opt-out
   assert.equal(normalized.firstSeenAt, BASE_NOW);
 });
 
-test('resolveReviewUrl routes Edge installs to Edge Add-ons only when Edge ID is configured', () => {
-  const chromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
-  const edgeUa = `${chromeUa} Edg/131.0.0.0`;
+test('resolveReviewUrl uses the installed extension ID on the same Edge browser', (t) => {
+  t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Mozilla/5.0 Edg/131.0.0.0');
+  assert.equal(resolveReviewUrl('okjjhdoncledadkchbbbcddpopbbgbic', 'edge-id'), CWS_REVIEW_URL);
+  assert.equal(resolveReviewUrl('edge-id', ' edge-id '), 'https://microsoftedge.microsoft.com/addons/detail/edge-id');
+  assert.equal(resolveReviewUrl('unknown', 'edge-id'), CWS_REVIEW_URL);
+  assert.equal(resolveReviewUrl('', ' '), CWS_REVIEW_URL);
+});
 
-  assert.equal(resolveReviewUrl(chromeUa, 'edge-id-123'), CWS_REVIEW_URL);
-  assert.equal(resolveReviewUrl(edgeUa, ''), CWS_REVIEW_URL);
-  assert.equal(
-    resolveReviewUrl(edgeUa, 'edge-id-123'),
-    'https://microsoftedge.microsoft.com/addons/detail/edge-id-123'
-  );
+test('review actions preserve the first outcome and permanent dismissal', () => {
+  const initial = createDefaultReviewPromptState(BASE_NOW);
+  const rated = applyReviewPromptAction(initial, 'rated', false, BASE_NOW);
+  const dismissed = applyReviewPromptAction(rated, 'dismiss', false, BASE_NOW + 1);
+  assert.deepEqual(dismissed, { ...initial, outcome: 'rated', dismissedPermanently: true, lastShownAt: BASE_NOW + 1 });
+  assert.equal(applyReviewPromptAction(dismissed, 'feedback').outcome, 'rated');
+  const permanent = applyReviewPromptAction(initial, 'dismiss', true);
+  assert.equal(applyReviewPromptAction(permanent, 'dismiss').dismissedPermanently, true);
+});
+
+test('eligibility handles clock rollback and invalid current timestamps', () => {
+  const state = { ...createDefaultReviewPromptState(BASE_NOW - MIN_INSTALL_AGE_MS), lastShownAt: BASE_NOW + DAY_MS };
+  const signals = { projectCount: 3, assignedChatCount: 0, promptUsageCount: 0, earliestProjectCreatedAt: null };
+  assert.equal(isReviewPromptEligible(state, signals, BASE_NOW), true);
+  for (const now of [NaN, Infinity, 0, -1]) {
+    assert.equal(isReviewPromptEligible(state, signals, now), false);
+  }
+  assert.equal(normalizeReviewPromptState({ firstSeenAt: BASE_NOW + DAY_MS }, BASE_NOW).firstSeenAt, BASE_NOW);
+});
+
+function createLocalStorage(data: Record<string, unknown> = {}): StorageAreaLike {
+  return {
+    get: async () => structuredClone(data),
+    set: async items => { Object.assign(data, structuredClone(items)); },
+    remove: async keys => {
+      for (const key of [keys].flat()) delete data[key];
+    }
+  };
+}
+
+test('two concurrent claims grant one tab the prompt and persist one show', async () => {
+  const state = { ...createDefaultReviewPromptState(BASE_NOW - MIN_INSTALL_AGE_MS), coreActionsCount: 5 };
+  const data = { [REVIEW_PROMPT_STORAGE_KEY]: state };
+  const service = createBackgroundService({ local: createLocalStorage(data), now: () => BASE_NOW });
+  const claim = () => service.handleMessage({ type: 'claimReviewPrompt' });
+  assert.deepEqual(await Promise.all([claim(), claim()]), [
+    { ok: true, shouldShowReviewPrompt: true },
+    { ok: true, shouldShowReviewPrompt: false }
+  ]);
+  assert.equal(data[REVIEW_PROMPT_STORAGE_KEY].shownCount, 1);
+});
+
+test('a failed review storage read rejects the claim without writing', async (t) => {
+  const local = createLocalStorage();
+  t.mock.method(local, 'get', async () => { throw new Error('Unavailable'); });
+  const write = t.mock.method(local, 'set');
+  const service = createBackgroundService({ local });
+  assert.deepEqual(await service.handleMessage({ type: 'claimReviewPrompt' }), {
+    ok: false, error: 'Review prompt storage unavailable.'
+  });
+  assert.equal(write.mock.callCount(), 0);
+});
+
+test('project creation, chat assignment and prompt usage count toward a review, while pinning does not', async (t) => {
+  const data: Record<string, unknown> = {};
+  const service = createBackgroundService({ local: createLocalStorage(data), now: () => BASE_NOW });
+  t.after(() => service.dispose());
+  const count = () => normalizeReviewPromptState(data[REVIEW_PROMPT_STORAGE_KEY], BASE_NOW).coreActionsCount;
+  const project = {
+    id: 'project', name: 'Project', icon: 'default' as const, iconStyle: DEFAULT_PROJECT_ICON_STYLE,
+    sortIndex: 0, createdAt: BASE_NOW, updatedAt: BASE_NOW
+  };
+  const send = service.handleMessage;
+  assert.equal((await send({ type: 'upsertProject', project, editing: false })).ok, true);
+  assert.equal(count(), 1);
+  assert.equal((await send({ type: 'setProjectPinned', projectId: project.id, isPinned: true })).ok, true);
+  assert.equal(count(), 1);
+  assert.equal((await send({
+    type: 'moveChat', projectId: project.id, conversationId: 'chat',
+    metadata: { conversationId: 'chat', title: 'Chat', lastUrl: '/app/chat' }
+  })).ok, true);
+  assert.equal(count(), 2);
+  const result = await send({ type: 'getPrompts' });
+  assert.ok(result.ok && result.prompts);
+  const [id] = Object.keys(result.prompts.prompts);
+  assert.equal((await send({ type: 'trackPromptUsage', id })).ok, true);
+  assert.equal(count(), 3);
 });

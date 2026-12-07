@@ -16,9 +16,9 @@ const CARD_CSS = `
   ${SURFACE_THEME_CSS}
   :host {
     position: fixed;
-    right: 20px;
+    inset-inline-end: 20px;
     bottom: 20px;
-    z-index: 9998;
+    z-index: 2147483645;
     pointer-events: none;
     font-family: var(--gp-font-sans);
     -webkit-font-smoothing: antialiased;
@@ -29,7 +29,7 @@ const CARD_CSS = `
   }
   .gp-review-card {
     pointer-events: auto;
-    width: min(388px, calc(100vw - 32px));
+    width: min(416px, calc(100vw - 32px));
     background: var(--gp-surface);
     color: var(--gp-fg);
     border: .5px solid var(--gp-border);
@@ -72,7 +72,7 @@ const CARD_CSS = `
   }
   .gp-review-body {
     margin: 0;
-    padding-right: 10px;
+    padding-inline-end: 10px;
     font-size: 13px;
     line-height: 1.5;
     color: var(--gp-fg-secondary);
@@ -99,8 +99,9 @@ const CARD_CSS = `
   .gp-review-footer {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     padding: var(--gp-prompt-footer-inset);
     border-top: 1px solid var(--gp-border);
     background: var(--gp-surface-footer);
@@ -113,7 +114,8 @@ const CARD_CSS = `
     font-size: 12px;
     font-weight: 500;
     line-height: 1;
-    padding: 6px 4px;
+    margin-inline-end: auto;
+    padding: 6px;
     border-radius: var(--gp-radius-segmented-item);
     corner-shape: var(--gp-corner-shape);
     cursor: pointer;
@@ -127,7 +129,9 @@ const CARD_CSS = `
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
   }
   .gp-review-btn {
     height: var(--gp-prompt-action-height);
@@ -170,15 +174,6 @@ const CARD_CSS = `
   .gp-review-never:focus-visible {
     outline: 2px solid var(--gp-focus);
     outline-offset: 2px;
-  }
-  @media (max-width: 420px) {
-    .gp-review-footer {
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-    .gp-review-never {
-      margin-right: auto;
-    }
   }
   @media (prefers-reduced-motion: reduce) {
     .gp-review-card, .gp-review-btn, .gp-review-close, .gp-review-never {
@@ -259,52 +254,44 @@ export function showReviewPromptCard(actions: ReviewPromptCardActions): () => vo
   shadow.appendChild(card);
 
   let closed = false;
+  const previousActiveElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const stopThemeObserver = observeGeminiTheme((mode) => {
     host.classList.toggle('dark', mode === 'dark');
     host.dataset.gpTheme = mode;
   });
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      teardown();
-      actions.onDismiss(false);
-    }
-  };
-
-  function teardown() {
-    if (closed) return;
+  function dismissVisually(restoreFocus = false): boolean {
+    if (closed) return false;
     closed = true;
-    window.removeEventListener('keydown', onKeyDown);
+    card.inert = true;
     stopThemeObserver();
+    if (restoreFocus && previousActiveElement?.isConnected) previousActiveElement.focus({ preventScroll: true });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     card.removeAttribute('data-open');
-    window.setTimeout(() => host.remove(), 220);
+    if (reduced) host.remove();
+    else window.setTimeout(() => host.remove(), 220);
+    return true;
   }
 
-  rateBtn.addEventListener('click', () => {
-    teardown();
-    actions.onRate();
+  function finish(callback: () => void, restoreFocus = false) {
+    if (dismissVisually(restoreFocus)) callback();
+  }
+
+  rateBtn.addEventListener('click', () => finish(actions.onRate));
+  feedbackBtn.addEventListener('click', () => finish(actions.onFeedback));
+  closeBtn.addEventListener('click', () => finish(() => actions.onDismiss(false)));
+  neverBtn.addEventListener('click', () => finish(() => actions.onDismiss(true)));
+  card.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    finish(() => actions.onDismiss(false), true);
   });
 
-  feedbackBtn.addEventListener('click', () => {
-    teardown();
-    actions.onFeedback();
-  });
-
-  closeBtn.addEventListener('click', () => {
-    teardown();
-    actions.onDismiss(false);
-  });
-
-  neverBtn.addEventListener('click', () => {
-    teardown();
-    actions.onDismiss(true);
-  });
-
-  window.addEventListener('keydown', onKeyDown);
   (document.body ?? document.documentElement).appendChild(host);
   window.requestAnimationFrame(() => {
     if (!closed) card.dataset.open = 'true';
   });
 
-  return teardown;
+  return () => { dismissVisually(false); };
 }
