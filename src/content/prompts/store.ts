@@ -1,4 +1,5 @@
 import { PROMPTS_KEY, Prompt, PromptsData } from '../../shared/prompts';
+import { recordReviewCoreAction } from '../../shared/reviewPrompt';
 import { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import { runtimeSendMessage, webext } from '../../shared/webext';
 
@@ -56,6 +57,7 @@ class PromptStore {
 
   public async trackUsage(id: string): Promise<void> {
     await this.send({ type: 'trackPromptUsage', id });
+    void recordReviewCoreAction();
   }
 
   public subscribe(callback: () => void): () => void {

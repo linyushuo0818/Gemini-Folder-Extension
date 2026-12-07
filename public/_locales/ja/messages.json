@@ -1,10 +1,34 @@
 {
   "extName": {
-    "message": "Projects & Folders for Gemini™ — チャットフォルダ整理・プロンプト管理",
+    "message": "Projects & Folders for Gemini™ — Gemini フォルダ整理・プロンプト管理",
     "description": "Extension name in Japanese."
   },
   "extDescription": {
     "message": "Gemini のチャットをフォルダ・プロジェクトで整理し、/ プロンプトライブラリで素早く呼び出し。ローカル優先のプライバシー保護と任意の Google Drive 同期に対応。",
     "description": "Short description in Japanese."
+  },
+  "reviewPromptTitle": {
+    "message": "Projects for Gemini は役立っていますか？",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "気に入っていただけたらストアでの評価が励みになります。ご要望や不具合があればお気軽にフィードバックをお寄せください。",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "評価する",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "フィードバックを送る",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "今後表示しない",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "閉じる",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

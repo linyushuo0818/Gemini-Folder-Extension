@@ -1,10 +1,34 @@
 {
   "extName": {
-    "message": "Projects & Folders for Gemini™ — 채팅 폴더 정리 및 프롬프트 관리",
+    "message": "Projects & Folders for Gemini™ — 제미나이 채팅 폴더 & 프롬프트 관리",
     "description": "Extension name in Korean."
   },
   "extDescription": {
-    "message": "Gemini 채팅을 폴더와 프로젝트로 정리하고 / 프롬프트 라이브러리를 사용하세요. 로컬 우선 개인정보 보호 및 선택적 Google Drive 동기화 지원.",
+    "message": "제미나이 폴더와 프로젝트로 Gemini 채팅을 정리하고 / 프롬프트 라이브러리를 사용하세요. 로컬 우선 개인정보 보호 및 선택적 Google Drive 동기화 지원.",
     "description": "Short description in Korean."
+  },
+  "reviewPromptTitle": {
+    "message": "Projects for Gemini가 도움이 되셨나요?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "짧은 별점 리뷰가 더 많은 분께 큰 도움이 됩니다. 개선 아이디어나 불편한 점이 있다면 바로 알려주세요.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "별점 남기기",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "의견 보내기",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "다시 보지 않기",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "닫기",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

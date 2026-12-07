@@ -6,5 +6,29 @@
   "extDescription": {
     "message": "Organize Gemini chats into folders & projects with a / prompt library. Local-first privacy and optional Google Drive sync.",
     "description": "Short extension description displayed in Chrome Web Store (max 132 chars)."
+  },
+  "reviewPromptTitle": {
+    "message": "Enjoying Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "A quick rating helps more people discover this extension — or let us know if anything can be improved.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Leave a rating",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Share feedback",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Don't ask again",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Dismiss",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

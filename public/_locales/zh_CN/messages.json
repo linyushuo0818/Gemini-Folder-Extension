@@ -1,10 +1,34 @@
 {
   "extName": {
-    "message": "Projects & Folders for Gemini™ — 文件夹分组与提示词管理",
+    "message": "Projects & Folders for Gemini™ — Gemini 文件夹分组与提示词管理",
     "description": "Extension name in Simplified Chinese."
   },
   "extDescription": {
-    "message": "为 Gemini 侧边栏添加彩色项目文件夹与 / 提示词库。支持拖拽整理对话、本地优先隐私存储，以及可选 Google Drive 跨浏览器同步。",
+    "message": "用彩色项目文件夹整理 Gemini 对话，内置 / 提示词库。本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。",
     "description": "Short description in Simplified Chinese."
+  },
+  "reviewPromptTitle": {
+    "message": "觉得 Projects for Gemini 好用吗？",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "如果它帮你把 Gemini 对话整理得更顺手，欢迎去商店留个评分；有建议或遇到问题也可以直接反馈。",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "好用，去评分",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "有建议 / 反馈",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "不再提示",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "关闭提示",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

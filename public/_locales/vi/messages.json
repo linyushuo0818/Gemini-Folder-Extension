@@ -6,5 +6,29 @@
   "extDescription": {
     "message": "Sắp xếp chat Gemini vào thư mục & dự án kèm thư viện prompt /. Ưu tiên lưu trữ cục bộ riêng tư, tùy chọn đồng bộ Google Drive.",
     "description": "Short description in Vietnamese."
+  },
+  "reviewPromptTitle": {
+    "message": "Bạn thấy Projects for Gemini hữu ích chứ?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "Một đánh giá ngắn giúp nhiều người biết đến tiện ích hơn — hoặc góp ý cho chúng tôi nếu bạn gặp vấn đề.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Đánh giá ngay",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Gửi góp ý",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Không hỏi lại",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Đóng",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

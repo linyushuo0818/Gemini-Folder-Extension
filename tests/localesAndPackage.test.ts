@@ -46,6 +46,18 @@ test('all 9 locales are Chrome-supported and resolve within CWS length limits', 
 
     assert.ok(resolvedName.length > 0 && resolvedName.length <= 75, `${locale}: name length ${resolvedName.length}`);
     assert.ok(resolvedDesc.length > 0 && resolvedDesc.length <= 132, `${locale}: desc length ${resolvedDesc.length}`);
+
+    for (const key of [
+      'reviewPromptTitle',
+      'reviewPromptBody',
+      'reviewPromptRateCta',
+      'reviewPromptFeedbackCta',
+      'reviewPromptNeverCta',
+      'reviewPromptCloseAria'
+    ]) {
+      const value = data[key]?.message;
+      assert.ok(typeof value === 'string' && value.trim().length > 0, `${locale}: missing ${key}`);
+    }
   }
 });
 

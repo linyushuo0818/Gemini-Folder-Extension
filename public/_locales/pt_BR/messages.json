@@ -6,5 +6,29 @@
   "extDescription": {
     "message": "Organize chats do Gemini em pastas e projetos com biblioteca de prompts /. Privacidade local e sincronização opcional no Drive.",
     "description": "Short description in Brazilian Portuguese."
+  },
+  "reviewPromptTitle": {
+    "message": "Gostando do Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "reviewPromptBody": {
+    "message": "Uma avaliação rápida ajuda mais pessoas a encontrar a extensão — ou conte para nós o que podemos melhorar.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Avaliar na loja",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Enviar feedback",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Não perguntar novamente",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Fechar",
+    "description": "Accessible label for closing the rating prompt."
   }
 }

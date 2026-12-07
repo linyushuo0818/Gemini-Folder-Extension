@@ -21,7 +21,20 @@ import {
   projectOptimisticState
 } from './optimisticState';
 import * as prompts from './prompts';
+import { promptStore } from './prompts/store';
 import { createProjectsPanel } from './ui/projectsPanel';
+import { showReviewPromptCard } from './ui/reviewPromptCard';
+import {
+  FEEDBACK_URL,
+  isReviewPromptEligible,
+  loadReviewPromptState,
+  markReviewPromptDismissed,
+  markReviewPromptOutcome,
+  markReviewPromptShown,
+  recordReviewCoreAction,
+  resolveReviewUrl,
+  saveReviewPromptState
+} from '../shared/reviewPrompt';
 
 const BUILD_MARKER = webext.runtime?.getManifest?.()?.version || '2.0.7';
 const HIDDEN_ATTR = 'data-gp-native-hidden';
@@ -96,6 +109,8 @@ const pendingProjectPins = new Map<string, PendingPinOverlay>();
 const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
 const confirmedNativeDeletes = new Map<string, number>();
 const CONFIRMED_DELETE_TTL_MS = 20_000;
+let reviewPromptTimer: number | null = null;
+let reviewPromptCheckedInSession = false;
 
 function applyCommittedState(next: StoredState) {
   committedProjects = next.projects;
@@ -130,6 +145,71 @@ async function bootstrap() {
   installLifecycleRescans();
   runStage('responseFolding', () => initGeminiResponseFolding());
   runStage('prompts', () => prompts.bootstrap());
+  void loadReviewPromptState().then(() => scheduleReviewPromptCheck(4000));
+}
+
+function collectReviewPromptSignals() {
+  let assignedChatCount = 0;
+  for (const chat of state.chatIndex.values()) {
+    if (chat.projectId) assignedChatCount += 1;
+  }
+  let earliestProjectCreatedAt: number | null = null;
+  for (const project of state.projects) {
+    if (typeof project.createdAt === 'number' && Number.isFinite(project.createdAt) && project.createdAt > 0) {
+      earliestProjectCreatedAt =
+        earliestProjectCreatedAt === null ? project.createdAt : Math.min(earliestProjectCreatedAt, project.createdAt);
+    }
+  }
+  const promptUsageCount = promptStore
+    .getAll()
+    .reduce((total, prompt) => total + (prompt.usageCount > 0 ? prompt.usageCount : 0), 0);
+
+  return {
+    projectCount: state.projects.length,
+    assignedChatCount,
+    promptUsageCount,
+    earliestProjectCreatedAt
+  };
+}
+
+function scheduleReviewPromptCheck(delayMs = 1500) {
+  if (reviewPromptCheckedInSession) return;
+  if (reviewPromptTimer !== null) {
+    window.clearTimeout(reviewPromptTimer);
+  }
+  reviewPromptTimer = window.setTimeout(() => {
+    reviewPromptTimer = null;
+    void maybeShowReviewPrompt();
+  }, delayMs);
+}
+
+async function maybeShowReviewPrompt() {
+  if (reviewPromptCheckedInSession) return;
+  if (!stateReady || document.visibilityState !== 'visible') return;
+  if (state.ui.createModalOpen || state.ui.contextMenuOpen) return;
+
+  const now = Date.now();
+  const current = await loadReviewPromptState(now);
+  const signals = collectReviewPromptSignals();
+  if (!isReviewPromptEligible(current, signals, now)) return;
+
+  reviewPromptCheckedInSession = true;
+  const shown = markReviewPromptShown(current, now);
+  await saveReviewPromptState(shown);
+
+  showReviewPromptCard({
+    onRate: () => {
+      void saveReviewPromptState(markReviewPromptOutcome(shown, 'rated', Date.now()));
+      window.open(resolveReviewUrl(), '_blank', 'noopener,noreferrer');
+    },
+    onFeedback: () => {
+      void saveReviewPromptState(markReviewPromptOutcome(shown, 'feedback', Date.now()));
+      window.open(FEEDBACK_URL, '_blank', 'noopener,noreferrer');
+    },
+    onDismiss: (permanent) => {
+      void saveReviewPromptState(markReviewPromptDismissed(shown, permanent, Date.now()));
+    }
+  });
 }
 
 function updateDrivePolling() {
@@ -559,6 +639,9 @@ function requestSyncIfStale(bypassBackoff = false) {
 async function handleSaveProject(project: Project, editing: boolean) {
   const response = await sendMessage({ type: 'upsertProject', project, editing });
   if (!response.ok) throw new Error(response.error);
+  if (!editing) {
+    void recordReviewCoreAction().then(() => scheduleReviewPromptCheck(1200));
+  }
 }
 
 function pruneExpandedProjectIds() {
@@ -599,6 +682,9 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
     if (response.state && storageSyncSeq === beforeStorageSeq) {
       committedProjects = response.state.projects;
       committedChatIndex = new Map(Object.entries(response.state.chatIndex));
+    }
+    if (projectId !== null) {
+      void recordReviewCoreAction().then(() => scheduleReviewPromptCheck(1200));
     }
   } finally {
     if (pendingProjectPins.get(projectId)?.token === token) {
@@ -667,6 +753,9 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
     if (response.state && storageSyncSeq === beforeStorageSeq) {
       committedProjects = response.state.projects;
       committedChatIndex = new Map(Object.entries(response.state.chatIndex));
+    }
+    if (projectId !== null) {
+      void recordReviewCoreAction().then(() => scheduleReviewPromptCheck(1200));
     }
   } finally {
     if (pendingChatMoves.get(conversationId)?.token === token) {
