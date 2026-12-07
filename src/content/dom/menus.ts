@@ -794,8 +794,8 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       overflow-y: auto;
       overscroll-behavior: contain;
       box-sizing: border-box;
-      padding: var(--gp-menu-inset, 6px);
-      border-radius: var(--gp-radius-menu, 18.1px);
+      padding: var(--gp-menu-inset, 8px);
+      border-radius: var(--gp-radius-menu, 25.6px);
       corner-shape: var(--gp-corner-shape, ${CONTINUOUS_CORNER_SHAPE});
       background: var(--gp-surface, #ffffff);
       color: var(--gp-fg, #141413);
