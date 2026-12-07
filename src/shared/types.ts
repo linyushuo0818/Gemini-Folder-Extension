@@ -66,6 +66,7 @@ export const DEFAULT_PROJECT_ICON_STYLE: ProjectIconStyle = 'duotone';
 
 export interface UiPrefs {
   projectsCollapsed: boolean;
+  iconMotionEnabled?: boolean;
 }
 
 export interface StoredState {

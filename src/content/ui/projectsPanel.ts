@@ -11,6 +11,7 @@ import { showSurface, hideSurface, setSurfaceOrigin, installMotionStyles, should
 import { createSubmenuIntent } from './submenuIntent';
 import { NativeChatAction } from '../dom/nativeChatActions';
 import { PROJECT_ICON_STYLE_CSS } from './projectIconStyle';
+import { bindProjectIconMotion } from './projectIconMotion';
 import { PANEL_TITLE_TYPOGRAPHY } from './typography';
 import { SURFACE_THEME_CSS } from './surfaceTheme';
 import { RADIUS_TOKENS_CSS } from './radii';
@@ -30,6 +31,7 @@ interface ProjectsPanelOptions {
   onToggleProjectExpand: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
   onToggleCollapse: (collapsed: boolean) => void;
+  onToggleIconMotion: (enabled: boolean) => void;
   onRemoveChatFromProject: (conversationId: string) => Promise<void>;
   onMoveChatToProject: (conversationId: string, projectId: string) => Promise<void>;
   onUndoMoveChat: (
@@ -73,6 +75,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   const toast = createToast(overlayLayer);
 
   const stopThemeObserver = attachThemeObserver(panelRoot, overlayLayer);
+  const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
+  const sidebarIconMotion = bindProjectIconMotion(panelRoot, '.gp-row[data-gp-action="toggle-project"]', isIconMotionEnabled, lifecycleController.signal);
+  const modalIconMotion = bindProjectIconMotion(modal.element, '.gp-template-chip', isIconMotionEnabled, lifecycleController.signal);
 
   // 用于存储当前 state 以供 chatMenu 获取项目列表
   let currentState: RuntimeState | null = null;
@@ -770,7 +775,15 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       onBackup: () => {
         void handleBackupClick();
       },
-      onRestore: () => handleRestoreClick()
+      onRestore: () => handleRestoreClick(),
+      iconMotionEnabled: isIconMotionEnabled(),
+      onToggleIconMotion: (enabled) => {
+        if (!enabled) {
+          sidebarIconMotion.resetAll();
+          modalIconMotion.resetAll();
+        }
+        options.onToggleIconMotion(enabled);
+      }
     });
   }
 
@@ -1989,6 +2002,38 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         background: var(--gp-border);
         margin: 4px 12px;
       }
+      .gp-menu-toggle-label {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .gp-menu-switch {
+        flex: 0 0 auto;
+        width: 30px;
+        height: 18px;
+        padding: 2px;
+        box-sizing: border-box;
+        border-radius: var(--gp-radius-pill);
+        background: color-mix(in srgb, var(--gp-fg) 22%, transparent);
+        display: inline-flex;
+        align-items: center;
+        transition: background-color 180ms ease;
+      }
+      .gp-menu-switch.checked {
+        background: var(--gp-accent);
+      }
+      .gp-menu-switch-knob {
+        width: 14px;
+        height: 14px;
+        border-radius: var(--gp-radius-circle);
+        background: #ffffff;
+        box-shadow: 0 1px 2px rgb(0 0 0 / .22);
+        transform: translateX(0);
+        transition: transform 180ms var(--gp-motion-ease), background-color 180ms ease;
+      }
+      .gp-menu-switch.checked .gp-menu-switch-knob {
+        background: var(--gp-accent-fg);
+        transform: translateX(12px);
+      }
       .gp-sync-row-wrap {
         display: flex;
         align-items: center;
@@ -2472,11 +2517,14 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onSyncError: (error: unknown) => void;
     onBackup: () => void;
     onRestore: () => void;
+    iconMotionEnabled: boolean;
+    onToggleIconMotion: (enabled: boolean) => void;
   };
 
   let callbacks: SectionMenuCallbacks | null = null;
   let opener: HTMLElement | null = null;
   let status: CloudSyncStatus = createDefaultSyncStatus();
+  let iconMotionEnabled = true;
   let busy = false;
   let connectingDrive = false;
   let helpExpanded = false;
@@ -2585,6 +2633,14 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
           ${renderUiIcon('rotateCcw', 18)}
           <span>Restore</span>
         </button>
+        <div class="gp-menu-divider" role="separator"></div>
+        <button type="button" role="menuitemcheckbox" aria-checked="${iconMotionEnabled ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-icon-motion">
+          ${renderUiIcon('sparkles', 18)}
+          <span class="gp-menu-toggle-label">Icon motion</span>
+          <span class="gp-menu-switch${iconMotionEnabled ? ' checked' : ''}" aria-hidden="true">
+            <span class="gp-menu-switch-knob"></span>
+          </span>
+        </button>
       </div>
     `;
 
@@ -2615,6 +2671,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     callbacks = nextCallbacks;
     opener = anchor;
     status = nextStatus;
+    iconMotionEnabled = nextCallbacks.iconMotionEnabled;
     anchor.setAttribute('aria-expanded', 'true');
     const anchorRect = anchor.getBoundingClientRect();
     renderItems();
@@ -2745,6 +2802,14 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       const cb = callbacks.onRestore;
       close(true);
       cb();
+      return;
+    }
+
+    if (action === 'toggle-icon-motion') {
+      iconMotionEnabled = !iconMotionEnabled;
+      target.setAttribute('aria-checked', iconMotionEnabled ? 'true' : 'false');
+      target.querySelector('.gp-menu-switch')?.classList.toggle('checked', iconMotionEnabled);
+      callbacks.onToggleIconMotion(iconMotionEnabled);
     }
   });
 

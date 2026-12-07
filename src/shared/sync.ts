@@ -817,7 +817,10 @@ export function mergeSyncData(
     schemaVersion: CURRENT_SCHEMA_VERSION,
     projects: mergedProjects,
     chatIndex: mergedChatIndex,
-    uiPrefs: { projectsCollapsed: localState.uiPrefs.projectsCollapsed }
+    uiPrefs: {
+      projectsCollapsed: localState.uiPrefs.projectsCollapsed,
+      iconMotionEnabled: localState.uiPrefs.iconMotionEnabled !== false
+    }
   };
 
   const nextPrompts: PromptsData = {

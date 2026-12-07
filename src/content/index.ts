@@ -348,6 +348,7 @@ function ensurePanel() {
       onToggleProjectExpand: handleToggleProjectExpand,
       onDeleteProject: handleDeleteProject,
       onToggleCollapse: handleToggleCollapse,
+      onToggleIconMotion: handleToggleIconMotion,
       onRemoveChatFromProject: (conversationId) => handleMoveChat(conversationId, null),
       onMoveChatToProject: handleMoveChat,
       onUndoMoveChat: handleUndoMoveChat,
@@ -611,6 +612,12 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
 function handleToggleCollapse(collapsed: boolean) {
   state.uiPrefs.projectsCollapsed = collapsed;
   sendMessage({ type: 'updateUiPrefs', prefs: { projectsCollapsed: collapsed } }).catch(() => undefined);
+  renderPanelIfChanged(true);
+}
+
+function handleToggleIconMotion(enabled: boolean) {
+  state.uiPrefs.iconMotionEnabled = enabled;
+  sendMessage({ type: 'updateUiPrefs', prefs: { iconMotionEnabled: enabled } }).catch(() => undefined);
   renderPanelIfChanged(true);
 }
 
@@ -922,7 +929,7 @@ function getRenderKey(): string {
     })
     .sort()
     .join('|');
-  return `${state.activeConversationId || ''}|${state.uiPrefs.projectsCollapsed}|${Array.from(state.expandedProjectIds).sort().join(',')}|${projects}|${chats}`;
+  return `${state.activeConversationId || ''}|${state.uiPrefs.projectsCollapsed}|${state.uiPrefs.iconMotionEnabled !== false}|${Array.from(state.expandedProjectIds).sort().join(',')}|${projects}|${chats}`;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

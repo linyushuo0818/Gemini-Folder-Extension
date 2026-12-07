@@ -221,7 +221,10 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   function buildUpdateUiPrefsState(state: StoredState, prefs: Partial<StoredState['uiPrefs']>): StoredState {
     return {
       ...state,
-      uiPrefs: { projectsCollapsed: prefs.projectsCollapsed ?? state.uiPrefs.projectsCollapsed }
+      uiPrefs: {
+        projectsCollapsed: prefs.projectsCollapsed ?? state.uiPrefs.projectsCollapsed,
+        iconMotionEnabled: prefs.iconMotionEnabled ?? state.uiPrefs.iconMotionEnabled ?? true
+      }
     };
   }
 

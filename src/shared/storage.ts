@@ -46,7 +46,7 @@ export function createEmptyState(): StoredState {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     projects: [],
     chatIndex: {},
-    uiPrefs: { projectsCollapsed: false }
+    uiPrefs: { projectsCollapsed: false, iconMotionEnabled: true }
   };
 }
 
@@ -155,7 +155,10 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
     schemaVersion: CURRENT_SCHEMA_VERSION,
     projects,
     chatIndex,
-    uiPrefs: { projectsCollapsed: raw.uiPrefs?.projectsCollapsed === true }
+    uiPrefs: {
+      projectsCollapsed: raw.uiPrefs?.projectsCollapsed === true,
+      iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false
+    }
   };
 }
 
