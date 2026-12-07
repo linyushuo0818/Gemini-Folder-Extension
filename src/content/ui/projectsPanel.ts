@@ -185,6 +185,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   function render(state: RuntimeState) {
     currentState = state;
+    sectionMenu.syncIconMotion(isIconMotionEnabled());
     const signature = buildStructureSignature(state);
     const pinChanged = state.projects.some((project) =>
       pinnedSnapshot.has(project.id) && pinnedSnapshot.get(project.id) !== (project.isPinned === true)
@@ -776,7 +777,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         void handleBackupClick();
       },
       onRestore: () => handleRestoreClick(),
-      iconMotionEnabled: isIconMotionEnabled(),
+      getIconMotionEnabled: isIconMotionEnabled,
       onToggleIconMotion: (enabled) => {
         if (!enabled) {
           sidebarIconMotion.resetAll();
@@ -1935,6 +1936,9 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
       .gp-section-menu {
         width: 264px;
         max-width: calc(100vw - 16px);
+        max-height: calc(100vh - 16px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
         box-sizing: border-box;
         padding: var(--gp-menu-inset);
         border-radius: var(--gp-radius-menu);
@@ -2033,6 +2037,9 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
       .gp-menu-switch.checked .gp-menu-switch-knob {
         background: var(--gp-accent-fg);
         transform: translateX(12px);
+      }
+      :host(:dir(rtl)) .gp-menu-switch.checked .gp-menu-switch-knob {
+        transform: translateX(-12px);
       }
       .gp-sync-row-wrap {
         display: flex;
@@ -2517,7 +2524,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onSyncError: (error: unknown) => void;
     onBackup: () => void;
     onRestore: () => void;
-    iconMotionEnabled: boolean;
+    getIconMotionEnabled: () => boolean;
     onToggleIconMotion: (enabled: boolean) => void;
   };
 
@@ -2545,6 +2552,14 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
 
   function isOpen(): boolean {
     return menu.dataset.gpMotionState === 'open';
+  }
+
+  function syncIconMotion(enabled: boolean) {
+    iconMotionEnabled = enabled;
+    if (!isOpen()) return;
+    const button = menu.querySelector('[data-gp-section-action="toggle-icon-motion"]');
+    button?.setAttribute('aria-checked', String(enabled));
+    button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
   }
 
   function renderItems(preserveFocusAction?: string | null) {
@@ -2671,7 +2686,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     callbacks = nextCallbacks;
     opener = anchor;
     status = nextStatus;
-    iconMotionEnabled = nextCallbacks.iconMotionEnabled;
+    iconMotionEnabled = nextCallbacks.getIconMotionEnabled();
     anchor.setAttribute('aria-expanded', 'true');
     const anchorRect = anchor.getBoundingClientRect();
     renderItems();
@@ -2806,10 +2821,9 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     }
 
     if (action === 'toggle-icon-motion') {
-      iconMotionEnabled = !iconMotionEnabled;
-      target.setAttribute('aria-checked', iconMotionEnabled ? 'true' : 'false');
-      target.querySelector('.gp-menu-switch')?.classList.toggle('checked', iconMotionEnabled);
-      callbacks.onToggleIconMotion(iconMotionEnabled);
+      const enabled = !callbacks.getIconMotionEnabled();
+      syncIconMotion(enabled);
+      callbacks.onToggleIconMotion(enabled);
     }
   });
 
@@ -2832,7 +2846,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   }, { signal, capture: true });
   window.addEventListener('resize', () => { if (isOpen()) close(); }, { signal });
 
-  return { open, update, close, isOpen };
+  return { open, update, close, isOpen, syncIconMotion };
 }
 
 // 聊天项右键菜单 (Chat row context menu)

@@ -158,6 +158,10 @@ function createDuotoneController(svg: SVGSVGElement, def: DuotoneMotionDef): Ico
     const t0 = performance.now();
 
     const tick = (now: number) => {
+      if (isReducedMotion()) {
+        resetAll();
+        return;
+      }
       if (!svg.isConnected) {
         frame = 0;
         return;
@@ -518,16 +522,22 @@ function createLineController(svg: SVGSVGElement, specs: LineFxSpec[], isFill: b
   let t0 = 0;
   let running = false;
   let hovered = false;
+  let stopAt = Infinity;
 
   const stop = () => {
     cancelAnimationFrame(frame);
     frame = 0;
     running = false;
     hovered = false;
+    stopAt = Infinity;
     paint(0, true);
   };
 
   const tick = (now: number) => {
+    if (isReducedMotion()) {
+      stop();
+      return;
+    }
     if (!svg.isConnected) {
       frame = 0;
       running = false;
@@ -535,8 +545,7 @@ function createLineController(svg: SVGSVGElement, specs: LineFxSpec[], isFill: b
     }
     const elapsed = now - t0;
     if (loops) {
-      const period = span || 900;
-      if (!hovered && elapsed >= Math.ceil(Math.max(elapsed, 1) / period) * period - 16) {
+      if (!hovered && elapsed >= stopAt) {
         stop();
         return;
       }
@@ -553,7 +562,15 @@ function createLineController(svg: SVGSVGElement, specs: LineFxSpec[], isFill: b
   return {
     hover(next: boolean) {
       hovered = next;
-      if (!next) return;
+      if (!next) {
+        if (loops && running) {
+          const elapsed = Math.max(0, performance.now() - t0);
+          const period = span || 900;
+          stopAt = Math.ceil(Math.max(elapsed, 1) / period) * period;
+        }
+        return;
+      }
+      stopAt = Infinity;
       if (isReducedMotion() || !parts.length) return;
       if (running && loops) return;
       cancelAnimationFrame(frame);
@@ -595,8 +612,25 @@ export function bindProjectIconMotion(
   isEnabled: () => boolean,
   signal: AbortSignal
 ) {
+  const startedSvgs = new Set<SVGSVGElement>();
   let activeTrigger: HTMLElement | null = null;
   let activeSvg: SVGSVGElement | null = null;
+
+  const resetAll = () => {
+    startedSvgs.forEach((svg) => controllers.get(svg)?.rest());
+    startedSvgs.clear();
+    activeTrigger = null;
+    activeSvg = null;
+  };
+
+  const pruneDisconnected = () => {
+    for (const svg of startedSvgs) {
+      if (!svg.isConnected) {
+        controllers.get(svg)?.rest();
+        startedSvgs.delete(svg);
+      }
+    }
+  };
 
   const leaveActive = () => {
     if (activeSvg) {
@@ -615,12 +649,17 @@ export function bindProjectIconMotion(
       const trigger = target?.closest<HTMLElement>(triggerSelector) || null;
       if (trigger === activeTrigger) return;
       leaveActive();
+      pruneDisconnected();
       if (!trigger || !isEnabled() || isReducedMotion()) return;
       const svg = trigger.querySelector<SVGSVGElement>('svg[data-gp-icon-id]');
       if (!svg) return;
       activeTrigger = trigger;
       activeSvg = svg;
-      getController(svg)?.hover(true);
+      const ctrl = getController(svg);
+      if (ctrl) {
+        startedSvgs.add(svg);
+        ctrl.hover(true);
+      }
     },
     { signal }
   );
@@ -637,17 +676,7 @@ export function bindProjectIconMotion(
     { signal }
   );
 
-  signal.addEventListener('abort', () => {
-    if (activeSvg) controllers.get(activeSvg)?.rest();
-    activeTrigger = null;
-    activeSvg = null;
-  });
+  signal.addEventListener('abort', resetAll);
 
-  return {
-    resetAll() {
-      if (activeSvg) controllers.get(activeSvg)?.rest();
-      activeTrigger = null;
-      activeSvg = null;
-    }
-  };
+  return { resetAll };
 }

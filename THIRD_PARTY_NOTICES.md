@@ -4,6 +4,7 @@
 
 The static Outline, Solid, and UI control icons are exported from the MIT-licensed [line icon definitions](https://github.com/kubai087/kubai-icons/tree/29b163323bb8a6ec228776b122f7ca41800f8c1a/icons-line) (`outline` and `fill` variants at stroke width `1.75`).
 The static Duotone project icons are from the MIT-licensed [duotone icon definitions](https://github.com/kubai087/kubai-icons/tree/ef31a206cc139fc83fec2ca9397749262f8c033e/icons-duotone).
+The hover icon motion runtime in `src/content/ui/projectIconMotion.ts` is adapted from the MIT-licensed `packages/core` runtime (`duotone.js` and `line-motion.js`) in `kubai087/kubai-icons`.
 The [original icon license](https://github.com/kubai087/kubai-icons/blob/29b163323bb8a6ec228776b122f7ca41800f8c1a/LICENSE-ICONS) follows.
 
 ~~~text

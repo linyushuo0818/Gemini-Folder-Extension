@@ -38,6 +38,7 @@ export const PROJECT_ICON_STYLE_CSS = `
   }
   .gp-icon-style-switcher {
     position: relative;
+    direction: ltr;
     display: inline-grid;
     grid-template-columns: repeat(${PROJECT_ICON_STYLES.length}, minmax(0, 1fr));
     align-items: center;
@@ -124,6 +125,13 @@ ${THUMB_POSITION_CSS}
   }
   .gp-icon-style-option input:checked + span {
     color: var(--gp-fg);
+  }
+  @supports not selector(:has(*)) {
+    .gp-icon-style-thumb { display: none; }
+    .gp-icon-style-option input:checked + span {
+      background: var(--gp-icon-switcher-active-bg);
+      box-shadow: var(--gp-icon-switcher-active-shadow);
+    }
   }
   .gp-icon-style-option input:focus-visible + span {
     outline: 2px solid var(--gp-focus);
