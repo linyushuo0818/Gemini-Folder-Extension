@@ -2,6 +2,13 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.1
+
+- **Continuous-Curvature Equal-Distance Corners**: Upgraded menus, submenus, modals, cards, chips, and segmented controls to Apple-style continuous curvature (`corner-shape: superellipse(1.4)`) with exact 45° equal-distance concentric radii (`R_outer = R_inner + 1.268 × inset`) and optical scaling matched to Gemini's native surfaces, with seamless `round` fallback for older browsers.
+- **Sliding Icon Style Switcher**: Added a GPU-accelerated sliding thumb (`transform: translateX(...)`) to the `Outline | Solid | Duotone` segmented switcher in Create/Edit Project modals, with RTL protection, reduced-motion instant switches, and pre-Chrome 105 `:has()` fallback.
+- **Kubai Hover Icon Motion & Global `Icon motion` Toggle**: Added authentic Kubai Icons hover animations across all 30 project icons in all 3 styles (`Outline`, `Solid`, `Duotone` — 90 animated icons) on both sidebar project rows and the modal icon picker, paired with a local-only **Icon motion** toggle switch at the bottom of the Projects `⋮` menu (`default: on`) that syncs live across tabs and respects `prefers-reduced-motion`.
+- **Reliability & Edge-Case Hardening**: Fixed deterministic end-of-cycle stopping for looping line animations (such as `Globe`), pruned detached SVG motion controllers on re-render, added RTL support for the menu toggle switch, added short-viewport vertical scrolling to the `⋮` menu, and documented MIT attribution for the Kubai motion runtime in `THIRD_PARTY_NOTICES.md`.
+
 ## v3.1.0
 
 - **Redesigned Extension Icon (Prism Index · Cotton Candy Sky V3)**: Replaced the toolbar and store icon set (`16 / 32 / 48 / 128px`) with a crisp multi-layer Liquid Glass design rendered via Apple Icon Composer, fully stripped of PNG metadata.
