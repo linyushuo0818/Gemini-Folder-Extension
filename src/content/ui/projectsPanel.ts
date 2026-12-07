@@ -1536,6 +1536,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         box-shadow: var(--gp-shadow);
         border: .5px solid var(--gp-border);
         border-radius: var(--gp-radius-project-modal);
+        corner-shape: var(--gp-corner-shape);
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -1604,7 +1605,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         gap: 10px;
         width: 100%;
         border: 1px solid var(--gp-control-border);
-        border-radius: var(--gp-radius-pill);
+        border-radius: var(--gp-radius-control);
+        corner-shape: var(--gp-corner-shape);
         padding: var(--gp-name-inset) 16px var(--gp-name-inset) var(--gp-name-inset);
         position: relative;
         background: var(--gp-surface-sunken);
@@ -1665,7 +1667,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         aspect-ratio: 1;
         min-height: 36px;
         padding: 0;
-        border-radius: var(--gp-radius-pill);
+        border-radius: var(--gp-radius-chip);
+        corner-shape: var(--gp-corner-shape);
         border: 0;
         cursor: pointer;
         color: var(--gp-fg);
@@ -1681,7 +1684,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         background: var(--gp-selected);
         color: var(--gp-fg);
         box-shadow: var(--gp-selected-pillow-shadow);
-        border-radius: var(--gp-radius-pill);
+        border-radius: var(--gp-radius-chip);
+        corner-shape: var(--gp-corner-shape);
       }
       .gp-template-chip svg {
         width: 24px;
@@ -1758,7 +1762,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
       .gp-tool-button {
         min-width: 92px;
         height: var(--gp-action-height);
-        border-radius: var(--gp-radius-pill);
+        border-radius: var(--gp-radius-control);
+        corner-shape: var(--gp-corner-shape);
         font-family: var(--gp-font);
         letter-spacing: 0;
         display: inline-flex;
@@ -1836,6 +1841,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         min-width: 220px;
         background: var(--gp-surface);
         border-radius: var(--gp-radius-menu);
+        corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         border: .5px solid var(--gp-border);
         padding: var(--gp-menu-inset);
@@ -1855,6 +1861,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         gap: 12px;
         padding: 6px 12px; /* Tighter padding */
         border-radius: var(--gp-radius-menu-item);
+        corner-shape: var(--gp-corner-shape);
         cursor: pointer;
         font-size: 14px;
         font-weight: 500;
@@ -1908,8 +1915,9 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         width: 264px;
         max-width: calc(100vw - 16px);
         box-sizing: border-box;
-        padding: 6px;
-        border-radius: 20px;
+        padding: var(--gp-menu-inset);
+        border-radius: var(--gp-radius-menu);
+        corner-shape: var(--gp-corner-shape);
       }
       .gp-section-menu-list {
         display: flex;
@@ -1920,7 +1928,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         min-height: 36px;
         padding: 6px 12px;
         gap: 10px;
-        border-radius: 14px;
+        border-radius: var(--gp-radius-menu-item);
+        corner-shape: var(--gp-corner-shape);
       }
       .gp-section-menu .gp-menu-item svg {
         width: 18px;
@@ -2030,9 +2039,10 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         overflow: hidden;
       }
       .gp-sync-help-card {
-        margin: 2px 4px 4px;
-        padding: 8px 10px;
-        border-radius: 12px;
+        margin: 2px 0 4px;
+        padding: 8px 12px;
+        border-radius: var(--gp-radius-menu-item);
+        corner-shape: var(--gp-corner-shape);
         background: var(--gp-surface-footer);
         color: var(--gp-muted);
         font-size: 12px;

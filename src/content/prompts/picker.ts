@@ -353,7 +353,7 @@ export class PromptPicker {
         width: 400px; max-height: calc(100dvh - 24px); position: relative;
         display: flex; flex-direction: column; overflow: hidden;
         background: var(--gp-surface); color: var(--gp-fg);
-        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library);
+        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow);
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
@@ -365,7 +365,7 @@ export class PromptPicker {
       .library-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-inline: 8px; gap: 8px; }
       .library-title, .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
       .library-count { font-size: 12px; color: var(--gp-fg-secondary); font-variant-numeric: tabular-nums; }
-      .search-row { border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-pill); background: var(--gp-surface-sunken); transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
+      .search-row { border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); background: var(--gp-surface-sunken); transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
       .search-row:focus-within { background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .search-box { display: flex; align-items: center; height: 38px; padding: 0 8px 0 14px; gap: 8px; }
       .search-icon { display: flex; color: var(--gp-fg-secondary); }
@@ -379,13 +379,13 @@ export class PromptPicker {
       .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--gp-library-inset) 8px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
-      .item { position: relative; border-radius: var(--gp-radius-library-item); margin-bottom: 4px; border: .5px solid transparent; transition: background var(--gp-transition); }
+      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); margin-bottom: 4px; border: .5px solid transparent; transition: background var(--gp-transition); }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
-      .item-insert { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 12px 14px; border-radius: inherit; }
+      .item-insert { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 12px 14px; border-radius: inherit; corner-shape: inherit; }
       .item-content { min-width: 0; }
       .item-head { display: flex; align-items: center; min-height: 24px; padding-right: 36px; margin-bottom: 4px; }
       .item-title { font-size: 14px; line-height: 19.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -399,11 +399,11 @@ export class PromptPicker {
       .footer-action { padding: var(--gp-library-inset); }
       .footer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .footer-hint { padding-left: 8px; font-size: 12px; line-height: 16.8px; color: var(--gp-fg-secondary); }
-      .btn-orb { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--gp-prompt-action-height); padding: 0 16px; border: .5px solid var(--gp-accent); border-radius: var(--gp-radius-pill); background: var(--gp-accent); color: var(--gp-accent-fg); font-size: 14px; font-weight: 600; transition: opacity var(--gp-transition); }
+      .btn-orb { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--gp-prompt-action-height); padding: 0 16px; border: .5px solid var(--gp-accent); border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); background: var(--gp-accent); color: var(--gp-accent-fg); font-size: 14px; font-weight: 600; transition: opacity var(--gp-transition); }
       .btn-orb:hover { opacity: .85; }
       .btn-orb svg { width: 16px; height: 16px; }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
-      .modal { --gp-panel-inset: 24px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
+      .modal { --gp-panel-inset: 24px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: var(--gp-corner-shape); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
       .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 16px 0 var(--gp-panel-inset); }
       .modal-close { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .modal-close:hover { background: var(--gp-bg-hover); }
@@ -412,10 +412,10 @@ export class PromptPicker {
       .form-group { display: flex; flex-direction: column; gap: 8px; }
       .form-label { font-size: 14px; line-height: 19.6px; font-weight: 600; }
       .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .form-input { height: 40px; padding: 0 18px; border-radius: var(--gp-radius-pill); }
+      .form-input { height: 40px; padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); }
       .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
-      .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); }
+      .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 16px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); }
       .content-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -423,7 +423,7 @@ export class PromptPicker {
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }
       @media (max-width: 400px) { .modal-footer .btn { padding-inline: 10px; } }
-      .btn { height: var(--gp-prompt-action-height); padding: 0 16px; border-radius: var(--gp-radius-pill); border: 1px solid var(--gp-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: transparent; transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
+      .btn { height: var(--gp-prompt-action-height); padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: transparent; transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
       .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); }
       .btn-save { border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
       .btn-save:hover:not(:disabled) { background: var(--gp-accent); color: var(--gp-accent-fg); opacity: .88; }

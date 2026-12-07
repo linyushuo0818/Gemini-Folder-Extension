@@ -12,7 +12,7 @@ import {
 } from './anchors';
 import { renderIconSvg } from '../ui/icons';
 import { renderUiIcon } from '../ui/uiIcons';
-import { MENU_ITEM_RADIUS } from '../ui/radii';
+import { CONTINUOUS_CORNER_SHAPE, MENU_ITEM_RADIUS, PILL_RADIUS } from '../ui/radii';
 import { resolveGeminiTheme } from '../ui/theme';
 
 const MENU_ITEM_ATTR = 'data-gp-item';
@@ -518,7 +518,7 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
     iconVisualSize: 18,
     gap: 8,
     height: 36,
-    borderRadius: MENU_ITEM_RADIUS,
+    borderRadius: PILL_RADIUS,
     fontFamily: '"Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif',
     fontSize: '13px',
     fontWeight: '400',
@@ -795,7 +795,8 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       overscroll-behavior: contain;
       box-sizing: border-box;
       padding: var(--gp-menu-inset, 6px);
-      border-radius: var(--gp-radius-menu, 25px);
+      border-radius: var(--gp-radius-menu, 18.1px);
+      corner-shape: var(--gp-corner-shape, ${CONTINUOUS_CORNER_SHAPE});
       background: var(--gp-surface, #ffffff);
       color: var(--gp-fg, #141413);
       border: .5px solid var(--gp-border, rgb(31 30 29 / .15));
@@ -815,6 +816,7 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       min-height: var(--gp-menu-item-height, 36px);
       padding: 0 12px;
       border-radius: var(--gp-radius-menu-item, ${MENU_ITEM_RADIUS});
+      corner-shape: var(--gp-corner-shape, ${CONTINUOUS_CORNER_SHAPE});
       box-sizing: border-box;
       width: 100%;
       border: 0;

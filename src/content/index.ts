@@ -845,7 +845,8 @@ function installNativeHideStyle() {
     [${DRAG_SOURCE_ATTR}="true"] { opacity: 0.45; }
     [${DROP_UNASSIGN_ATTR}="true"] {
       box-shadow: inset 0 0 0 1.5px rgb(128 128 128 / .65);
-      border-radius: 12px;
+      border-radius: 14px;
+      corner-shape: superellipse(1.4);
     }
   `;
   document.documentElement.appendChild(style);

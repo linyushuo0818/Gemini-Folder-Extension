@@ -27,8 +27,9 @@ export const PROJECT_ICON_STYLE_CSS = `
     grid-template-columns: repeat(${PROJECT_ICON_STYLES.length}, minmax(0, 1fr));
     align-items: center;
     gap: 2px;
-    padding: 3px;
-    border-radius: var(--gp-radius-pill);
+    padding: var(--gp-segmented-inset);
+    border-radius: var(--gp-radius-segmented);
+    corner-shape: var(--gp-corner-shape);
     background: var(--gp-icon-switcher-track);
     box-shadow: var(--gp-icon-switcher-track-shadow);
     border: .5px solid var(--gp-border);
@@ -68,7 +69,8 @@ export const PROJECT_ICON_STYLE_CSS = `
     width: 100%;
     min-height: 26px;
     padding: 0 11px;
-    border-radius: var(--gp-radius-pill);
+    border-radius: var(--gp-radius-segmented-item);
+    corner-shape: var(--gp-corner-shape);
     font-family: var(--gp-font-sans);
     font-size: 12px;
     font-weight: 500;
