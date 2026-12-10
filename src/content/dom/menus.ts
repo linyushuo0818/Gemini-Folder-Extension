@@ -26,7 +26,7 @@ interface ChatMenuEnhancerOptions {
   getProjects: () => Project[];
   getChatProjectId: (conversationId: string) => string | null;
   onMoveChat: (conversationId: string, projectId: string | null) => void;
-  onCreateProject: () => void;
+  onCreateProject: (conversationId: string) => void;
 }
 
 function hasMenuToken(container: HTMLElement, tokens: string[]): boolean {
@@ -199,7 +199,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       menu.appendChild(button);
     }
 
-    addAction('New Project', renderIconSvg('default'), options.onCreateProject);
+    addAction('New Project', renderIconSvg('default'), () => options.onCreateProject(conversationId));
     const current = options.getChatProjectId(conversationId);
     for (const project of options.getProjects()) {
       if (project.id === current) continue;

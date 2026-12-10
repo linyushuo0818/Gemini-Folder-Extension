@@ -14,7 +14,12 @@ import {
 import { attachChatMenuEnhancer } from './dom/menus';
 import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
-import { initGeminiResponseFolding } from './gemini/responseFolding';
+import {
+  initGeminiResponseFolding,
+  isResponseFoldingEnabled,
+  RESPONSE_FOLDING_ENABLED_KEY,
+  setResponseFoldingEnabled
+} from './gemini/responseFolding';
 import {
   PendingChatMoveOverlay,
   PendingPinOverlay,
@@ -103,6 +108,7 @@ let reviewPromptTimer: number | null = null;
 let reviewPromptCheckedInSession = false;
 let reviewPromptInFlight = false;
 let closeReviewPromptCard: (() => void) | null = null;
+let responseFoldingEnabled = true;
 
 function applyCommittedState(next: StoredState) {
   committedProjects = next.projects;
@@ -131,7 +137,7 @@ async function bootstrap() {
 
   installNativeHideStyle();
   installStorageSync();
-  await loadInitialState();
+  await Promise.all([loadInitialState(), loadResponseFoldingPreference()]);
   installNativeDragHandlers();
   observeDocumentForSidebar();
   installLifecycleRescans();
@@ -244,6 +250,15 @@ async function loadInitialState() {
   }
 }
 
+async function loadResponseFoldingPreference() {
+  try {
+    responseFoldingEnabled = await isResponseFoldingEnabled();
+    panel?.syncResponseFolding(responseFoldingEnabled);
+  } catch {
+    responseFoldingEnabled = true;
+  }
+}
+
 // 监听 storage 变更，保证多标签页、云同步与备份恢复后状态实时同步。
 function installStorageSync() {
   webext.storage?.onChanged?.addListener((
@@ -251,6 +266,10 @@ function installStorageSync() {
     area: string
   ) => {
     if (area !== 'local') return;
+    if (changes[RESPONSE_FOLDING_ENABLED_KEY]) {
+      responseFoldingEnabled = changes[RESPONSE_FOLDING_ENABLED_KEY].newValue !== false;
+      panel?.syncResponseFolding(responseFoldingEnabled);
+    }
     if (changes[REVIEW_PROMPT_STORAGE_KEY] && closeReviewPromptCard) {
       const next = changes[REVIEW_PROMPT_STORAGE_KEY].newValue;
       if (next?.dismissedPermanently === true || next?.outcome != null) {
@@ -418,6 +437,8 @@ function ensurePanel() {
       onDeleteProject: handleDeleteProject,
       onToggleCollapse: handleToggleCollapse,
       onToggleIconMotion: handleToggleIconMotion,
+      getResponseFoldingEnabled: () => responseFoldingEnabled,
+      onToggleResponseFolding: handleToggleResponseFolding,
       onRemoveChatFromProject: (conversationId) => handleMoveChat(conversationId, null),
       onMoveChatToProject: handleMoveChat,
       onUndoMoveChat: handleUndoMoveChat,
@@ -454,7 +475,7 @@ function ensurePanel() {
           if (panel === sourcePanel) showMoveError(error);
         });
       },
-      onCreateProject: () => panel?.openCreateModal()
+      onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
     });
     chatMenuOverlayShadow = overlayShadow;
   }
@@ -626,8 +647,13 @@ function requestSyncIfStale(bypassBackoff = false) {
 }
 
 async function handleSaveProject(project: Project, editing: boolean) {
+  const beforeStorageSeq = storageSyncSeq;
   const response = await sendMessage({ type: 'upsertProject', project, editing });
   if (!response.ok) throw new Error(response.error);
+  if (response.state && storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+    renderPanelIfChanged(true);
+  }
   if (!editing) {
     scheduleReviewPromptCheck(2000);
   }
@@ -693,6 +719,12 @@ function handleToggleIconMotion(enabled: boolean) {
   renderPanelIfChanged(true);
 }
 
+function handleToggleResponseFolding(enabled: boolean) {
+  responseFoldingEnabled = enabled;
+  panel?.syncResponseFolding(enabled);
+  void setResponseFoldingEnabled(enabled).catch(() => undefined);
+}
+
 async function handleDeleteProject(projectId: string) {
   const beforeStorageSeq = storageSyncSeq;
   const response = await sendMessage({ type: 'deleteProject', projectId });
@@ -705,6 +737,7 @@ async function handleDeleteProject(projectId: string) {
   }
   applyNativeChatVisibility();
   renderPanelIfChanged(true);
+  panel?.showToast('Project deleted — chats remain in Gemini');
 }
 
 async function handleMoveChat(conversationId: string, projectId: string | null) {

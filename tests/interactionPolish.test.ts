@@ -8,6 +8,7 @@ import {
 } from '../src/content/dom/nativeChatActions';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
+import { tokenizePromptPreview } from '../src/content/prompts/composer';
 import type { ChatRef, Project } from '../src/shared/types';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
@@ -153,4 +154,25 @@ test('mergeFoldDelta preserves concurrent fold toggles from two tabs without ove
   // Enforces LRU maxRemembered cap
   const capped = mergeFoldDelta(['k1', 'k2'], ['k3'], [], 2);
   assert.deepEqual(capped, ['k2', 'k3']);
+});
+
+test('tokenizePromptPreview splits {{placeholder}} variables safely without treating HTML as markup', () => {
+  assert.deepEqual(
+    tokenizePromptPreview('Review\n  {{code}} for   {{language}} <script>alert(1)</script>'),
+    [
+      { text: 'Review ', isVariable: false },
+      { text: '{{code}}', isVariable: true },
+      { text: ' for ', isVariable: false },
+      { text: '{{language}}', isVariable: true },
+      { text: ' <script>alert(1)</script>', isVariable: false }
+    ]
+  );
+
+  // Unclosed, empty, or multiline braces are left as normal text (matching insertPrompt)
+  assert.deepEqual(
+    tokenizePromptPreview('Hello {{unclosed and {{}} and {{line1\nline2}}'),
+    [{ text: 'Hello {{unclosed and {{}} and {{line1 line2}}', isVariable: false }]
+  );
+
+  assert.deepEqual(tokenizePromptPreview('   \n\t  '), []);
 });

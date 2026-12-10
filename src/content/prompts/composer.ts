@@ -75,6 +75,40 @@ export function restoreComposerFocus(session: ComposerSession): boolean {
   return true;
 }
 
+const PLACEHOLDER_RE = /\{\{[^{}\r\n]+\}\}/;
+const PLACEHOLDER_EXACT_RE = /^\{\{[^{}\r\n]+\}\}$/;
+const PLACEHOLDER_SPLIT_RE = /(\{\{[^{}\r\n]+\}\})/g;
+
+export function tokenizePromptPreview(content: string): Array<{ text: string; isVariable: boolean }> {
+  // 先在原文上切分占位符，避免换行被压平后误高亮跨行 {{...}}（与 insertPrompt 保持一致）。
+  const rawParts = content.split(PLACEHOLDER_SPLIT_RE).filter(Boolean);
+  const tokens: Array<{ text: string; isVariable: boolean }> = [];
+  for (const part of rawParts) {
+    if (PLACEHOLDER_EXACT_RE.test(part)) {
+      tokens.push({ text: part, isVariable: true });
+      continue;
+    }
+    const normalized = part.replace(/\s+/g, ' ');
+    const prev = tokens[tokens.length - 1];
+    if (prev && !prev.isVariable) {
+      prev.text = (prev.text + normalized).replace(/\s+/g, ' ');
+    } else {
+      tokens.push({ text: normalized, isVariable: false });
+    }
+  }
+  while (tokens.length > 0 && !tokens[0].isVariable) {
+    tokens[0].text = tokens[0].text.trimStart();
+    if (!tokens[0].text) tokens.shift();
+    else break;
+  }
+  while (tokens.length > 0 && !tokens[tokens.length - 1].isVariable) {
+    tokens[tokens.length - 1].text = tokens[tokens.length - 1].text.trimEnd();
+    if (!tokens[tokens.length - 1].text) tokens.pop();
+    else break;
+  }
+  return tokens;
+}
+
 export function insertPrompt(session: ComposerSession, text: string): boolean {
   if (!restoreComposerFocus(session)) return false;
   const { composer } = session;
@@ -87,7 +121,7 @@ export function insertPrompt(session: ComposerSession, text: string): boolean {
   const start = composer instanceof HTMLTextAreaElement ? composer.selectionStart : textBeforeSelection(composer);
   if (start === null || !document.execCommand('insertText', false, text)) return false;
 
-  const placeholder = /\{\{[^{}\r\n]+\}\}/.exec(text);
+  const placeholder = PLACEHOLDER_RE.exec(text);
   if (placeholder) {
     if (composer instanceof HTMLTextAreaElement) {
       composer.setSelectionRange(start + placeholder.index, start + placeholder.index + placeholder[0].length);

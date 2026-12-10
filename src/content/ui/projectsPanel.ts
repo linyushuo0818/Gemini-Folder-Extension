@@ -32,6 +32,8 @@ interface ProjectsPanelOptions {
   onDeleteProject: (projectId: string) => void;
   onToggleCollapse: (collapsed: boolean) => void;
   onToggleIconMotion: (enabled: boolean) => void;
+  getResponseFoldingEnabled: () => boolean;
+  onToggleResponseFolding: (enabled: boolean) => void;
   onRemoveChatFromProject: (conversationId: string) => Promise<void>;
   onMoveChatToProject: (conversationId: string, projectId: string) => Promise<void>;
   onUndoMoveChat: (
@@ -69,13 +71,16 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   const panelRoot = ensurePanelRoot(options.shadow);
   installMotionStyles(panelRoot);
   const overlayLayer = ensureOverlayLayer(options.overlayShadow);
-  const modal = createModal(overlayLayer, lifecycleController.signal);
+  const modal = createModal(overlayLayer, lifecycleController.signal, () => {
+    pendingAssignConversationId = null;
+  });
   const projectMenu = createProjectMenu(overlayLayer, lifecycleController.signal);
   const sectionMenu = createSectionMenu(overlayLayer, lifecycleController.signal);
   const toast = createToast(overlayLayer);
 
   const stopThemeObserver = attachThemeObserver(panelRoot, overlayLayer);
   const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
+  const isResponseFoldingEnabled = () => options.getResponseFoldingEnabled();
   const sidebarIconMotion = bindProjectIconMotion(panelRoot, '.gp-row[data-gp-action="toggle-project"]', isIconMotionEnabled, lifecycleController.signal);
   const modalIconMotion = bindProjectIconMotion(modal.element, '.gp-template-chip', isIconMotionEnabled, lifecycleController.signal);
 
@@ -92,6 +97,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let modalSelectedIcon: ProjectIcon = 'default';
   let modalIconStyle: ProjectIconStyle = DEFAULT_PROJECT_ICON_STYLE;
   let modalSelectedColor = MULTICOLOR;
+  let pendingAssignConversationId: string | null = null;
   let inputDirty = false;
   let iconButton: HTMLButtonElement | null = null;
 
@@ -186,6 +192,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   function render(state: RuntimeState) {
     currentState = state;
     sectionMenu.syncIconMotion(isIconMotionEnabled());
+    sectionMenu.syncResponseFolding(isResponseFoldingEnabled());
     const signature = buildStructureSignature(state);
     const pinChanged = state.projects.some((project) =>
       pinnedSnapshot.has(project.id) && pinnedSnapshot.get(project.id) !== (project.isPinned === true)
@@ -501,8 +508,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     showToast('Could not move chat. Please try again.');
   }
 
-  function openCreateModal() {
+  function openCreateModal(config?: { assignConversationId?: string }) {
     if (modal.isSaving()) return;
+    pendingAssignConversationId = config?.assignConversationId ?? null;
     modalMode = 'create';
     modalProjectId = null;
     modalSelectedIcon = 'default';
@@ -518,6 +526,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   function openEditModal(project: Project) {
     if (modal.isSaving()) return;
+    pendingAssignConversationId = null;
     modalMode = 'edit';
     modalProjectId = project.id;
     modalProject = project;
@@ -658,13 +667,30 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         sortIndex: modalMode === 'create' ? now : (modalProject?.sortIndex || now)
       };
 
+      const assignChatId = saveMode === 'create' ? pendingAssignConversationId : null;
       modal.setError('');
       modal.setSaving(true);
       try {
         await options.onSaveProject(projectData, modalMode === 'edit');
         modal.setSaving(false);
         modal.close();
-        showToast(saveMode === 'create' ? 'Project created' : 'Project saved');
+        if (assignChatId) {
+          const previousProjectId = currentState?.chatIndex.get(assignChatId)?.projectId ?? null;
+          try {
+            await options.onMoveChatToProject(assignChatId, projectData.id);
+            showToast(`Created "${projectData.name}" & moved chat`, {
+              label: 'Undo',
+              onAction: () => {
+                void options.onUndoMoveChat(assignChatId, projectData.id, previousProjectId).catch(showMoveError);
+              }
+            });
+          } catch (moveError) {
+            console.warn('[Gemini Projects] Project created but could not move chat', moveError);
+            showToast('Project created, but could not move chat. Please try again.');
+          }
+        } else {
+          showToast(saveMode === 'create' ? 'Project created' : 'Project saved');
+        }
       } catch (error) {
         console.error('[Gemini Projects] Could not save project', error);
         modal.setSaving(false);
@@ -784,7 +810,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           modalIconMotion.resetAll();
         }
         options.onToggleIconMotion(enabled);
-      }
+      },
+      getResponseFoldingEnabled: isResponseFoldingEnabled,
+      onToggleResponseFolding: (enabled) => options.onToggleResponseFolding(enabled)
     });
   }
 
@@ -807,6 +835,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   return {
     render,
     setSyncStatus,
+    syncResponseFolding: (enabled: boolean) => sectionMenu.syncResponseFolding(enabled),
     hasActiveOverlay: () => modal.isOpen() || projectMenu.isOpen() || sectionMenu.isOpen() || chatMenu.isOpen() || toast.isOpen(),
     closeAllOverlays,
     showToast,
@@ -1524,14 +1553,14 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         --gp-hover: var(--gp-bg-hover);
         --gp-hover-strong: var(--gp-bg-active);
         --gp-selected: var(--gp-surface-selected);
-        --gp-chip-idle-opacity: .68;
+        --gp-chip-idle-opacity: .9;
         --gp-chip-hover-bg: var(--gp-surface-footer);
         --gp-selected-pillow-shadow: inset 0 1px 2px rgb(20 20 19 / .04);
         --gp-on-accent: var(--gp-accent-fg);
         --gp-name-inset: 4px;
       }
       :host(.dark), :host([data-gp-theme="dark"]) {
-        --gp-chip-idle-opacity: .62;
+        --gp-chip-idle-opacity: .88;
         --gp-chip-hover-bg: #333330;
         --gp-selected-pillow-shadow: inset 0 1px 0 rgb(255 255 255 / .08);
       }
@@ -1641,8 +1670,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         box-shadow: var(--gp-input-focus-shadow);
       }
       .gp-icon-button {
-        width: 38px;
-        height: 38px;
+        width: 30px;
+        height: 30px;
         border: none;
         border-radius: var(--gp-radius-circle);
         background: transparent;
@@ -1651,7 +1680,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         justify-content: center;
         cursor: default;
         color: var(--gp-fg);
-        flex: 0 0 38px;
+        flex: 0 0 30px;
+        margin-left: 6px;
       }
       .gp-icon-button svg {
         width: 22px;
@@ -1718,7 +1748,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         transition: opacity var(--gp-transition), transform var(--gp-transition);
       }
       .gp-template-chip:hover svg {
-        opacity: .95;
+        opacity: 1;
       }
       .gp-template-chip.selected svg {
         opacity: 1;
@@ -1749,12 +1779,12 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         inset: 6px;
         border-radius: var(--gp-radius-circle);
         background: var(--gp-choice-color);
-        opacity: .56;
-        transform: scale(.86);
+        opacity: .88;
+        transform: scale(.9);
         transition: opacity var(--gp-transition), transform var(--gp-transition), box-shadow var(--gp-transition);
       }
       .gp-color-dot:hover { background: var(--gp-chip-hover-bg); }
-      .gp-color-dot:hover::before { opacity: .92; transform: scale(.96); }
+      .gp-color-dot:hover::before { opacity: 1; transform: scale(.98); }
       .gp-color-dot.selected {
         background: var(--gp-selected);
         box-shadow: var(--gp-selected-pillow-shadow);
@@ -1804,7 +1834,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         border: 1px solid var(--gp-border);
         background: transparent;
         color: var(--gp-fg-secondary);
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 500;
         gap: 9px;
         transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition);
@@ -1934,6 +1964,23 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         cursor: wait;
         opacity: 0.6;
       }
+      .gp-menu .gp-menu-item.danger.confirming,
+      .gp-menu .gp-menu-item.danger.confirming:hover,
+      .gp-menu .gp-menu-item.danger.confirming:focus-visible {
+        background: color-mix(in srgb, var(--gp-danger) 12%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gp-danger) 55%, transparent);
+        font-weight: 600;
+      }
+      .gp-menu-confirm-hint {
+        font-size: 11.5px;
+        line-height: 1.35;
+        color: var(--gp-muted);
+        padding: 4px 12px 2px;
+        max-width: 196px;
+      }
+      .gp-menu-confirm-hint[hidden] {
+        display: none;
+      }
       .gp-section-menu {
         width: 264px;
         max-width: calc(100vw - 16px);
@@ -1967,6 +2014,22 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         min-height: 44px;
         padding: 7px 12px;
         align-items: center;
+      }
+      .gp-section-menu .gp-sync-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 44px;
+        padding: 7px 12px;
+        box-sizing: border-box;
+        border-radius: var(--gp-radius-menu-item);
+        corner-shape: var(--gp-corner-shape);
+      }
+      .gp-section-menu .gp-sync-header svg {
+        width: 18px;
+        height: 18px;
+        flex: 0 0 18px;
+        display: block;
       }
       .gp-sync-copy {
         flex: 1 1 auto;
@@ -2047,7 +2110,8 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         align-items: center;
         gap: 2px;
       }
-      .gp-sync-row-wrap .gp-sync-row {
+      .gp-sync-row-wrap .gp-sync-row,
+      .gp-sync-row-wrap .gp-sync-header {
         flex: 1 1 auto;
         min-width: 0;
         width: auto;
@@ -2240,7 +2304,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
   return layer;
 }
 
-function createModal(layer: HTMLElement, signal: AbortSignal) {
+function createModal(layer: HTMLElement, signal: AbortSignal, onClose?: () => void) {
   const backdrop = document.createElement('div');
   backdrop.className = 'gp-modal-backdrop';
   backdrop.innerHTML = `
@@ -2321,6 +2385,7 @@ function createModal(layer: HTMLElement, signal: AbortSignal) {
   function close() {
     if (saving || backdrop.dataset.gpMotionState !== 'open') return;
     hideSurface(backdrop);
+    onClose?.();
     const target = returnFocus?.();
     if (target?.isConnected) target.focus({ preventScroll: true });
   }
@@ -2412,8 +2477,12 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       window.clearTimeout(deleteConfirmTimer);
       deleteConfirmTimer = null;
     }
-    const deleteSpan = menu.querySelector<HTMLElement>('[data-gp-menu="delete"] span');
+    const deleteButton = menu.querySelector<HTMLElement>('[data-gp-menu="delete"]');
+    deleteButton?.classList.remove('confirming');
+    const deleteSpan = deleteButton?.querySelector<HTMLElement>('span');
     if (deleteSpan) deleteSpan.textContent = 'Delete';
+    const hint = menu.querySelector<HTMLElement>('[data-gp-menu-confirm-hint]');
+    if (hint) hint.hidden = true;
   }
 
   function open(anchor: HTMLButtonElement, project: Project, nextCallbacks: ProjectMenuCallbacks) {
@@ -2425,6 +2494,7 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="pin">${renderProjectActionIcon(project.isPinned ? 'unpin' : 'pin')}<span>${project.isPinned ? 'Unpin' : 'Pin'}</span></button>
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="edit">${renderProjectActionIcon('edit')}<span>Edit</span></button>
       <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-menu="delete">${renderProjectActionIcon('delete')}<span>Delete</span></button>
+      <div class="gp-menu-confirm-hint" data-gp-menu-confirm-hint hidden>Chats stay in Gemini</div>
     `;
     showSurface(menu, 'menu', 'block', () => {
       const width = menu.offsetWidth;
@@ -2472,8 +2542,18 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     if (action === 'delete') {
       if (!deleteConfirming) {
         deleteConfirming = true;
+        target.classList.add('confirming');
         const label = target.querySelector('span');
         if (label) label.textContent = 'Confirm Delete';
+        const hint = menu.querySelector<HTMLElement>('[data-gp-menu-confirm-hint]');
+        if (hint) hint.hidden = false;
+        if (menu.getBoundingClientRect().bottom > window.innerHeight - 8) {
+          const top = Math.max(8, window.innerHeight - menu.offsetHeight - 8);
+          menu.style.top = `${top}px`;
+          if (opener) {
+            setSurfaceOrigin(menu, opener.getBoundingClientRect(), parseFloat(menu.style.left) || 0, top);
+          }
+        }
         if (deleteConfirmTimer !== null) window.clearTimeout(deleteConfirmTimer);
         deleteConfirmTimer = window.setTimeout(() => resetDeleteConfirm(), 2200);
         return;
@@ -2527,12 +2607,15 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onRestore: () => void;
     getIconMotionEnabled: () => boolean;
     onToggleIconMotion: (enabled: boolean) => void;
+    getResponseFoldingEnabled: () => boolean;
+    onToggleResponseFolding: (enabled: boolean) => void;
   };
 
   let callbacks: SectionMenuCallbacks | null = null;
   let opener: HTMLElement | null = null;
   let status: CloudSyncStatus = createDefaultSyncStatus();
   let iconMotionEnabled = true;
+  let responseFoldingEnabled = true;
   let busy = false;
   let connectingDrive = false;
   let helpExpanded = false;
@@ -2563,6 +2646,14 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
   }
 
+  function syncResponseFolding(enabled: boolean) {
+    responseFoldingEnabled = enabled;
+    if (!isOpen()) return;
+    const button = menu.querySelector('[data-gp-section-action="toggle-response-folding"]');
+    button?.setAttribute('aria-checked', String(enabled));
+    button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
+  }
+
   function renderItems(preserveFocusAction?: string | null) {
     const warningTitle = getSyncWarningTitle(status);
     const helpToggleMarkup = `
@@ -2588,14 +2679,25 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       const primaryActionDisabled = busy || status.state === 'syncing' || !status.available;
       syncSectionMarkup = `
         <div class="gp-sync-row-wrap">
-          <button type="button" role="menuitem" class="gp-menu-item gp-sync-row" data-gp-section-action="drive-header"${primaryActionDisabled ? ' disabled' : ''}${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
-            ${renderUiIcon('googleDrive', 18)}
-            <span class="gp-sync-copy">
-              <span class="gp-sync-title">Google Drive</span>
-              <span class="gp-sync-meta">${escapeHtml(driveMeta)}</span>
-            </span>
-            <span class="gp-drive-status-dot${hasDriveWarning ? ' warn' : ''}" aria-hidden="true"></span>
-          </button>
+          ${isExpired ? `
+            <button type="button" role="menuitem" class="gp-menu-item gp-sync-row" data-gp-section-action="drive-header"${primaryActionDisabled ? ' disabled' : ''}${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+              ${renderUiIcon('googleDrive', 18)}
+              <span class="gp-sync-copy">
+                <span class="gp-sync-title">Google Drive</span>
+                <span class="gp-sync-meta">${escapeHtml(driveMeta)}</span>
+              </span>
+              <span class="gp-drive-status-dot${hasDriveWarning ? ' warn' : ''}" aria-hidden="true"></span>
+            </button>
+          ` : `
+            <div class="gp-sync-header"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+              ${renderUiIcon('googleDrive', 18)}
+              <span class="gp-sync-copy">
+                <span class="gp-sync-title">Google Drive</span>
+                <span class="gp-sync-meta">${escapeHtml(driveMeta)}</span>
+              </span>
+              <span class="gp-drive-status-dot${hasDriveWarning ? ' warn' : ''}" aria-hidden="true"></span>
+            </div>
+          `}
           ${helpToggleMarkup}
         </div>
         ${helpCollapseMarkup}
@@ -2657,6 +2759,13 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
             <span class="gp-menu-switch-knob"></span>
           </span>
         </button>
+        <button type="button" role="menuitemcheckbox" aria-checked="${responseFoldingEnabled ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-response-folding">
+          ${renderUiIcon('chevronUp', 18)}
+          <span class="gp-menu-toggle-label">Response folding</span>
+          <span class="gp-menu-switch${responseFoldingEnabled ? ' checked' : ''}" aria-hidden="true">
+            <span class="gp-menu-switch-knob"></span>
+          </span>
+        </button>
       </div>
     `;
 
@@ -2688,6 +2797,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     opener = anchor;
     status = nextStatus;
     iconMotionEnabled = nextCallbacks.getIconMotionEnabled();
+    responseFoldingEnabled = nextCallbacks.getResponseFoldingEnabled();
     anchor.setAttribute('aria-expanded', 'true');
     const anchorRect = anchor.getBoundingClientRect();
     renderItems();
@@ -2826,6 +2936,12 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       syncIconMotion(enabled);
       callbacks.onToggleIconMotion(enabled);
     }
+
+    if (action === 'toggle-response-folding') {
+      const enabled = !callbacks.getResponseFoldingEnabled();
+      syncResponseFolding(enabled);
+      callbacks.onToggleResponseFolding(enabled);
+    }
   });
 
   menu.addEventListener('keydown', (event) => {
@@ -2847,7 +2963,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   }, { signal, capture: true });
   window.addEventListener('resize', () => { if (isOpen()) close(); }, { signal });
 
-  return { open, update, close, isOpen, syncIconMotion };
+  return { open, update, close, isOpen, syncIconMotion, syncResponseFolding };
 }
 
 // 聊天项右键菜单 (Chat row context menu)
@@ -3140,6 +3256,14 @@ function createToast(layer: HTMLElement) {
     }
 
     currentDuration = action ? 4500 : 2200;
+    const reviewCard = document.getElementById('gp-review-prompt-host')?.shadowRoot?.querySelector<HTMLElement>('.gp-review-card');
+    const reviewRect = reviewCard?.dataset.open === 'true' ? reviewCard.getBoundingClientRect() : null;
+    if (reviewRect && reviewRect.height > 0) {
+      const offset = Math.min(Math.ceil(reviewRect.height + 32), Math.max(24, window.innerHeight - 64));
+      toast.style.bottom = `${offset}px`;
+    } else {
+      toast.style.bottom = '';
+    }
     showSurface(toast, 'toast', 'inline-flex');
     if (wasOpen && shouldAnimateMotion()) {
       toast.animate(

@@ -1,5 +1,5 @@
 import { Prompt, promptStore } from './store';
-import { captureComposer, ComposerSession, insertPrompt, isCurrentComposer, restoreComposerFocus } from './composer';
+import { captureComposer, ComposerSession, insertPrompt, isCurrentComposer, restoreComposerFocus, tokenizePromptPreview } from './composer';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
@@ -50,6 +50,7 @@ export class PromptPicker {
   private positionResizeObserver: ResizeObserver | null = null;
   private livenessTimer: number | null = null;
   private geometry = '';
+  private lockedHeight: number | null = null;
   private loadError = false;
   private selectedPromptId: string | null = null;
   private visiblePromptIds: string[] = [];
@@ -84,6 +85,7 @@ export class PromptPicker {
 
     promptStore.subscribe(() => {
       this.loadError = false;
+      if (this.searchQuery === '') this.lockedHeight = null;
       if (this.isOpen) this.updateList();
     });
 
@@ -160,6 +162,7 @@ export class PromptPicker {
     this.session = session;
     this.opener = opener;
     this.geometry = '';
+    this.lockedHeight = null;
     this.selectedPromptId = null;
     this.visiblePromptIds = [];
     this.searchQuery = '';
@@ -308,7 +311,10 @@ export class PromptPicker {
     const geometry = [left, width, viewportHeight, Math.round(rect.top), Math.round(rect.bottom)].join();
     if (geometry === this.geometry) return;
     const widthChanged = picker.style.width !== `${width}px`;
-    if (widthChanged) picker.style.width = `${width}px`;
+    if (widthChanged) {
+      picker.style.width = `${width}px`;
+      this.lockedHeight = null;
+    }
     if (widthChanged || !this.geometry) this.applyDynamicHeight(picker);
     this.geometry = geometry;
 
@@ -326,17 +332,28 @@ export class PromptPicker {
   }
 
   private applyDynamicHeight(picker: HTMLElement) {
+    if (this.searchQuery !== '' && this.lockedHeight !== null) {
+      picker.style.height = `${this.lockedHeight}px`;
+      return;
+    }
     const header = picker.querySelector<HTMLElement>('.header')!;
     const list = picker.querySelector<HTMLElement>('.list')!;
     const footer = picker.querySelector<HTMLElement>('.footer-action')!;
-    const listPadding = parseFloat(getComputedStyle(list).paddingBottom);
+    const listPadding = parseFloat(getComputedStyle(list).paddingBottom) || 0;
     const rows = Array.from(list.children).slice(0, 4);
-    const listHeight = rows.reduce((height, row) => {
+    const rowsHeight = rows.reduce((height, row) => {
       const styles = getComputedStyle(row);
-      return height + parseFloat(styles.height) + parseFloat(styles.marginBottom);
-    }, listPadding);
+      const rowHeight = parseFloat(styles.height) || (row as HTMLElement).offsetHeight;
+      const marginBottom = parseFloat(styles.marginBottom) || 0;
+      return height + rowHeight + marginBottom;
+    }, 0);
+    const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
     const borders = picker.offsetHeight - picker.clientHeight;
-    picker.style.height = `${Math.ceil(header.offsetHeight + listHeight + footer.offsetHeight + borders)}px`;
+    const height = Math.ceil(header.offsetHeight + listHeight + footer.offsetHeight + borders);
+    picker.style.height = `${height}px`;
+    if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
+      this.lockedHeight = height;
+    }
   }
 
   private getStyles(): string {
@@ -394,6 +411,7 @@ export class PromptPicker {
       .item-head { display: flex; align-items: center; min-height: 24px; padding-right: 36px; margin-bottom: 4px; }
       .item-title { font-size: 14px; line-height: 19.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .item-preview { font-size: 14px; line-height: 19.6px; color: var(--gp-fg-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+      .item-var { display: inline-block; padding: 0 5px; border-radius: 5px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: .5px solid var(--gp-control-border); }
       .item-actions { position: absolute; top: 10px; right: 10px; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
       .item:hover .item-actions, .item.selected .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
       .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: .5px solid var(--gp-border); border-radius: var(--gp-radius-circle); background: var(--gp-surface); color: var(--gp-fg-secondary); box-shadow: 0 1px 2px #0000000a; transition: background var(--gp-transition), color var(--gp-transition), box-shadow var(--gp-transition); }
@@ -422,6 +440,8 @@ export class PromptPicker {
       .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 16px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); }
       .content-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
+      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 4px; border-radius: 4px; border: .5px solid var(--gp-control-border); }
       .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
@@ -439,6 +459,7 @@ export class PromptPicker {
       .form-status:empty { display: none; }
       @media (max-width: 400px) {
         .library-heading { flex-wrap: wrap; gap: 4px 12px; }
+        .footer-buttons { flex-wrap: wrap; }
       }
       @media (hover: none) { .item-actions { opacity: 1; pointer-events: auto; } }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -462,7 +483,7 @@ export class PromptPicker {
         <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
         <div class="footer-action">
           <div class="footer-buttons">
-            <span class="footer-hint">${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'Type / or ⌥/' : 'Type / or Alt+/'}</span>
+            <span class="footer-hint">${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'Type / or ⌥/ · ⌘↵ keep open' : 'Type / or Alt+/ · Ctrl+↵ keep open'}</span>
             <div class="primary-cluster">
               <button class="btn-orb btn-new" data-gp-press id="btn-primary-action" title="New Prompt">
                 ${ICONS.plus}<span>New Prompt</span>
@@ -554,6 +575,7 @@ export class PromptPicker {
               <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
             </div>
             <textarea class="form-textarea" id="prompt-content" placeholder="Enter your prompt template...">${safeContent}</textarea>
+            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders to auto-select them on insert.</div>
           </div>
         </div>
         <p class="form-status" id="form-status" role="alert"></p>
@@ -616,8 +638,8 @@ export class PromptPicker {
     updateContentMeta();
     updateSaveEnabled();
 
-    overlay.querySelector('#modal-close')?.addEventListener('click', () => this.closeModal());
-    overlay.querySelector('#modal-cancel')?.addEventListener('click', () => this.closeModal());
+    overlay.querySelector('#modal-close')?.addEventListener('click', () => this.requestCloseModal('button'));
+    overlay.querySelector('#modal-cancel')?.addEventListener('click', () => this.requestCloseModal('button'));
     overlay.querySelector('#modal-save')?.addEventListener('click', () => this.savePrompt());
     overlay.querySelector('#modal-delete')?.addEventListener('click', async () => {
       const deleteBtn = overlay.querySelector('#modal-delete') as HTMLButtonElement | null;
@@ -692,7 +714,7 @@ export class PromptPicker {
     }
   }
 
-  private requestCloseModal(source: 'escape' | 'backdrop') {
+  private requestCloseModal(source: 'escape' | 'backdrop' | 'button') {
     if (this.modalSaving) return;
     if (!this.hasUnsavedModalDraft() || this.modalDiscardConfirm) {
       this.closeModal();
@@ -704,7 +726,9 @@ export class PromptPicker {
       status.dataset.gpDiscardNotice = '1';
       status.textContent = source === 'escape'
         ? 'Unsaved changes — press Esc again to discard.'
-        : 'Unsaved changes — click outside again to discard.';
+        : source === 'backdrop'
+          ? 'Unsaved changes — click outside again to discard.'
+          : 'Unsaved changes — click again to discard.';
     }
     if (this.modalDiscardTimer !== null) window.clearTimeout(this.modalDiscardTimer);
     this.modalDiscardTimer = window.setTimeout(() => {
@@ -858,9 +882,12 @@ export class PromptPicker {
       list.appendChild(empty);
       this.selectedPromptId = null;
       this.shadow.querySelector<HTMLInputElement>('.search-input')?.removeAttribute('aria-activedescendant');
-      this.geometry = '';
-      this.updatePosition();
-      this.syncListScrollFade(list);
+      if (this.searchQuery === '' || this.lockedHeight === null) {
+        this.geometry = '';
+        this.updatePosition();
+      } else {
+        this.syncListScrollFade(list);
+      }
       return;
     }
 
@@ -893,7 +920,16 @@ export class PromptPicker {
 
       const preview = document.createElement('div');
       preview.className = 'item-preview';
-      preview.textContent = prompt.content.replace(/\s+/g, ' ').trim();
+      for (const part of tokenizePromptPreview(prompt.content)) {
+        if (part.isVariable) {
+          const token = document.createElement('span');
+          token.className = 'item-var';
+          token.textContent = part.text;
+          preview.appendChild(token);
+        } else {
+          preview.appendChild(document.createTextNode(part.text));
+        }
+      }
       content.appendChild(head);
       content.appendChild(preview);
 
@@ -945,9 +981,12 @@ export class PromptPicker {
       if (activeOptionId) searchInput.setAttribute('aria-activedescendant', activeOptionId);
       else searchInput.removeAttribute('aria-activedescendant');
     }
-    this.geometry = '';
-    this.updatePosition();
-    this.syncListScrollFade(list);
+    if (this.searchQuery === '' || this.lockedHeight === null) {
+      this.geometry = '';
+      this.updatePosition();
+    } else {
+      this.syncListScrollFade(list);
+    }
   }
 
   private onSelect(prompt: Prompt, keepOpen: boolean) {

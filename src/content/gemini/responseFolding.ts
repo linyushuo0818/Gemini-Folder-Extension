@@ -8,16 +8,21 @@ import { renderUiIcon } from '../ui/uiIcons';
 const STYLE_ID = 'gp-response-fold-style';
 const FEATURE_ENABLED_KEY = 'gp_feature_response_folding_enabled';
 const FOLDS_KEY = 'gp_gemini_response_folds_v1';
+export const RESPONSE_FOLDING_ENABLED_KEY = FEATURE_ENABLED_KEY;
 
 const ROOT_CLASS = 'gp-rf-root';
 const COLLAPSED_CLASS = 'gp-rf-collapsed';
 const BUTTON_CLASS = 'gp-rf-button';
+const EXPAND_PILL_CLASS = 'gp-rf-expand-pill';
+const BOTTOM_BUTTON_CLASS = 'gp-rf-button-bottom';
+const UI_ATTR = 'data-gp-rf-ui';
 const ROOT_KEY_ATTR = 'data-gp-rf-key';
 const BUTTON_BOUND_ATTR = 'data-gp-rf-bound';
 
 const EXCLUDED_ROOT_SELECTOR = '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root';
 const DEFAULT_MIN_TEXT = 140;
 const DEFAULT_COLLAPSED_HEIGHT = 220;
+const TALL_RESPONSE_MIN_HEIGHT = 560;
 const DEFAULT_MAX_REMEMBERED = 1200;
 const DEFAULT_ERROR_THRESHOLD = 3;
 const PERSIST_DELAY_MS = 180;
@@ -81,9 +86,13 @@ interface RuntimeState {
   observer: MutationObserver | null;
   stopThemeObserver: (() => void) | null;
   storageChangeListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null;
+  featureToggleListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null;
   scanTimerId: number | null;
   persistTimerId: number | null;
   initialized: boolean;
+  active: boolean;
+  desiredEnabled: boolean | null;
+  featureToggleSeq: number;
   tripped: boolean;
   consecutiveErrors: number;
 }
@@ -104,9 +113,13 @@ const runtime: RuntimeState = {
   observer: null,
   stopThemeObserver: null,
   storageChangeListener: null,
+  featureToggleListener: null,
   scanTimerId: null,
   persistTimerId: null,
   initialized: false,
+  active: false,
+  desiredEnabled: null,
+  featureToggleSeq: 0,
   tripped: false,
   consecutiveErrors: 0
 };
@@ -137,6 +150,18 @@ export function mergeFoldDelta(
   return Array.from(merged);
 }
 
+export function isResponseFoldingEnabled(): Promise<boolean> {
+  return readFeatureEnabled();
+}
+
+export async function setResponseFoldingEnabled(enabled: boolean): Promise<void> {
+  runtime.desiredEnabled = enabled;
+  await storageLocalSet({ [FEATURE_ENABLED_KEY]: enabled });
+  if (runtime.initialized) {
+    await guardedAsync('setEnabled', () => applyFeatureEnabledState(enabled));
+  }
+}
+
 export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}): void {
   if (runtime.initialized || runtime.tripped) {
     return;
@@ -148,16 +173,56 @@ export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}):
   if (typeof options.maxRemembered === 'number') runtime.maxRemembered = options.maxRemembered;
   if (typeof options.errorThreshold === 'number') runtime.errorThreshold = options.errorThreshold;
 
+  ensureFeatureToggleListener();
+
   void guardedAsync('bootstrap', async () => {
     const enabled = await readFeatureEnabled();
-    if (!enabled) {
-      return;
-    }
-    ensureStyles();
-    await loadFoldState();
-    startObservers();
-    scheduleScan(0);
+    const target = runtime.desiredEnabled ?? enabled;
+    runtime.desiredEnabled = target;
+    await applyFeatureEnabledState(target);
   });
+}
+
+function ensureFeatureToggleListener(): void {
+  if (runtime.featureToggleListener || !webext.storage?.onChanged?.addListener) {
+    return;
+  }
+  runtime.featureToggleListener = (changes, area) => {
+    if (area !== 'local' || !changes[FEATURE_ENABLED_KEY]) return;
+    const nextEnabled = changes[FEATURE_ENABLED_KEY].newValue !== false;
+    runtime.desiredEnabled = nextEnabled;
+    void guardedAsync('featureToggle', () => applyFeatureEnabledState(nextEnabled));
+  };
+  webext.storage.onChanged.addListener(runtime.featureToggleListener);
+}
+
+async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
+  if (runtime.tripped) {
+    return;
+  }
+  if (!enabled) {
+    runtime.featureToggleSeq += 1;
+    runtime.active = false;
+    // 普通关闭时先冲刷尚未落盘的折叠变更，避免 180ms 防抖窗口内的操作丢失。
+    flushPendingPersist();
+    stopRuntime();
+    removeInjectedUi();
+    removeStyle();
+    return;
+  }
+  if (runtime.active) {
+    return;
+  }
+  const seq = ++runtime.featureToggleSeq;
+  runtime.active = true;
+  ensureStyles();
+  await runtime.persistTail;
+  await loadFoldState();
+  if (seq !== runtime.featureToggleSeq || !runtime.active || runtime.desiredEnabled === false || runtime.tripped) {
+    return;
+  }
+  startObservers();
+  scheduleScan(0);
 }
 
 async function readFeatureEnabled(): Promise<boolean> {
@@ -179,17 +244,22 @@ function startObservers(): void {
   });
 
   runtime.observer = new MutationObserver((mutations) => {
+    const isUiNode = (node: Node) => node instanceof HTMLElement && node.hasAttribute(UI_ATTR);
     const relevant = mutations.some((mutation) => {
       if (mutation.target instanceof HTMLElement) {
         if (
           mutation.target.closest(EXCLUDED_ROOT_SELECTOR) ||
+          mutation.target.closest(`[${UI_ATTR}]`) ||
           mutation.target.classList.contains(BUTTON_CLASS) ||
           mutation.target.closest('nav, aside, bard-sidenav')
         ) {
           return false;
         }
       }
-      return mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0;
+      return (
+        Array.from(mutation.addedNodes).some((node) => !isUiNode(node)) ||
+        Array.from(mutation.removedNodes).some((node) => !isUiNode(node))
+      );
     });
     if (relevant) {
       scheduleScan();
@@ -200,6 +270,8 @@ function startObservers(): void {
   window.addEventListener('resize', onPassiveSignal, { passive: true });
   window.addEventListener('popstate', onPassiveSignal);
   window.addEventListener('hashchange', onPassiveSignal);
+  const nav = (window as Window & { navigation?: EventTarget }).navigation;
+  nav?.addEventListener?.('currententrychange', onPassiveSignal);
 
   if (!runtime.storageChangeListener && webext.storage?.onChanged?.addListener) {
     runtime.storageChangeListener = (changes, area) => {
@@ -245,10 +317,11 @@ function renderResponseFolding(): void {
   // 读写分批：先统一测量所有候选节点的折叠条件，再批量写 DOM，避免交替读写触发布局抖动。
   const measured = candidates.map((candidate) => ({
     candidate,
-    foldable: isFoldable(candidate.content)
+    foldable: isFoldable(candidate.content),
+    isTall: candidate.content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT
   }));
 
-  for (const { candidate, foldable } of measured) {
+  for (const { candidate, foldable, isTall } of measured) {
     seenRoots.add(candidate.root);
     runtime.observedRoots.add(candidate.root);
     runtime.contentByRoot.set(candidate.root, candidate.content);
@@ -262,9 +335,9 @@ function renderResponseFolding(): void {
     }
 
     candidate.root.classList.add(ROOT_CLASS);
-    const button = ensureToggleButton(candidate.root);
+    const controls = ensureFoldControls(candidate.root);
     const collapsed = runtime.foldState.has(candidate.key);
-    applyCollapsedState(candidate.content, button, collapsed);
+    applyCollapsedState(candidate.content, controls, collapsed, isTall);
   }
 
   for (const root of Array.from(runtime.observedRoots)) {
@@ -324,40 +397,45 @@ function collectCandidates(): ResponseCandidate[] {
 }
 
 function pickBestContentNode(root: HTMLElement): HTMLElement | null {
-  const candidates = new Set<HTMLElement>();
-  candidates.add(root);
-
+  // 优先选择内部正文容器，避免选中 root 自身导致折叠遮罩淡化注入在 root 内的展开按钮。
+  const innerCandidates = new Set<HTMLElement>();
   for (const selector of RESPONSE_CONTENT_SELECTORS) {
-    root.querySelectorAll<HTMLElement>(selector).forEach((node) => candidates.add(node));
+    root.querySelectorAll<HTMLElement>(selector).forEach((node) => {
+      if (node !== root) innerCandidates.add(node);
+    });
   }
 
-  let bestNode: HTMLElement | null = null;
-  let bestScore = 0;
+  const pickBest = (candidates: Iterable<HTMLElement>): HTMLElement | null => {
+    let bestNode: HTMLElement | null = null;
+    let bestScore = 0;
 
-  for (const node of candidates) {
-    if (!isUsableNode(node) || isUserContent(node)) {
-      continue;
-    }
-    if (node.querySelector('textarea, input, [contenteditable="true"]')) {
-      continue;
+    for (const node of candidates) {
+      if (!isUsableNode(node) || isUserContent(node)) {
+        continue;
+      }
+      if (node.querySelector('textarea, input, [contenteditable="true"]')) {
+        continue;
+      }
+
+      const text = getCleanText(node);
+      const score = text.length;
+      if (score < runtime.minTextLength) {
+        continue;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestNode = node;
+      }
     }
 
-    const text = normalizeText(node.textContent || '');
-    const score = text.length;
-    if (score < runtime.minTextLength) {
-      continue;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestNode = node;
-    }
-  }
+    return bestNode;
+  };
 
-  return bestNode;
+  return pickBest(innerCandidates) ?? pickBest([root]);
 }
 
 function isFoldable(content: HTMLElement): boolean {
-  const textLen = normalizeText(content.textContent || '').length;
+  const textLen = getCleanText(content).length;
   if (textLen < runtime.minTextLength) {
     return false;
   }
@@ -370,66 +448,128 @@ function isFoldable(content: HTMLElement): boolean {
   return fullHeight > runtime.collapsedHeight + 20 || fullHeight - visibleHeight > 20;
 }
 
-const CHEVRON_SVG = renderUiIcon('chevronUp', 14);
+const CHEVRON_UP_SVG = renderUiIcon('chevronUp', 14);
+const CHEVRON_DOWN_SVG = renderUiIcon('chevronDown', 14);
 
-function ensureToggleButton(root: HTMLElement): HTMLButtonElement {
-  let button = root.querySelector<HTMLButtonElement>(`:scope > .${BUTTON_CLASS}`);
-  if (!button) {
-    button = document.createElement('button');
-    button.type = 'button';
-    button.className = BUTTON_CLASS;
-    button.innerHTML = CHEVRON_SVG;
-    root.appendChild(button);
-  }
-
-  if (!button.hasAttribute(BUTTON_BOUND_ATTR)) {
-    button.setAttribute(BUTTON_BOUND_ATTR, '1');
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      void guardedAsync('toggle', async () => {
-        const key = root.getAttribute(ROOT_KEY_ATTR);
-        const content = runtime.contentByRoot.get(root);
-        if (!key || !content) {
-          return;
-        }
-
-        const nextCollapsed = !content.classList.contains(COLLAPSED_CLASS);
-        const beforeTop = nextCollapsed ? root.getBoundingClientRect().top : 0;
-        if (nextCollapsed) {
-          rememberFoldedKey(key);
-          runtime.pendingDeletes.delete(key);
-          runtime.pendingAdds.add(key);
-        } else {
-          runtime.foldState.delete(key);
-          runtime.pendingAdds.delete(key);
-          runtime.pendingDeletes.add(key);
-        }
-        applyCollapsedState(content, button as HTMLButtonElement, nextCollapsed);
-        // 滚动锚定：收起已滚过顶部的长回复时把回复锚回视口，避免高度骤缩导致空间迷失。
-        if (nextCollapsed && (beforeTop < 0 || root.getBoundingClientRect().top < 0)) {
-          root.scrollIntoView({
-            block: 'nearest',
-            behavior: shouldAnimateMotion() ? 'smooth' : 'auto'
-          });
-        }
-        schedulePersist();
-      });
-    });
-  }
-
-  return button;
+interface FoldControls {
+  topButton: HTMLButtonElement;
+  expandPill: HTMLButtonElement;
+  bottomButton: HTMLButtonElement;
 }
 
-function applyCollapsedState(content: HTMLElement, button: HTMLButtonElement, collapsed: boolean): void {
+function bindToggleControl(control: HTMLButtonElement, root: HTMLElement): void {
+  if (control.hasAttribute(BUTTON_BOUND_ATTR)) {
+    return;
+  }
+  control.setAttribute(BUTTON_BOUND_ATTR, '1');
+  control.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void guardedAsync('toggle', async () => {
+      const key = root.getAttribute(ROOT_KEY_ATTR);
+      const content = runtime.contentByRoot.get(root);
+      if (!key || !content) {
+        return;
+      }
+
+      const wasFocused = document.activeElement === control;
+      const nextCollapsed = !content.classList.contains(COLLAPSED_CLASS);
+      const beforeTop = nextCollapsed ? root.getBoundingClientRect().top : 0;
+      if (nextCollapsed) {
+        rememberFoldedKey(key);
+        runtime.pendingDeletes.delete(key);
+        runtime.pendingAdds.add(key);
+      } else {
+        runtime.foldState.delete(key);
+        runtime.pendingAdds.delete(key);
+        runtime.pendingDeletes.add(key);
+      }
+      content.classList.toggle(COLLAPSED_CLASS, nextCollapsed);
+      const isTall = !nextCollapsed && content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT;
+      const controls = ensureFoldControls(root);
+      applyCollapsedState(content, controls, nextCollapsed, isTall);
+      if (wasFocused && control.hidden) {
+        const nextFocus = nextCollapsed
+          ? controls.expandPill
+          : (!controls.bottomButton.hidden ? controls.bottomButton : controls.topButton);
+        nextFocus.focus({ preventScroll: true });
+      }
+      // 滚动锚定：收起已滚过顶部的长回复时把回复锚回视口，避免高度骤缩导致空间迷失。
+      if (nextCollapsed && (beforeTop < 0 || root.getBoundingClientRect().top < 0)) {
+        root.scrollIntoView({
+          block: 'nearest',
+          behavior: shouldAnimateMotion() ? 'smooth' : 'auto'
+        });
+      }
+      schedulePersist();
+    });
+  });
+}
+
+function ensureFoldControls(root: HTMLElement): FoldControls {
+  let topButton = root.querySelector<HTMLButtonElement>(`:scope > .${BUTTON_CLASS}`);
+  if (!topButton) {
+    topButton = document.createElement('button');
+    topButton.type = 'button';
+    topButton.className = BUTTON_CLASS;
+    topButton.setAttribute(UI_ATTR, '1');
+    topButton.innerHTML = CHEVRON_UP_SVG;
+    root.appendChild(topButton);
+  }
+  bindToggleControl(topButton, root);
+
+  let expandPill = root.querySelector<HTMLButtonElement>(`:scope > .${EXPAND_PILL_CLASS}`);
+  if (!expandPill) {
+    expandPill = document.createElement('button');
+    expandPill.type = 'button';
+    expandPill.className = EXPAND_PILL_CLASS;
+    expandPill.setAttribute(UI_ATTR, '1');
+    expandPill.hidden = true;
+    expandPill.innerHTML = `${CHEVRON_DOWN_SVG}<span></span>`;
+    root.appendChild(expandPill);
+  }
+  bindToggleControl(expandPill, root);
+
+  let bottomButton = root.querySelector<HTMLButtonElement>(`:scope > .${BOTTOM_BUTTON_CLASS}`);
+  if (!bottomButton) {
+    bottomButton = document.createElement('button');
+    bottomButton.type = 'button';
+    bottomButton.className = BOTTOM_BUTTON_CLASS;
+    bottomButton.setAttribute(UI_ATTR, '1');
+    bottomButton.hidden = true;
+    bottomButton.innerHTML = CHEVRON_UP_SVG;
+    root.appendChild(bottomButton);
+  }
+  bindToggleControl(bottomButton, root);
+
+  return { topButton, expandPill, bottomButton };
+}
+
+function applyCollapsedState(
+  content: HTMLElement,
+  controls: FoldControls,
+  collapsed: boolean,
+  isTall: boolean
+): void {
   const labels = getLabels();
   const nextLabel = collapsed ? labels.expand : labels.collapse;
   const nextExpanded = collapsed ? 'false' : 'true';
   content.classList.toggle(COLLAPSED_CLASS, collapsed);
   // 仅在状态变化时更新属性，避免无谓的 DOM 变更触发扫描。
-  if (button.title !== nextLabel) button.title = nextLabel;
-  if (button.getAttribute('aria-label') !== nextLabel) button.setAttribute('aria-label', nextLabel);
-  if (button.getAttribute('aria-expanded') !== nextExpanded) button.setAttribute('aria-expanded', nextExpanded);
+  if (controls.topButton.title !== nextLabel) controls.topButton.title = nextLabel;
+  if (controls.topButton.getAttribute('aria-label') !== nextLabel) controls.topButton.setAttribute('aria-label', nextLabel);
+  if (controls.topButton.getAttribute('aria-expanded') !== nextExpanded) controls.topButton.setAttribute('aria-expanded', nextExpanded);
+
+  if (controls.expandPill.hidden !== !collapsed) controls.expandPill.hidden = !collapsed;
+  if (controls.expandPill.getAttribute('aria-label') !== labels.expand) controls.expandPill.setAttribute('aria-label', labels.expand);
+  const pillLabel = controls.expandPill.querySelector('span');
+  if (pillLabel && pillLabel.textContent !== labels.expand) pillLabel.textContent = labels.expand;
+
+  const showBottomCollapse = !collapsed && isTall;
+  if (controls.bottomButton.hidden !== !showBottomCollapse) controls.bottomButton.hidden = !showBottomCollapse;
+  if (controls.bottomButton.title !== labels.collapse) controls.bottomButton.title = labels.collapse;
+  if (controls.bottomButton.getAttribute('aria-label') !== labels.collapse) controls.bottomButton.setAttribute('aria-label', labels.collapse);
+  if (controls.bottomButton.getAttribute('aria-expanded') !== nextExpanded) controls.bottomButton.setAttribute('aria-expanded', nextExpanded);
 }
 
 function clearRootUi(root: HTMLElement): void {
@@ -440,10 +580,9 @@ function clearRootUi(root: HTMLElement): void {
     content.classList.remove(COLLAPSED_CLASS);
   }
 
-  const button = root.querySelector<HTMLButtonElement>(`:scope > .${BUTTON_CLASS}`);
-  if (button) {
-    button.remove();
-  }
+  root.querySelector<HTMLElement>(`:scope > .${BUTTON_CLASS}`)?.remove();
+  root.querySelector<HTMLElement>(`:scope > .${EXPAND_PILL_CLASS}`)?.remove();
+  root.querySelector<HTMLElement>(`:scope > .${BOTTOM_BUTTON_CLASS}`)?.remove();
 }
 
 function deriveStableResponseKey(root: HTMLElement, content: HTMLElement): string | null {
@@ -452,7 +591,7 @@ function deriveStableResponseKey(root: HTMLElement, content: HTMLElement): strin
     return `id:${stableById}`;
   }
 
-  const normalized = normalizeText(content.textContent || '');
+  const normalized = getCleanText(content);
   if (normalized.length < runtime.minTextLength) {
     return null;
   }
@@ -542,51 +681,59 @@ async function loadFoldState(): Promise<void> {
   }
 }
 
+function flushPendingPersist(): void {
+  if (runtime.persistTimerId !== null) {
+    window.clearTimeout(runtime.persistTimerId);
+    runtime.persistTimerId = null;
+  }
+  const batchAdds = Array.from(runtime.pendingAdds);
+  const batchDeletes = Array.from(runtime.pendingDeletes);
+  runtime.pendingAdds.clear();
+  runtime.pendingDeletes.clear();
+  if (!batchAdds.length && !batchDeletes.length) return;
+
+  // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
+  const task = async () => {
+    batchAdds.forEach((key) => {
+      runtime.inFlightDeletes.delete(key);
+      runtime.inFlightAdds.add(key);
+    });
+    batchDeletes.forEach((key) => {
+      runtime.inFlightAdds.delete(key);
+      runtime.inFlightDeletes.add(key);
+    });
+    try {
+      await guardedAsync('persist', async () => {
+        const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
+        const raw = current?.[FOLDS_KEY];
+        const persistedKeys = raw && typeof raw === 'object'
+          ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
+          : [];
+        const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
+        const payload: FoldMap = {};
+        for (const key of mergedKeys) {
+          payload[key] = 1;
+        }
+        await storageLocalSet({ [FOLDS_KEY]: payload });
+        runtime.foldState = new Set(
+          mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+        );
+      });
+    } finally {
+      batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
+      batchDeletes.forEach((key) => runtime.inFlightDeletes.delete(key));
+    }
+  };
+  runtime.persistTail = runtime.persistTail.then(task, task);
+}
+
 function schedulePersist(): void {
   if (runtime.persistTimerId !== null) {
     window.clearTimeout(runtime.persistTimerId);
   }
   runtime.persistTimerId = window.setTimeout(() => {
     runtime.persistTimerId = null;
-    const batchAdds = Array.from(runtime.pendingAdds);
-    const batchDeletes = Array.from(runtime.pendingDeletes);
-    runtime.pendingAdds.clear();
-    runtime.pendingDeletes.clear();
-    if (!batchAdds.length && !batchDeletes.length) return;
-
-    // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
-    const task = async () => {
-      batchAdds.forEach((key) => {
-        runtime.inFlightDeletes.delete(key);
-        runtime.inFlightAdds.add(key);
-      });
-      batchDeletes.forEach((key) => {
-        runtime.inFlightAdds.delete(key);
-        runtime.inFlightDeletes.add(key);
-      });
-      try {
-        await guardedAsync('persist', async () => {
-          const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-          const raw = current?.[FOLDS_KEY];
-          const persistedKeys = raw && typeof raw === 'object'
-            ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
-            : [];
-          const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
-          const payload: FoldMap = {};
-          for (const key of mergedKeys) {
-            payload[key] = 1;
-          }
-          await storageLocalSet({ [FOLDS_KEY]: payload });
-          runtime.foldState = new Set(
-            mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
-          );
-        });
-      } finally {
-        batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
-        batchDeletes.forEach((key) => runtime.inFlightDeletes.delete(key));
-      }
-    };
-    runtime.persistTail = runtime.persistTail.then(task, task);
+    flushPendingPersist();
   }, PERSIST_DELAY_MS);
 }
 
@@ -613,6 +760,11 @@ async function tripCircuit(stage: string, error: unknown): Promise<void> {
 
   // 熔断仅作用于当前页面会话，刷新后可自动恢复，避免偶发异常永久关闭功能。
   runtime.tripped = true;
+  runtime.active = false;
+  if (runtime.featureToggleListener && webext.storage?.onChanged?.removeListener) {
+    webext.storage.onChanged.removeListener(runtime.featureToggleListener);
+    runtime.featureToggleListener = null;
+  }
   stopRuntime();
   removeInjectedUi();
   removeStyle();
@@ -642,6 +794,8 @@ function stopRuntime(): void {
   window.removeEventListener('resize', onPassiveSignal);
   window.removeEventListener('popstate', onPassiveSignal);
   window.removeEventListener('hashchange', onPassiveSignal);
+  const nav = (window as Window & { navigation?: EventTarget }).navigation;
+  nav?.removeEventListener?.('currententrychange', onPassiveSignal);
 
   if (runtime.storageChangeListener && webext.storage?.onChanged?.removeListener) {
     webext.storage.onChanged.removeListener(runtime.storageChangeListener);
@@ -655,6 +809,25 @@ function removeInjectedUi(): void {
   }
   runtime.observedRoots.clear();
   runtime.contentByRoot = new WeakMap<HTMLElement, HTMLElement>();
+}
+
+function getCleanText(node: HTMLElement): string {
+  if (!node.querySelector(`[${UI_ATTR}]`)) {
+    return normalizeText(node.textContent || '');
+  }
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+    acceptNode(textNode) {
+      return textNode.parentElement?.closest(`[${UI_ATTR}]`)
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  let current: Node | null;
+  while ((current = walker.nextNode())) {
+    if (current.nodeValue) parts.push(current.nodeValue);
+  }
+  return normalizeText(parts.join(''));
 }
 
 function normalizeText(text: string): string {
@@ -700,13 +873,31 @@ function ensureStyles(): void {
     .${COLLAPSED_CLASS} {
       max-height: ${runtime.collapsedHeight}px !important;
       overflow: hidden !important;
+    }
+
+    .${COLLAPSED_CLASS}:not(.${ROOT_CLASS}) {
       mask-image: linear-gradient(to bottom, black 68%, transparent 100%);
       -webkit-mask-image: linear-gradient(to bottom, black 68%, transparent 100%);
     }
 
-    .${BUTTON_CLASS} {
+    .${COLLAPSED_CLASS}.${ROOT_CLASS}::after {
+      content: '';
       position: absolute;
-      top: 8px;
+      inset-inline: 0;
+      bottom: 0;
+      height: 64px;
+      pointer-events: none;
+      z-index: 2;
+      background: linear-gradient(to bottom, transparent, var(--gem-sys-color--surface, #ffffff));
+    }
+
+    :root[data-gp-rf-theme="dark"] .${COLLAPSED_CLASS}.${ROOT_CLASS}::after {
+      background: linear-gradient(to bottom, transparent, var(--gem-sys-color--surface, #131314));
+    }
+
+    .${BUTTON_CLASS},
+    .${BOTTOM_BUTTON_CLASS} {
+      position: absolute;
       right: 8px;
       width: 26px;
       height: 26px;
@@ -725,15 +916,30 @@ function ensureStyles(): void {
       transition: opacity .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease, transform .14s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
+    .${BUTTON_CLASS} {
+      top: 8px;
+    }
+
+    .${BOTTOM_BUTTON_CLASS} {
+      bottom: 8px;
+    }
+
+    .${BOTTOM_BUTTON_CLASS}[hidden],
+    .${EXPAND_PILL_CLASS}[hidden] {
+      display: none;
+    }
+
     /* 保持 26px 视觉克制，同时将可点击热区扩至 36px（菲茨定律）。 */
-    .${BUTTON_CLASS}::after {
+    .${BUTTON_CLASS}::after,
+    .${BOTTOM_BUTTON_CLASS}::after {
       content: '';
       position: absolute;
       inset: -5px;
       border-radius: inherit;
     }
 
-    .${BUTTON_CLASS} svg {
+    .${BUTTON_CLASS} svg,
+    .${BOTTOM_BUTTON_CLASS} svg {
       display: block;
       transition: transform .18s cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -743,18 +949,73 @@ function ensureStyles(): void {
     }
 
     .${BUTTON_CLASS}:hover,
-    .${BUTTON_CLASS}:focus-visible {
+    .${BUTTON_CLASS}:focus-visible,
+    .${BOTTOM_BUTTON_CLASS}:hover,
+    .${BOTTOM_BUTTON_CLASS}:focus-visible {
       opacity: 1;
       background: #faf9f5;
       color: #141413;
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 4px 12px rgb(20 20 19 / .14);
     }
 
-    .${BUTTON_CLASS}:active {
+    .${BUTTON_CLASS}:focus-visible,
+    .${BOTTOM_BUTTON_CLASS}:focus-visible,
+    .${EXPAND_PILL_CLASS}:focus-visible {
+      outline: 2px solid rgb(31 30 29 / .38);
+      outline-offset: 2px;
+    }
+
+    .${BUTTON_CLASS}:active,
+    .${BOTTOM_BUTTON_CLASS}:active {
       transform: scale(.94);
     }
 
-    :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS} {
+    .${EXPAND_PILL_CLASS} {
+      position: absolute;
+      left: 50%;
+      bottom: 8px;
+      transform: translateX(-50%);
+      z-index: 3;
+      height: 28px;
+      padding: 0 12px 0 10px;
+      border-radius: ${PILL_RADIUS};
+      border: .5px solid rgb(31 30 29 / .18);
+      background: rgb(250 249 245 / .94);
+      color: #3d3d3a;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .72), 0 2px 8px rgb(20 20 19 / .1);
+      font-family: "Anthropic Sans Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background .18s ease, color .18s ease, box-shadow .18s ease, border-color .18s ease, transform .14s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .${EXPAND_PILL_CLASS} svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .${EXPAND_PILL_CLASS}:hover,
+    .${EXPAND_PILL_CLASS}:focus-visible {
+      background: #ffffff;
+      color: #141413;
+      border-color: rgb(31 30 29 / .24);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .85), 0 4px 12px rgb(20 20 19 / .14);
+    }
+
+    .${EXPAND_PILL_CLASS}:active {
+      transform: translateX(-50%) scale(.96);
+    }
+
+    :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS},
+    :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS} {
       border-color: rgb(222 220 209 / .18);
       background: rgb(44 44 42 / .92);
       color: #c2c0b6;
@@ -762,14 +1023,37 @@ function ensureStyles(): void {
     }
 
     :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:hover,
-    :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:focus-visible {
+    :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:focus-visible,
+    :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:hover,
+    :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:focus-visible {
       background: #373734;
       color: #faf9f5;
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 4px 14px rgb(0 0 0 / .44);
     }
 
+    :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:focus-visible,
+    :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:focus-visible,
+    :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:focus-visible {
+      outline-color: rgb(250 249 245 / .42);
+    }
+
+    :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS} {
+      border-color: rgb(222 220 209 / .18);
+      background: rgb(44 44 42 / .94);
+      color: #c2c0b6;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 2px 10px rgb(0 0 0 / .36);
+    }
+
+    :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:hover,
+    :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:focus-visible {
+      background: #373734;
+      color: #faf9f5;
+      border-color: rgb(222 220 209 / .26);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 4px 14px rgb(0 0 0 / .46);
+    }
+
     @media (prefers-reduced-motion: reduce) {
-      .${BUTTON_CLASS}, .${BUTTON_CLASS} svg { transition: none; }
+      .${BUTTON_CLASS}, .${BUTTON_CLASS} svg, .${BOTTOM_BUTTON_CLASS}, .${BOTTOM_BUTTON_CLASS} svg, .${EXPAND_PILL_CLASS} { transition: none; }
     }
   `;
   document.head.appendChild(style);
