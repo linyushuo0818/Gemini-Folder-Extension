@@ -96,6 +96,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let modalProject: Project | null = null;
   let modalSelectedIcon: ProjectIcon = 'default';
   let modalIconStyle: ProjectIconStyle = DEFAULT_PROJECT_ICON_STYLE;
+  let renderedModalIconStyle: ProjectIconStyle | null = null;
   let modalSelectedColor = MULTICOLOR;
   let pendingAssignConversationId: string | null = null;
   let inputDirty = false;
@@ -125,9 +126,12 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       void iconStyleSwitcher.offsetWidth;
       iconStyleSwitcher.removeAttribute('data-gp-motion-instant');
     }
-    iconOptions.forEach((option) => {
-      option.innerHTML = renderIconSvg(option.dataset.gpTemplate as ProjectIcon, modalIconStyle);
-    });
+    if (renderedModalIconStyle !== modalIconStyle) {
+      renderedModalIconStyle = modalIconStyle;
+      iconOptions.forEach((option) => {
+        option.innerHTML = renderIconSvg(option.dataset.gpTemplate as ProjectIcon, modalIconStyle);
+      });
+    }
     updateIconButton();
   }
 

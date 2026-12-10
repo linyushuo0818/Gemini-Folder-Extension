@@ -40,6 +40,7 @@ export interface BackgroundServiceDeps {
 export interface BackgroundService {
   handleMessage: (message: BackgroundRequest) => Promise<BackgroundResponse>;
   initialize: () => Promise<void>;
+  flushSync: () => Promise<void>;
   dispose: () => void;
 }
 
@@ -50,6 +51,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   let cachedState: StoredState | null = null;
   let cachedPrompts: PromptsData | null = null;
   let mutationTail: Promise<void> = Promise.resolve();
+  let restoreBarrier: Promise<void> | null = null;
 
   // 串行化写入，避免多标签页或高频同步消息并发覆盖状态。
   function runSerialized<T>(task: () => Promise<T>): Promise<T> {
@@ -155,20 +157,18 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   }
 
   async function getState(): Promise<StoredState> {
-    await cloudSync.ensureInitialized();
     return loadLocalState();
   }
 
   async function getPrompts(): Promise<PromptsData> {
-    await cloudSync.ensureInitialized();
     const existing = await loadLocalPromptsRaw();
     if (existing) return existing;
 
-    // 仅在本地与远端均未初始化时生成默认提示词，并立即同步，避免多端重复生成。
+    // 仅在本地与远端均未初始化时生成默认提示词，并立即调度后台同步，避免多端重复生成。
     const seeded = createSeedData();
     await deps.local.set({ [PROMPTS_KEY]: seeded });
     cachedPrompts = seeded;
-    await cloudSync.pushCurrentState();
+    cloudSync.scheduleImmediatePush();
     return seeded;
   }
 
@@ -253,17 +253,126 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   }
 
   async function handleMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
-    // 已初始化后的纯本地只读请求不排队等待 Google Drive 网络同步，避免刷新页面或新开标签页时侧栏挂载被阻塞。
-    if (cloudSync.isInitialized()) {
-      if (message.type === 'getSyncStatus') {
-        return { ok: true, syncStatus: await cloudSync.getStatus() };
+    // 同步控制与恢复类请求走独立网络队列，不阻塞本地读写队列；仅在读写本地数据时短暂获取 runSerialized。
+    switch (message.type) {
+      case 'getSyncStatus': {
+        await cloudSync.ensureInitialized();
+        return { ok: true, syncStatus: await runSerialized(() => cloudSync.getStatus()) };
       }
-      if (message.type === 'getState') {
-        return { ok: true, state: await loadLocalState() };
+      case 'syncNow': {
+        const result = await cloudSync.syncNow();
+        return result.ok
+          ? { ok: true, syncStatus: result.status }
+          : { ok: false, error: result.error ?? 'Sync failed.', syncStatus: result.status };
       }
-      if (message.type === 'getPrompts') {
-        const existing = await loadLocalPromptsRaw();
-        if (existing) return { ok: true, prompts: existing };
+      case 'connectGoogleDrive': {
+        const result = await cloudSync.connectGoogleDrive();
+        return result.ok
+          ? { ok: true, syncStatus: result.status }
+          : { ok: false, error: result.error ?? 'Could not connect Google Drive.', syncStatus: result.status };
+      }
+      case 'disconnectGoogleDrive': {
+        const result = await cloudSync.disconnectGoogleDrive();
+        return result.ok
+          ? { ok: true, syncStatus: result.status }
+          : { ok: false, error: result.error ?? 'Could not disconnect Google Drive.', syncStatus: result.status };
+      }
+      case 'syncIfStale': {
+        await cloudSync.ensureInitialized();
+        const result = await cloudSync.syncIfStale(Boolean(message.bypassBackoff));
+        return result.ok
+          ? { ok: true, syncStatus: result.status }
+          : { ok: false, error: result.error ?? 'Sync failed.', syncStatus: result.status };
+      }
+      case 'restoreBackup': {
+        await cloudSync.ensureInitialized();
+        const { projects, prompts } = validateBackup(message.data);
+        let releaseRestore!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+          releaseRestore = resolve;
+        });
+        const prevBarrier = restoreBarrier;
+        const nextBarrier = prevBarrier ? prevBarrier.then(() => barrier) : barrier;
+        restoreBarrier = nextBarrier;
+        const clearBarrier = () => {
+          releaseRestore();
+          if (restoreBarrier === nextBarrier) {
+            restoreBarrier = null;
+          }
+        };
+
+        return cloudSync.runExclusiveSync(async () => {
+          try {
+            const remoteSnapshot = await cloudSync.fetchRemoteSnapshotForRestore();
+            await runSerialized(async () => {
+              const prevState = await loadLocalState();
+              const prevPrompts = await loadLocalPromptsRaw();
+              const prepared = await cloudSync.prepareBackupRestore(
+                prevState,
+                prevPrompts,
+                projects,
+                prompts,
+                remoteSnapshot
+              );
+              await deps.local.set({
+                ...(prepared.projects && { [STORAGE_KEY]: prepared.projects }),
+                ...(prepared.prompts && { [PROMPTS_KEY]: prepared.prompts }),
+                [SYNC_LOCAL_META_KEY]: prepared.nextMeta
+              });
+              if (prepared.projects) cachedState = prepared.projects;
+              if (prepared.prompts) cachedPrompts = prepared.prompts;
+              cloudSync.commitPreparedMeta(prepared.nextMeta);
+            });
+          } finally {
+            // 本地恢复提交或失败后立刻释放屏障，避免等待远端上传期间阻塞后续本地操作。
+            clearBarrier();
+          }
+          const syncResult = await cloudSync.pushCurrentStateInsideSync();
+          if (!syncResult.ok) {
+            return {
+              ok: true,
+              syncStatus: syncResult.status,
+              warning: 'Restored locally, but Google Drive sync failed. Click Sync now when back online.'
+            };
+          }
+          return { ok: true, syncStatus: syncResult.status };
+        });
+      }
+      case 'claimReviewPrompt':
+      case 'updateReviewPrompt':
+        break;
+      default: {
+        // 正在执行备份恢复时，后续本地读写排在本地恢复提交之后，避免新写入被恢复静默覆盖并墓碑化。
+        while (restoreBarrier) {
+          await restoreBarrier;
+        }
+        // 已初始化后的纯本地只读请求直接返回；未初始化时先完成轻量初始化。
+        if (!cloudSync.isInitialized()) {
+          await cloudSync.ensureInitialized();
+        }
+        if (message.type === 'getState') {
+          return { ok: true, state: await runSerialized(() => loadLocalState()) };
+        }
+        if (
+          message.type === 'getPrompts' ||
+          message.type === 'savePrompt' ||
+          message.type === 'deletePrompt' ||
+          message.type === 'trackPromptUsage'
+        ) {
+          const existing = await runSerialized(() => loadLocalPromptsRaw());
+          if (message.type === 'getPrompts' && existing) {
+            return { ok: true, prompts: existing };
+          }
+          // 新设备尚无本地提示词且正在首次连接 Drive 时，先等待远端提示词拉取完成再决定是否生成默认项。
+          if (!existing && cloudSync.isConnecting()) {
+            await cloudSync.waitForInitialConnect();
+            if (message.type === 'getPrompts') {
+              const pulled = await runSerialized(() => loadLocalPromptsRaw());
+              if (pulled) return { ok: true, prompts: pulled };
+            }
+          }
+        }
+        break;
       }
     }
 
@@ -306,66 +415,6 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           } catch {
             return { ok: false, error: 'Review prompt storage unavailable.' };
           }
-        }
-        case 'getSyncStatus': {
-          await cloudSync.ensureInitialized();
-          return { ok: true, syncStatus: await cloudSync.getStatus() };
-        }
-        case 'syncNow': {
-          const result = await cloudSync.syncNow();
-          return result.ok
-            ? { ok: true, syncStatus: result.status }
-            : { ok: false, error: result.error ?? 'Sync failed.', syncStatus: result.status };
-        }
-        case 'connectGoogleDrive': {
-          const result = await cloudSync.connectGoogleDrive();
-          return result.ok
-            ? { ok: true, syncStatus: result.status }
-            : { ok: false, error: result.error ?? 'Could not connect Google Drive.', syncStatus: result.status };
-        }
-        case 'disconnectGoogleDrive': {
-          const result = await cloudSync.disconnectGoogleDrive();
-          return result.ok
-            ? { ok: true, syncStatus: result.status }
-            : { ok: false, error: result.error ?? 'Could not disconnect Google Drive.', syncStatus: result.status };
-        }
-        case 'syncIfStale': {
-          await cloudSync.ensureInitialized();
-          const result = await cloudSync.syncIfStale(Boolean(message.bypassBackoff));
-          return result.ok
-            ? { ok: true, syncStatus: result.status }
-            : { ok: false, error: result.error ?? 'Sync failed.', syncStatus: result.status };
-        }
-        case 'restoreBackup': {
-          await cloudSync.ensureInitialized();
-          const { projects, prompts } = validateBackup(message.data);
-          const prevState = await loadLocalState();
-          const prevPrompts = await loadLocalPromptsRaw();
-          const remoteSnapshot = await cloudSync.fetchRemoteSnapshotForRestore();
-          const prepared = await cloudSync.prepareBackupRestore(
-            prevState,
-            prevPrompts,
-            projects,
-            prompts,
-            remoteSnapshot
-          );
-          await deps.local.set({
-            ...(prepared.projects && { [STORAGE_KEY]: prepared.projects }),
-            ...(prepared.prompts && { [PROMPTS_KEY]: prepared.prompts }),
-            [SYNC_LOCAL_META_KEY]: prepared.nextMeta
-          });
-          if (prepared.projects) cachedState = prepared.projects;
-          if (prepared.prompts) cachedPrompts = prepared.prompts;
-          cloudSync.commitPreparedMeta(prepared.nextMeta);
-          const syncResult = await cloudSync.pushCurrentState();
-          if (!syncResult.ok) {
-            return {
-              ok: true,
-              syncStatus: syncResult.status,
-              warning: 'Restored locally, but Google Drive sync failed. Click Sync now when back online.'
-            };
-          }
-          return { ok: true, syncStatus: syncResult.status };
         }
         case 'getPrompts':
           return { ok: true, prompts: await getPrompts() };
@@ -410,7 +459,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           if (message.type === 'trackPromptUsage') {
             await incrementReviewCoreAction();
           } else {
-            await cloudSync.pushCurrentState();
+            cloudSync.scheduleImmediatePush();
           }
           return { ok: true };
         }
@@ -418,8 +467,6 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
 
       const state = await getState();
       switch (message.type) {
-        case 'getState':
-          return { ok: true, state };
         case 'upsertProject': {
           if (message.project.iconStyle !== undefined && !isProjectIconStyle(message.project.iconStyle)) {
             return { ok: false, error: 'Invalid project icon style.' };
@@ -432,7 +479,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           const updatedAt = await cloudSync.recordProjectAlive(message.project.id, baseNow);
           const nextState = await commitState(buildUpsertProjectState(state, message.project, updatedAt));
           if (!message.editing) await incrementReviewCoreAction();
-          await cloudSync.pushCurrentState();
+          cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };
         }
         case 'setProjectPinned': {
@@ -447,7 +494,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
                 : item
             )
           });
-          await cloudSync.pushCurrentState();
+          cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };
         }
         case 'deleteProject': {
@@ -455,7 +502,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           const nextState = await commitState(buildDeleteProjectState(state, message.projectId));
           if (target) {
             await cloudSync.recordProjectDeleted(message.projectId, target.updatedAt);
-            await cloudSync.pushCurrentState();
+            cloudSync.scheduleImmediatePush();
           }
           return { ok: true, state: nextState };
         }
@@ -493,7 +540,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
             }
           });
           if (projectId !== null) await incrementReviewCoreAction();
-          await cloudSync.pushCurrentState();
+          cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };
         }
         case 'upsertChatRefs': {
@@ -516,7 +563,8 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
 
   return {
     handleMessage,
-    initialize: () => runSerialized(() => cloudSync.ensureInitialized()),
+    initialize: () => cloudSync.ensureInitialized(),
+    flushSync: () => cloudSync.flushSync(),
     dispose: () => cloudSync.dispose()
   };
 }

@@ -688,9 +688,9 @@ export class PromptPicker {
       if (e.target === overlay) this.requestCloseModal('backdrop');
     };
 
-    setTimeout(() => {
-      if (overlay.dataset.gpMotionState === 'open') titleInput?.focus();
-    }, 50);
+    requestAnimationFrame(() => {
+      if (overlay.dataset.gpMotionState === 'open') titleInput?.focus({ preventScroll: true });
+    });
   }
 
   private hasUnsavedModalDraft(): boolean {

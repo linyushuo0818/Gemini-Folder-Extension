@@ -90,6 +90,12 @@ export class CloudSyncManager {
 
   private localMeta: SyncLocalMeta | null = null;
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
+  private connectPromise: Promise<void> | null = null;
+  private syncTail: Promise<void> = Promise.resolve();
+  private pushQueued = false;
+  private pushScheduled = false;
+  private syncGeneration = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDriveAttemptAt = 0;
   private consecutiveErrorCount = 0;
@@ -153,40 +159,70 @@ export class CloudSyncManager {
     return { ...meta.status };
   }
 
+  private runSync<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.syncTail.then(task, task);
+    this.syncTail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  public async flushSync(): Promise<void> {
+    while (this.pushScheduled || this.pushQueued) {
+      await this.syncTail;
+    }
+    await this.syncTail;
+  }
+
   public async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
-    const meta = await this.ensureMetaLoaded();
-    this.initialized = true;
+    if (this.initPromise) return this.initPromise;
 
-    if (!this.available) {
-      if (meta.status.state !== 'unavailable' || meta.status.available) {
-        meta.status = this.buildStatus(meta, 'unavailable');
-        await this.persistMeta(meta);
+    this.initPromise = (async () => {
+      const shouldSyncEmptyColdStart = await this.hooks.runSerialized(async () => {
+        if (this.initialized) return false;
+        const meta = await this.ensureMetaLoaded();
+        this.initialized = true;
+
+        if (!this.available) {
+          if (meta.status.state !== 'unavailable' || meta.status.available) {
+            meta.status = this.buildStatus(meta, 'unavailable');
+            await this.persistMeta(meta);
+          }
+          return false;
+        }
+
+        if (!meta.enabled) {
+          if (meta.status.state !== 'disabled' || meta.status.enabled || !meta.status.available) {
+            meta.status = this.buildStatus(meta, 'disabled');
+            await this.persistMeta(meta);
+          }
+          return false;
+        }
+
+        const localData = await this.hooks.readRawLocalSnapshot();
+        if (localData.hasLocalProjects || localData.hasLocalPrompts) {
+          // 本地已有数据时立即返回，后台异步对账以免 SW 冷启动阻塞首屏读取。
+          this.scheduleBackgroundInitReconcile();
+          return false;
+        }
+
+        return true;
+      });
+
+      if (shouldSyncEmptyColdStart) {
+        await this.runSync(() => this.reconcileWithDrive('init'));
       }
-      return;
-    }
+    })();
 
-    if (!meta.enabled) {
-      if (meta.status.state !== 'disabled' || meta.status.enabled || !meta.status.available) {
-        meta.status = this.buildStatus(meta, 'disabled');
-        await this.persistMeta(meta);
-      }
-      return;
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
     }
-
-    const localData = await this.hooks.readRawLocalSnapshot();
-    if (localData.hasLocalProjects || localData.hasLocalPrompts) {
-      // 本地已有数据时立即返回，后台异步对账以免 SW 冷启动阻塞首屏读取。
-      this.scheduleBackgroundInitReconcile();
-      return;
-    }
-
-    await this.reconcileWithDrive('init');
   }
 
   private scheduleBackgroundInitReconcile(): void {
     void Promise.resolve().then(() =>
-      this.hooks.runSerialized(async () => {
+      this.runSync(async () => {
         if (this.disposed || !this.available || !this.localMeta?.enabled) return;
         await this.reconcileWithDrive('init');
       })
@@ -433,6 +469,9 @@ export class CloudSyncManager {
   }
 
   public commitPreparedMeta(nextMeta: SyncLocalMeta): void {
+    this.syncGeneration += 1;
+    this.pushQueued = false;
+    this.cancelDebouncedPush();
     this.localMeta = nextMeta;
   }
 
@@ -443,21 +482,61 @@ export class CloudSyncManager {
     }
   }
 
+  public isConnecting(): boolean {
+    return this.connectPromise !== null;
+  }
+
+  public async waitForInitialConnect(): Promise<void> {
+    if (this.connectPromise) {
+      await this.connectPromise;
+    }
+  }
+
+  public scheduleImmediatePush(): void {
+    if (this.disposed || !this.available) return;
+    if (this.localMeta && !this.localMeta.enabled) return;
+    this.cancelDebouncedPush();
+    this.pushQueued = true;
+    if (this.pushScheduled) return;
+    this.pushScheduled = true;
+    void this.runSync(async () => {
+      try {
+        while (this.pushQueued && !this.disposed) {
+          this.pushQueued = false;
+          try {
+            await this.pushCurrentStateUnlocked();
+          } catch {
+            // 存储配额等意外异常不应锁死后续编辑的自动同步调度。
+          }
+        }
+      } finally {
+        this.pushScheduled = false;
+      }
+    });
+  }
+
   public scheduleDebouncedPush(): void {
-    if (!this.available) return;
+    if (this.disposed || !this.available) return;
     if (this.localMeta && !this.localMeta.enabled) return;
     this.cancelDebouncedPush();
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.hooks.runSerialized(async () => {
-        await this.pushCurrentState();
-      });
+      this.scheduleImmediatePush();
     }, this.debounceMs);
   }
 
-  public async pushCurrentState(): Promise<SyncActionResult> {
+  public pushCurrentState(): Promise<SyncActionResult> {
     this.cancelDebouncedPush();
-    const meta = await this.ensureMetaLoaded();
+    return this.runSync(() => this.pushCurrentStateUnlocked());
+  }
+
+  public pushCurrentStateInsideSync(): Promise<SyncActionResult> {
+    this.cancelDebouncedPush();
+    return this.pushCurrentStateUnlocked();
+  }
+
+  private async pushCurrentStateUnlocked(): Promise<SyncActionResult> {
+    const meta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
 
     if (!meta.enabled) {
       return { ok: true, status: { ...meta.status } };
@@ -468,87 +547,124 @@ export class CloudSyncManager {
     return this.reconcileWithDrive('push');
   }
 
-  public async syncNow(): Promise<SyncActionResult> {
+  public syncNow(): Promise<SyncActionResult> {
     this.cancelDebouncedPush();
-    const meta = await this.ensureMetaLoaded();
+    return this.runSync(async () => {
+      const meta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
 
-    if (!this.available) {
-      return { ok: false, error: 'Google Drive sync is unavailable.', status: { ...meta.status } };
-    }
-    if (!meta.enabled) {
-      return { ok: false, error: 'Google Drive sync is not connected.', status: { ...meta.status } };
-    }
-    return this.reconcileWithDrive('manual');
-  }
-
-  public async syncIfStale(bypassBackoff = false): Promise<SyncActionResult> {
-    const meta = await this.ensureMetaLoaded();
-    if (!meta.enabled) {
-      return { ok: true, status: { ...meta.status } };
-    }
-    if (!this.available) {
-      return { ok: false, error: 'Google Drive sync is unavailable.', status: { ...meta.status } };
-    }
-    // 授权过期时等待用户主动重连，不在切回标签页时反复触发静默鉴权。
-    if (meta.status.state === 'auth_expired') {
-      return { ok: true, status: { ...meta.status } };
-    }
-    const now = this.clockNow();
-    const lastCheck = Math.max(this.lastDriveAttemptAt, meta.lastSyncedAt ?? 0);
-    const effectiveIntervalMs = bypassBackoff
-      ? 0
-      : this.staleIntervalMs * (2 ** this.consecutiveErrorCount);
-    const elapsed = now - lastCheck;
-    if (!bypassBackoff && lastCheck > 0 && elapsed >= 0 && elapsed < effectiveIntervalMs) {
-      return { ok: true, status: { ...meta.status } };
-    }
-    return this.reconcileWithDrive('stale');
-  }
-
-  public async connectGoogleDrive(): Promise<SyncActionResult> {
-    this.cancelDebouncedPush();
-    const meta = await this.ensureMetaLoaded();
-    this.initialized = true;
-
-    if (!this.available) {
-      return {
-        ok: false,
-        error: 'Google Drive sync is unavailable in this browser.',
-        status: { ...meta.status }
-      };
-    }
-
-    try {
-      // 先完成用户交互授权再启用同步，取消或失败时保持当前状态不变。
-      await this.drive!.authenticate(true);
-    } catch (error) {
-      const message = error instanceof Error && error.message
-        ? error.message
-        : 'Google Drive sign-in failed.';
-      return { ok: false, error: message, status: { ...meta.status } };
-    }
-
-    this.consecutiveErrorCount = 0;
-    meta.enabled = true;
-    meta.status = this.buildStatus(meta, 'syncing', {
-      bytesUsed: meta.status.bytesUsed
+      if (!this.available) {
+        return { ok: false, error: 'Google Drive sync is unavailable.', status: { ...meta.status } };
+      }
+      if (!meta.enabled) {
+        return { ok: false, error: 'Google Drive sync is not connected.', status: { ...meta.status } };
+      }
+      return this.reconcileWithDrive('manual');
     });
-    await this.persistMeta(meta);
-
-    return this.reconcileWithDrive('connect');
   }
 
-  public async disconnectGoogleDrive(): Promise<SyncActionResult> {
-    this.cancelDebouncedPush();
-    this.consecutiveErrorCount = 0;
-    const meta = await this.ensureMetaLoaded();
-    this.initialized = true;
+  public syncIfStale(bypassBackoff = false): Promise<SyncActionResult> {
+    return this.runSync(async () => {
+      const meta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
+      if (!meta.enabled) {
+        return { ok: true, status: { ...meta.status } };
+      }
+      if (!this.available) {
+        return { ok: false, error: 'Google Drive sync is unavailable.', status: { ...meta.status } };
+      }
+      // 授权过期时等待用户主动重连，不在切回标签页时反复触发静默鉴权。
+      if (meta.status.state === 'auth_expired') {
+        return { ok: true, status: { ...meta.status } };
+      }
+      const now = this.clockNow();
+      const lastCheck = Math.max(this.lastDriveAttemptAt, meta.lastSyncedAt ?? 0);
+      const effectiveIntervalMs = bypassBackoff
+        ? 0
+        : this.staleIntervalMs * (2 ** this.consecutiveErrorCount);
+      const elapsed = now - lastCheck;
+      if (!bypassBackoff && lastCheck > 0 && elapsed >= 0 && elapsed < effectiveIntervalMs) {
+        return { ok: true, status: { ...meta.status } };
+      }
+      return this.reconcileWithDrive('stale');
+    });
+  }
 
-    await this.drive?.clearToken();
-    meta.enabled = false;
-    meta.status = this.buildStatus(meta, this.available ? 'disabled' : 'unavailable');
-    await this.persistMeta(meta);
-    return { ok: true, status: { ...meta.status } };
+  public connectGoogleDrive(): Promise<SyncActionResult> {
+    this.cancelDebouncedPush();
+    let resolveConnect!: () => void;
+    const pendingConnect = new Promise<void>((resolve) => {
+      resolveConnect = resolve;
+    });
+    const prevConnect = this.connectPromise;
+    const nextConnect = prevConnect ? prevConnect.then(() => pendingConnect) : pendingConnect;
+    this.connectPromise = nextConnect;
+
+    return this.runSync(async () => {
+      try {
+        const meta = await this.hooks.runSerialized(async () => {
+          const loaded = await this.ensureMetaLoaded();
+          this.initialized = true;
+          return loaded;
+        });
+
+        if (!this.available) {
+          return {
+            ok: false,
+            error: 'Google Drive sync is unavailable in this browser.',
+            status: { ...meta.status }
+          };
+        }
+
+        try {
+          // 先完成用户交互授权再启用同步，取消或失败时保持当前状态不变。
+          await this.drive!.authenticate(true);
+        } catch (error) {
+          const message = error instanceof Error && error.message
+            ? error.message
+            : 'Google Drive sign-in failed.';
+          return { ok: false, error: message, status: { ...meta.status } };
+        }
+
+        await this.hooks.runSerialized(async () => {
+          const latest = await this.ensureMetaLoaded();
+          this.syncGeneration += 1;
+          this.consecutiveErrorCount = 0;
+          latest.enabled = true;
+          latest.status = this.buildStatus(latest, 'syncing', {
+            bytesUsed: latest.status.bytesUsed
+          });
+          await this.persistMeta(latest);
+        });
+
+        return await this.reconcileWithDrive('connect');
+      } finally {
+        resolveConnect();
+        if (this.connectPromise === nextConnect) {
+          this.connectPromise = null;
+        }
+      }
+    });
+  }
+
+  public disconnectGoogleDrive(): Promise<SyncActionResult> {
+    this.cancelDebouncedPush();
+    this.pushQueued = false;
+    this.syncGeneration += 1;
+    return this.runSync(async () => {
+      this.consecutiveErrorCount = 0;
+      await this.drive?.clearToken();
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        this.initialized = true;
+        meta.enabled = false;
+        meta.status = this.buildStatus(meta, this.available ? 'disabled' : 'unavailable');
+        await this.persistMeta(meta);
+        return { ok: true, status: { ...meta.status } };
+      });
+    });
+  }
+
+  public runExclusiveSync<T>(task: () => Promise<T>): Promise<T> {
+    return this.runSync(task);
   }
 
   private finishReconcile(result: SyncActionResult): SyncActionResult {
@@ -562,46 +678,354 @@ export class CloudSyncManager {
     return result;
   }
 
+  private isSyncStale(generation: number): boolean {
+    return this.disposed || generation !== this.syncGeneration || !this.localMeta?.enabled;
+  }
+
   private async reconcileWithDrive(
     mode: 'init' | 'connect' | 'manual' | 'stale' | 'push'
   ): Promise<SyncActionResult> {
-    const meta = await this.ensureMetaLoaded();
-    if (!meta.enabled || !this.available) {
-      return { ok: false, error: 'Google Drive sync is not active.', status: { ...meta.status } };
-    }
+    const generation = this.syncGeneration;
+    const preflight = await this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (!meta.enabled || !this.available || this.disposed) {
+        return { active: false as const, status: { ...meta.status } };
+      }
+      this.lastDriveAttemptAt = this.clockNow();
+      if (mode === 'manual') {
+        meta.status = this.buildStatus(meta, 'syncing', { bytesUsed: meta.status.bytesUsed });
+        await this.persistMeta(meta);
+      }
+      return {
+        active: true as const,
+        driveFileId: meta.driveFileId
+      };
+    });
 
-    this.lastDriveAttemptAt = this.clockNow();
-
-    if (mode === 'manual') {
-      meta.status = this.buildStatus(meta, 'syncing', { bytesUsed: meta.status.bytesUsed });
-      await this.persistMeta(meta);
+    if (!preflight.active) {
+      return { ok: false, error: 'Google Drive sync is not active.', status: preflight.status };
     }
 
     try {
-      const localData = await this.hooks.readRawLocalSnapshot();
-      const now = this.clockNow();
-
       // 写入快速路径：命中已缓存 driveFileId 时直接读取并对账，404 则回退完整列举。
-      if (mode === 'push' && meta.driveFileId) {
-        const fastResult = await this.tryFastDrivePush(meta, localData, now);
+      if (mode === 'push' && preflight.driveFileId) {
+        const fastResult = await this.tryFastDrivePush(preflight.driveFileId, generation);
         if (fastResult !== null) return this.finishReconcile(fastResult);
       }
 
       const files = await this.drive!.listSyncFiles();
+      if (this.isSyncStale(generation)) {
+        return { ok: true, status: await this.getStatus() };
+      }
 
       if (files.length === 0) {
+        const prepared = await this.hooks.runSerialized(async () => {
+          const meta = await this.ensureMetaLoaded();
+          if (this.isSyncStale(generation)) return { kind: 'aborted' as const, status: { ...meta.status } };
+          meta.driveFileId = undefined;
+          meta.driveLastModifiedTime = undefined;
+          meta.driveLastVersion = undefined;
+
+          const localData = await this.hooks.readRawLocalSnapshot();
+          const now = this.clockNow();
+          if (mode === 'init' && !localData.hasLocalProjects && !localData.hasLocalPrompts) {
+            if (meta.status.state !== 'synced') {
+              meta.status = this.buildStatus(meta, 'synced');
+              await this.persistMeta(meta);
+            }
+            return { kind: 'done' as const, status: { ...meta.status } };
+          }
+
+          const snapshot = extractSyncSnapshot(
+            localData.state,
+            localData.hasLocalPrompts ? localData.prompts : null,
+            meta.tombstones,
+            now,
+            DRIVE_TOMBSTONES_BYTE_LIMIT
+          );
+          const hash = computeSnapshotHash(snapshot);
+          const nextRev = meta.lastSyncedRev + 1;
+          const envelope: DriveSyncEnvelopeV1 = {
+            v: 1,
+            clientId: meta.clientId,
+            rev: nextRev,
+            updatedAt: now,
+            hash,
+            snapshot
+          };
+          return {
+            kind: 'upload' as const,
+            json: JSON.stringify(envelope),
+            nextRev,
+            hash,
+            now
+          };
+        });
+
+        if (prepared.kind !== 'upload') {
+          return this.finishReconcile({ ok: true, status: prepared.status });
+        }
+
+        const created = await this.drive!.createSyncFile(prepared.json);
+        return this.finishReconcile(await this.hooks.runSerialized(async () => {
+          const meta = await this.ensureMetaLoaded();
+          if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+          meta.driveFileId = created.id;
+          meta.driveLastModifiedTime = created.modifiedTime;
+          meta.driveLastVersion = created.version;
+          meta.lastSyncedRev = prepared.nextRev;
+          meta.lastSyncedHash = prepared.hash;
+          meta.lastSyncedAt = prepared.now;
+          meta.status = this.buildStatus(meta, 'synced', {
+            lastSyncedAt: prepared.now,
+            bytesUsed: utf8ByteLength(prepared.json)
+          });
+          await this.persistMeta(meta);
+          return { ok: true, status: { ...meta.status } };
+        }));
+      }
+
+      // 焦点轻量检查：若单文件 modifiedTime 与 version 均未变且本地快照哈希与上次一致，跳过下载。
+      if (mode === 'stale' && files.length === 1) {
+        const skipped = await this.hooks.runSerialized(async () => {
+          const meta = await this.ensureMetaLoaded();
+          if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+          const versionMatches =
+            (!files[0].version && !meta.driveLastVersion) ||
+            (Boolean(files[0].version) && files[0].version === meta.driveLastVersion);
+          if (
+            files[0].id === meta.driveFileId &&
+            files[0].modifiedTime &&
+            files[0].modifiedTime === meta.driveLastModifiedTime &&
+            versionMatches &&
+            meta.lastSyncedHash
+          ) {
+            const localData = await this.hooks.readRawLocalSnapshot();
+            const now = this.clockNow();
+            const localSnapshot = extractSyncSnapshot(
+              localData.state,
+              localData.hasLocalPrompts ? localData.prompts : null,
+              meta.tombstones,
+              now,
+              DRIVE_TOMBSTONES_BYTE_LIMIT
+            );
+            if (computeSnapshotHash(localSnapshot) === meta.lastSyncedHash) {
+              if (meta.status.state !== 'synced') {
+                meta.status = this.buildStatus(meta, 'synced', {
+                  lastSyncedAt: meta.lastSyncedAt ?? now,
+                  bytesUsed: meta.status.bytesUsed
+                });
+                await this.persistMeta(meta);
+              }
+              return { ok: true, status: { ...meta.status } };
+            }
+          }
+          return null;
+        });
+        if (skipped) {
+          return this.finishReconcile(skipped);
+        }
+      }
+
+      if (files.length === 1) {
+        return this.finishReconcile(await this.reconcileSingleDriveFile(files[0], generation));
+      }
+
+      // 并发冷启动产生多份同名同步文件时，合并全部有效副本到最旧主文件并清理多余副本。
+      return this.finishReconcile(await this.healDuplicateDriveFiles(files, generation));
+    } catch (error) {
+      const classified = classifyDriveError(error);
+      return this.finishReconcile(await this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) {
+          return { ok: false, error: classified.message, status: { ...meta.status } };
+        }
+        meta.status = this.buildStatus(meta, classified.state, {
+          lastError: classified.message,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: classified.message, status: { ...meta.status } };
+      }));
+    }
+  }
+
+  private async tryFastDrivePush(
+    fileId: string,
+    generation: number
+  ): Promise<SyncActionResult | null> {
+    const readRes = await this.drive!.readSyncFile(fileId);
+    if (this.isSyncStale(generation)) {
+      return { ok: true, status: await this.getStatus() };
+    }
+    if (readRes.kind === 'not_found') {
+      await this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return;
         meta.driveFileId = undefined;
         meta.driveLastModifiedTime = undefined;
         meta.driveLastVersion = undefined;
+      });
+      return null;
+    }
+    if (readRes.kind === 'corrupt') {
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: false, error: readRes.reason, status: { ...meta.status } };
+        meta.status = this.buildStatus(meta, 'error', {
+          lastError: readRes.reason,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: readRes.reason, status: { ...meta.status } };
+      });
+    }
 
-        if (mode === 'init' && !localData.hasLocalProjects && !localData.hasLocalPrompts) {
-          if (meta.status.state !== 'synced') {
-            meta.status = this.buildStatus(meta, 'synced');
-            await this.persistMeta(meta);
-          }
-          return this.finishReconcile({ ok: true, status: { ...meta.status } });
+    const parsed = parseDriveSyncEnvelope(readRes.content);
+    if (parsed.kind === 'invalid') {
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: false, error: parsed.reason, status: { ...meta.status } };
+        meta.status = this.buildStatus(meta, 'error', {
+          lastError: parsed.reason,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: parsed.reason, status: { ...meta.status } };
+      });
+    }
+
+    const remoteEnv = parsed.envelope;
+    const prepared = await this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
+      const localData = await this.hooks.readRawLocalSnapshot();
+      const now = this.clockNow();
+
+      const isEcho =
+        remoteEnv.clientId === meta.clientId &&
+        remoteEnv.rev === meta.lastSyncedRev &&
+        remoteEnv.hash === meta.lastSyncedHash;
+
+      let stateToPush = localData.state;
+      let promptsToPush: PromptsData | null = localData.hasLocalPrompts ? localData.prompts : null;
+      let tombstonesToPush = meta.tombstones;
+
+      if (!isEcho && remoteEnv.hash !== meta.lastSyncedHash) {
+        const merged = mergeSyncData(
+          localData.state,
+          localData.prompts,
+          meta.tombstones,
+          remoteEnv.snapshot,
+          now,
+          DRIVE_TOMBSTONES_BYTE_LIMIT
+        );
+        const writeState =
+          merged.stateChanged ||
+          (!localData.hasLocalProjects &&
+            (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
+        const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
+        if (writeState || writePrompts) {
+          await this.hooks.applyPulledData({
+            state: writeState ? merged.state : undefined,
+            prompts: writePrompts ? merged.prompts : undefined
+          });
         }
+        meta.tombstones = merged.tombstones;
+        await this.persistMeta(meta);
+        stateToPush = merged.state;
+        promptsToPush = merged.prompts;
+        tombstonesToPush = merged.tombstones;
+      }
 
+      const snapshot = extractSyncSnapshot(
+        stateToPush,
+        promptsToPush,
+        tombstonesToPush,
+        now,
+        DRIVE_TOMBSTONES_BYTE_LIMIT
+      );
+      const hash = computeSnapshotHash(snapshot);
+
+      if (hash === remoteEnv.hash) {
+        meta.lastSyncedRev = remoteEnv.rev;
+        meta.lastSyncedHash = remoteEnv.hash;
+        meta.lastSyncedAt = now;
+        meta.tombstones = snapshot.tombstones;
+        meta.status = this.buildStatus(meta, 'synced', {
+          lastSyncedAt: now,
+          bytesUsed: readRes.rawBytes
+        });
+        await this.persistMeta(meta);
+        return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
+      }
+
+      const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
+      const nextEnvelope: DriveSyncEnvelopeV1 = {
+        v: 1,
+        clientId: meta.clientId,
+        rev: nextRev,
+        updatedAt: now,
+        hash,
+        snapshot
+      };
+      return {
+        kind: 'upload' as const,
+        json: JSON.stringify(nextEnvelope),
+        nextRev,
+        hash,
+        now
+      };
+    });
+
+    if (prepared.kind === 'done') {
+      return prepared.result;
+    }
+
+    const patchRes = await this.drive!.updateSyncFile(fileId, prepared.json);
+    if (patchRes.notFound) {
+      await this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return;
+        meta.driveFileId = undefined;
+        meta.driveLastModifiedTime = undefined;
+        meta.driveLastVersion = undefined;
+      });
+      return null;
+    }
+
+    return this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+      meta.driveFileId = fileId;
+      meta.driveLastModifiedTime = patchRes.modifiedTime;
+      meta.driveLastVersion = patchRes.version;
+      meta.lastSyncedRev = prepared.nextRev;
+      meta.lastSyncedHash = prepared.hash;
+      meta.lastSyncedAt = prepared.now;
+      meta.status = this.buildStatus(meta, 'synced', {
+        lastSyncedAt: prepared.now,
+        bytesUsed: utf8ByteLength(prepared.json)
+      });
+      await this.persistMeta(meta);
+      return { ok: true, status: { ...meta.status } };
+    });
+  }
+
+  private async reconcileSingleDriveFile(
+    primary: DriveFileMeta,
+    generation: number
+  ): Promise<SyncActionResult> {
+    const readRes = await this.drive!.readSyncFile(primary.id);
+    if (this.isSyncStale(generation)) {
+      return { ok: true, status: await this.getStatus() };
+    }
+    if (readRes.kind === 'not_found') {
+      const prepared = await this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { kind: 'done' as const, status: { ...meta.status } };
+        const localData = await this.hooks.readRawLocalSnapshot();
+        const now = this.clockNow();
         const snapshot = extractSyncSnapshot(
           localData.state,
           localData.hasLocalPrompts ? localData.prompts : null,
@@ -619,116 +1043,62 @@ export class CloudSyncManager {
           hash,
           snapshot
         };
-        const json = JSON.stringify(envelope);
-        const created = await this.drive!.createSyncFile(json);
-
+        return { kind: 'upload' as const, json: JSON.stringify(envelope), nextRev, hash, now };
+      });
+      if (prepared.kind === 'done') return { ok: true, status: prepared.status };
+      const created = await this.drive!.createSyncFile(prepared.json);
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
         meta.driveFileId = created.id;
         meta.driveLastModifiedTime = created.modifiedTime;
         meta.driveLastVersion = created.version;
-        meta.lastSyncedRev = nextRev;
-        meta.lastSyncedHash = hash;
-        meta.lastSyncedAt = now;
-        meta.tombstones = snapshot.tombstones;
+        meta.lastSyncedRev = prepared.nextRev;
+        meta.lastSyncedHash = prepared.hash;
+        meta.lastSyncedAt = prepared.now;
         meta.status = this.buildStatus(meta, 'synced', {
-          lastSyncedAt: now,
-          bytesUsed: utf8ByteLength(json)
+          lastSyncedAt: prepared.now,
+          bytesUsed: utf8ByteLength(prepared.json)
         });
         await this.persistMeta(meta);
-        return this.finishReconcile({ ok: true, status: { ...meta.status } });
-      }
-
-      // 焦点轻量检查：若单文件 modifiedTime 与 version 均未变且本地快照哈希与上次一致，跳过下载。
-      const versionMatches =
-        (!files[0].version && !meta.driveLastVersion) ||
-        (Boolean(files[0].version) && files[0].version === meta.driveLastVersion);
-      if (
-        mode === 'stale' &&
-        files.length === 1 &&
-        files[0].id === meta.driveFileId &&
-        files[0].modifiedTime &&
-        files[0].modifiedTime === meta.driveLastModifiedTime &&
-        versionMatches &&
-        meta.lastSyncedHash
-      ) {
-        const localSnapshot = extractSyncSnapshot(
-          localData.state,
-          localData.hasLocalPrompts ? localData.prompts : null,
-          meta.tombstones,
-          now,
-          DRIVE_TOMBSTONES_BYTE_LIMIT
-        );
-        if (computeSnapshotHash(localSnapshot) === meta.lastSyncedHash) {
-          if (meta.status.state !== 'synced') {
-            meta.status = this.buildStatus(meta, 'synced', {
-              lastSyncedAt: meta.lastSyncedAt ?? now,
-              bytesUsed: meta.status.bytesUsed
-            });
-            await this.persistMeta(meta);
-          }
-          return this.finishReconcile({ ok: true, status: { ...meta.status } });
-        }
-      }
-
-      if (files.length === 1) {
-        return this.finishReconcile(await this.reconcileSingleDriveFile(meta, files[0], localData, now));
-      }
-
-      // 并发冷启动产生多份同名同步文件时，合并全部有效副本到最旧主文件并清理多余副本。
-      return this.finishReconcile(await this.healDuplicateDriveFiles(meta, files, localData, now));
-    } catch (error) {
-      const classified = classifyDriveError(error);
-      meta.status = this.buildStatus(meta, classified.state, {
-        lastError: classified.message,
-        bytesUsed: meta.status.bytesUsed
+        return { ok: true, status: { ...meta.status } };
       });
-      await this.persistMeta(meta);
-      return this.finishReconcile({ ok: false, error: classified.message, status: { ...meta.status } });
     }
-  }
 
-  private async tryFastDrivePush(
-    meta: SyncLocalMeta,
-    localData: LocalDataSnapshot,
-    now: number
-  ): Promise<SyncActionResult | null> {
-    const fileId = meta.driveFileId!;
-    const readRes = await this.drive!.readSyncFile(fileId);
-    if (readRes.kind === 'not_found') {
-      meta.driveFileId = undefined;
-      meta.driveLastModifiedTime = undefined;
-      meta.driveLastVersion = undefined;
-      return null;
-    }
     if (readRes.kind === 'corrupt') {
-      meta.status = this.buildStatus(meta, 'error', {
-        lastError: readRes.reason,
-        bytesUsed: meta.status.bytesUsed
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: false, error: readRes.reason, status: { ...meta.status } };
+        meta.status = this.buildStatus(meta, 'error', {
+          lastError: readRes.reason,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: readRes.reason, status: { ...meta.status } };
       });
-      await this.persistMeta(meta);
-      return { ok: false, error: readRes.reason, status: { ...meta.status } };
     }
 
     const parsed = parseDriveSyncEnvelope(readRes.content);
     if (parsed.kind === 'invalid') {
-      meta.status = this.buildStatus(meta, 'error', {
-        lastError: parsed.reason,
-        bytesUsed: meta.status.bytesUsed
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: false, error: parsed.reason, status: { ...meta.status } };
+        meta.status = this.buildStatus(meta, 'error', {
+          lastError: parsed.reason,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: parsed.reason, status: { ...meta.status } };
       });
-      await this.persistMeta(meta);
-      return { ok: false, error: parsed.reason, status: { ...meta.status } };
     }
 
     const remoteEnv = parsed.envelope;
-    const isEcho =
-      remoteEnv.clientId === meta.clientId &&
-      remoteEnv.rev === meta.lastSyncedRev &&
-      remoteEnv.hash === meta.lastSyncedHash;
+    const prepared = await this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
+      const localData = await this.hooks.readRawLocalSnapshot();
+      const now = this.clockNow();
 
-    let stateToPush = localData.state;
-    let promptsToPush: PromptsData | null = localData.hasLocalPrompts ? localData.prompts : null;
-    let tombstonesToPush = meta.tombstones;
-
-    if (!isEcho && remoteEnv.hash !== meta.lastSyncedHash) {
       const merged = mergeSyncData(
         localData.state,
         localData.prompts,
@@ -741,228 +1111,106 @@ export class CloudSyncManager {
         merged.stateChanged ||
         (!localData.hasLocalProjects &&
           (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
+      // 冷启动连接 Google Drive 时远端已有数据，必须落盘 PROMPTS_KEY 阻止生成重复默认提示词。
       const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
+
       if (writeState || writePrompts) {
         await this.hooks.applyPulledData({
           state: writeState ? merged.state : undefined,
           prompts: writePrompts ? merged.prompts : undefined
         });
       }
-      stateToPush = merged.state;
-      promptsToPush = merged.prompts;
-      tombstonesToPush = merged.tombstones;
-    }
 
-    const snapshot = extractSyncSnapshot(
-      stateToPush,
-      promptsToPush,
-      tombstonesToPush,
-      now,
-      DRIVE_TOMBSTONES_BYTE_LIMIT
-    );
-    const hash = computeSnapshotHash(snapshot);
-
-    if (hash === remoteEnv.hash) {
-      meta.lastSyncedRev = remoteEnv.rev;
-      meta.lastSyncedHash = remoteEnv.hash;
-      meta.lastSyncedAt = now;
-      meta.tombstones = snapshot.tombstones;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: now,
-        bytesUsed: readRes.rawBytes
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
-    }
-
-    const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
-    const nextEnvelope: DriveSyncEnvelopeV1 = {
-      v: 1,
-      clientId: meta.clientId,
-      rev: nextRev,
-      updatedAt: now,
-      hash,
-      snapshot
-    };
-    const json = JSON.stringify(nextEnvelope);
-    const patchRes = await this.drive!.updateSyncFile(fileId, json);
-    if (patchRes.notFound) {
-      meta.driveFileId = undefined;
-      meta.driveLastModifiedTime = undefined;
-      meta.driveLastVersion = undefined;
-      return null;
-    }
-
-    meta.driveFileId = fileId;
-    meta.driveLastModifiedTime = patchRes.modifiedTime;
-    meta.driveLastVersion = patchRes.version;
-    meta.lastSyncedRev = nextRev;
-    meta.lastSyncedHash = hash;
-    meta.lastSyncedAt = now;
-    meta.tombstones = snapshot.tombstones;
-    meta.status = this.buildStatus(meta, 'synced', {
-      lastSyncedAt: now,
-      bytesUsed: utf8ByteLength(json)
-    });
-    await this.persistMeta(meta);
-    return { ok: true, status: { ...meta.status } };
-  }
-
-  private async reconcileSingleDriveFile(
-    meta: SyncLocalMeta,
-    primary: DriveFileMeta,
-    localData: LocalDataSnapshot,
-    now: number
-  ): Promise<SyncActionResult> {
-    const readRes = await this.drive!.readSyncFile(primary.id);
-    if (readRes.kind === 'not_found') {
-      const snapshot = extractSyncSnapshot(
-        localData.state,
-        localData.hasLocalPrompts ? localData.prompts : null,
-        meta.tombstones,
+      const mergedSnapshot = extractSyncSnapshot(
+        merged.state,
+        merged.prompts,
+        merged.tombstones,
         now,
         DRIVE_TOMBSTONES_BYTE_LIMIT
       );
-      const hash = computeSnapshotHash(snapshot);
-      const nextRev = meta.lastSyncedRev + 1;
-      const envelope: DriveSyncEnvelopeV1 = {
+      const hash = computeSnapshotHash(mergedSnapshot);
+
+      if (hash === remoteEnv.hash) {
+        meta.driveFileId = primary.id;
+        meta.driveLastModifiedTime = primary.modifiedTime;
+        meta.driveLastVersion = primary.version;
+        meta.lastSyncedRev = remoteEnv.rev;
+        meta.lastSyncedHash = remoteEnv.hash;
+        meta.lastSyncedAt = now;
+        meta.tombstones = mergedSnapshot.tombstones;
+        meta.status = this.buildStatus(meta, 'synced', {
+          lastSyncedAt: now,
+          bytesUsed: readRes.rawBytes
+        });
+        await this.persistMeta(meta);
+        return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
+      }
+
+      meta.tombstones = mergedSnapshot.tombstones;
+      await this.persistMeta(meta);
+
+      const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
+      const nextEnvelope: DriveSyncEnvelopeV1 = {
         v: 1,
         clientId: meta.clientId,
         rev: nextRev,
         updatedAt: now,
         hash,
-        snapshot
+        snapshot: mergedSnapshot
       };
-      const json = JSON.stringify(envelope);
-      const created = await this.drive!.createSyncFile(json);
-      meta.driveFileId = created.id;
-      meta.driveLastModifiedTime = created.modifiedTime;
-      meta.driveLastVersion = created.version;
-      meta.lastSyncedRev = nextRev;
-      meta.lastSyncedHash = hash;
-      meta.lastSyncedAt = now;
-      meta.tombstones = snapshot.tombstones;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: now,
-        bytesUsed: utf8ByteLength(json)
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
+      return {
+        kind: 'upload' as const,
+        json: JSON.stringify(nextEnvelope),
+        nextRev,
+        hash,
+        now
+      };
+    });
+
+    if (prepared.kind === 'done') {
+      return prepared.result;
     }
 
-    if (readRes.kind === 'corrupt') {
-      meta.status = this.buildStatus(meta, 'error', {
-        lastError: readRes.reason,
-        bytesUsed: meta.status.bytesUsed
-      });
-      await this.persistMeta(meta);
-      return { ok: false, error: readRes.reason, status: { ...meta.status } };
-    }
-
-    const parsed = parseDriveSyncEnvelope(readRes.content);
-    if (parsed.kind === 'invalid') {
-      meta.status = this.buildStatus(meta, 'error', {
-        lastError: parsed.reason,
-        bytesUsed: meta.status.bytesUsed
-      });
-      await this.persistMeta(meta);
-      return { ok: false, error: parsed.reason, status: { ...meta.status } };
-    }
-
-    const remoteEnv = parsed.envelope;
-    const merged = mergeSyncData(
-      localData.state,
-      localData.prompts,
-      meta.tombstones,
-      remoteEnv.snapshot,
-      now,
-      DRIVE_TOMBSTONES_BYTE_LIMIT
-    );
-    const writeState =
-      merged.stateChanged ||
-      (!localData.hasLocalProjects &&
-        (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
-    // 冷启动连接 Google Drive 时远端已有数据，必须落盘 PROMPTS_KEY 阻止生成重复默认提示词。
-    const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
-
-    if (writeState || writePrompts) {
-      await this.hooks.applyPulledData({
-        state: writeState ? merged.state : undefined,
-        prompts: writePrompts ? merged.prompts : undefined
-      });
-    }
-
-    const mergedSnapshot = extractSyncSnapshot(
-      merged.state,
-      merged.prompts,
-      merged.tombstones,
-      now,
-      DRIVE_TOMBSTONES_BYTE_LIMIT
-    );
-    const hash = computeSnapshotHash(mergedSnapshot);
-
-    if (hash === remoteEnv.hash) {
-      meta.driveFileId = primary.id;
-      meta.driveLastModifiedTime = primary.modifiedTime;
-      meta.driveLastVersion = primary.version;
-      meta.lastSyncedRev = remoteEnv.rev;
-      meta.lastSyncedHash = remoteEnv.hash;
-      meta.lastSyncedAt = now;
-      meta.tombstones = mergedSnapshot.tombstones;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: now,
-        bytesUsed: readRes.rawBytes
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
-    }
-
-    const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
-    const nextEnvelope: DriveSyncEnvelopeV1 = {
-      v: 1,
-      clientId: meta.clientId,
-      rev: nextRev,
-      updatedAt: now,
-      hash,
-      snapshot: mergedSnapshot
-    };
-    const json = JSON.stringify(nextEnvelope);
-    const patchRes = await this.drive!.updateSyncFile(primary.id, json);
+    const patchRes = await this.drive!.updateSyncFile(primary.id, prepared.json);
 
     let finalFileId = primary.id;
     let finalModifiedTime = patchRes.notFound ? undefined : patchRes.modifiedTime;
     let finalVersion = patchRes.notFound ? undefined : patchRes.version;
     if (patchRes.notFound) {
-      const created = await this.drive!.createSyncFile(json);
+      const created = await this.drive!.createSyncFile(prepared.json);
       finalFileId = created.id;
       finalModifiedTime = created.modifiedTime;
       finalVersion = created.version;
     }
 
-    meta.driveFileId = finalFileId;
-    meta.driveLastModifiedTime = finalModifiedTime;
-    meta.driveLastVersion = finalVersion;
-    meta.lastSyncedRev = nextRev;
-    meta.lastSyncedHash = hash;
-    meta.lastSyncedAt = now;
-    meta.tombstones = mergedSnapshot.tombstones;
-    meta.status = this.buildStatus(meta, 'synced', {
-      lastSyncedAt: now,
-      bytesUsed: utf8ByteLength(json)
+    return this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+      meta.driveFileId = finalFileId;
+      meta.driveLastModifiedTime = finalModifiedTime;
+      meta.driveLastVersion = finalVersion;
+      meta.lastSyncedRev = prepared.nextRev;
+      meta.lastSyncedHash = prepared.hash;
+      meta.lastSyncedAt = prepared.now;
+      meta.status = this.buildStatus(meta, 'synced', {
+        lastSyncedAt: prepared.now,
+        bytesUsed: utf8ByteLength(prepared.json)
+      });
+      await this.persistMeta(meta);
+      return { ok: true, status: { ...meta.status } };
     });
-    await this.persistMeta(meta);
-    return { ok: true, status: { ...meta.status } };
   }
 
   private async healDuplicateDriveFiles(
-    meta: SyncLocalMeta,
     files: DriveFileMeta[],
-    localData: LocalDataSnapshot,
-    now: number
+    generation: number
   ): Promise<SyncActionResult> {
     const primary = files[0];
     const duplicates = files.slice(1);
     const readResults = await Promise.all(files.map((file) => this.drive!.readSyncFile(file.id)));
+    if (this.isSyncStale(generation)) {
+      return { ok: true, status: await this.getStatus() };
+    }
 
     const validEnvelopes: DriveSyncEnvelopeV1[] = [];
     for (const readRes of readResults) {
@@ -975,76 +1223,94 @@ export class CloudSyncManager {
 
     if (validEnvelopes.length === 0) {
       const reason = 'Google Drive sync files are corrupted.';
-      meta.status = this.buildStatus(meta, 'error', {
-        lastError: reason,
-        bytesUsed: meta.status.bytesUsed
+      return this.hooks.runSerialized(async () => {
+        const meta = await this.ensureMetaLoaded();
+        if (this.isSyncStale(generation)) return { ok: false, error: reason, status: { ...meta.status } };
+        meta.status = this.buildStatus(meta, 'error', {
+          lastError: reason,
+          bytesUsed: meta.status.bytesUsed
+        });
+        await this.persistMeta(meta);
+        return { ok: false, error: reason, status: { ...meta.status } };
       });
-      await this.persistMeta(meta);
-      return { ok: false, error: reason, status: { ...meta.status } };
     }
 
-    let currentState = localData.state;
-    let currentPrompts = localData.prompts;
-    let currentTombstones = meta.tombstones;
-    let maxRemoteRev = meta.lastSyncedRev;
-    let anyStateChanged = false;
-    let anyPromptsChanged = false;
+    const prepared = await this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { kind: 'done' as const, status: { ...meta.status } };
+      const localData = await this.hooks.readRawLocalSnapshot();
+      const now = this.clockNow();
 
-    for (const envelope of validEnvelopes) {
-      maxRemoteRev = Math.max(maxRemoteRev, envelope.rev);
-      const merged = mergeSyncData(
+      let currentState = localData.state;
+      let currentPrompts = localData.prompts;
+      let currentTombstones = meta.tombstones;
+      let maxRemoteRev = meta.lastSyncedRev;
+      let anyStateChanged = false;
+      let anyPromptsChanged = false;
+
+      for (const envelope of validEnvelopes) {
+        maxRemoteRev = Math.max(maxRemoteRev, envelope.rev);
+        const merged = mergeSyncData(
+          currentState,
+          currentPrompts,
+          currentTombstones,
+          envelope.snapshot,
+          now,
+          DRIVE_TOMBSTONES_BYTE_LIMIT
+        );
+        currentState = merged.state;
+        currentPrompts = merged.prompts;
+        currentTombstones = merged.tombstones;
+        if (merged.stateChanged) anyStateChanged = true;
+        if (merged.promptsChanged) anyPromptsChanged = true;
+      }
+
+      const writeState =
+        anyStateChanged ||
+        (!localData.hasLocalProjects &&
+          (currentState.projects.length > 0 || Object.keys(currentState.chatIndex).length > 0));
+      const writePrompts = anyPromptsChanged || !localData.hasLocalPrompts;
+
+      if (writeState || writePrompts) {
+        await this.hooks.applyPulledData({
+          state: writeState ? currentState : undefined,
+          prompts: writePrompts ? currentPrompts : undefined
+        });
+      }
+
+      const mergedSnapshot = extractSyncSnapshot(
         currentState,
         currentPrompts,
         currentTombstones,
-        envelope.snapshot,
         now,
         DRIVE_TOMBSTONES_BYTE_LIMIT
       );
-      currentState = merged.state;
-      currentPrompts = merged.prompts;
-      currentTombstones = merged.tombstones;
-      if (merged.stateChanged) anyStateChanged = true;
-      if (merged.promptsChanged) anyPromptsChanged = true;
+      meta.tombstones = mergedSnapshot.tombstones;
+      await this.persistMeta(meta);
+
+      const hash = computeSnapshotHash(mergedSnapshot);
+      const nextRev = Math.max(meta.lastSyncedRev, maxRemoteRev) + 1;
+      const nextEnvelope: DriveSyncEnvelopeV1 = {
+        v: 1,
+        clientId: meta.clientId,
+        rev: nextRev,
+        updatedAt: now,
+        hash,
+        snapshot: mergedSnapshot
+      };
+      return { kind: 'upload' as const, json: JSON.stringify(nextEnvelope), nextRev, hash, now };
+    });
+
+    if (prepared.kind === 'done') {
+      return { ok: true, status: prepared.status };
     }
 
-    const writeState =
-      anyStateChanged ||
-      (!localData.hasLocalProjects &&
-        (currentState.projects.length > 0 || Object.keys(currentState.chatIndex).length > 0));
-    const writePrompts = anyPromptsChanged || !localData.hasLocalPrompts;
-
-    if (writeState || writePrompts) {
-      await this.hooks.applyPulledData({
-        state: writeState ? currentState : undefined,
-        prompts: writePrompts ? currentPrompts : undefined
-      });
-    }
-
-    const mergedSnapshot = extractSyncSnapshot(
-      currentState,
-      currentPrompts,
-      currentTombstones,
-      now,
-      DRIVE_TOMBSTONES_BYTE_LIMIT
-    );
-    const hash = computeSnapshotHash(mergedSnapshot);
-    const nextRev = Math.max(meta.lastSyncedRev, maxRemoteRev) + 1;
-    const nextEnvelope: DriveSyncEnvelopeV1 = {
-      v: 1,
-      clientId: meta.clientId,
-      rev: nextRev,
-      updatedAt: now,
-      hash,
-      snapshot: mergedSnapshot
-    };
-    const json = JSON.stringify(nextEnvelope);
-
-    const patchRes = await this.drive!.updateSyncFile(primary.id, json);
+    const patchRes = await this.drive!.updateSyncFile(primary.id, prepared.json);
     let finalFileId = primary.id;
     let finalModifiedTime = patchRes.notFound ? undefined : patchRes.modifiedTime;
     let finalVersion = patchRes.notFound ? undefined : patchRes.version;
     if (patchRes.notFound) {
-      const created = await this.drive!.createSyncFile(json);
+      const created = await this.drive!.createSyncFile(prepared.json);
       finalFileId = created.id;
       finalModifiedTime = created.modifiedTime;
       finalVersion = created.version;
@@ -1058,23 +1324,27 @@ export class CloudSyncManager {
       }
     }
 
-    meta.driveFileId = finalFileId;
-    meta.driveLastModifiedTime = finalModifiedTime;
-    meta.driveLastVersion = finalVersion;
-    meta.lastSyncedRev = nextRev;
-    meta.lastSyncedHash = hash;
-    meta.lastSyncedAt = now;
-    meta.tombstones = mergedSnapshot.tombstones;
-    meta.status = this.buildStatus(meta, 'synced', {
-      lastSyncedAt: now,
-      bytesUsed: utf8ByteLength(json)
+    return this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+      meta.driveFileId = finalFileId;
+      meta.driveLastModifiedTime = finalModifiedTime;
+      meta.driveLastVersion = finalVersion;
+      meta.lastSyncedRev = prepared.nextRev;
+      meta.lastSyncedHash = prepared.hash;
+      meta.lastSyncedAt = prepared.now;
+      meta.status = this.buildStatus(meta, 'synced', {
+        lastSyncedAt: prepared.now,
+        bytesUsed: utf8ByteLength(prepared.json)
+      });
+      await this.persistMeta(meta);
+      return { ok: true, status: { ...meta.status } };
     });
-    await this.persistMeta(meta);
-    return { ok: true, status: { ...meta.status } };
   }
 
   public dispose(): void {
     this.disposed = true;
+    this.pushQueued = false;
     this.cancelDebouncedPush();
   }
 }

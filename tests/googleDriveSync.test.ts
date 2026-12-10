@@ -693,6 +693,7 @@ test('3. Cross-browser sync: concurrent edits, commutative LWW tie-break, >100KB
   )!;
   await aside.service.handleMessage({ type: 'trackPromptUsage', id: bigPrompt0Id });
   await aside.service.handleMessage({ type: 'trackPromptUsage', id: bigPrompt0Id });
+  await aside.service.flushSync();
 
   const asideStatus = (await aside.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(asideStatus.state, 'synced');
@@ -705,6 +706,7 @@ test('3. Cross-browser sync: concurrent edits, commutative LWW tie-break, >100KB
     project: makeProject('p-chrome', 'Chrome Work', clock.now()),
     editing: false
   });
+  await chrome.service.flushSync();
 
   const chromeState = (await chrome.service.handleMessage({ type: 'getState' })).state!;
   const chromePrompts = (await chrome.service.handleMessage({ type: 'getPrompts' })).prompts!;
@@ -762,6 +764,7 @@ test('4. Delete, unassign, re-assign recovery, and restoreBackup propagate clean
     metadata: { conversationId: 'c1', title: 'Chat 1', lastUrl: 'https://gemini.google.com/app/c1' }
   });
   await deviceA.service.handleMessage({ type: 'savePrompt', prompt: { title: 'Temp Prompt', content: 'Body' } });
+  await deviceA.service.flushSync();
   await deviceB.service.handleMessage({ type: 'syncNow' });
 
   const promptsA = (await deviceA.service.handleMessage({ type: 'getPrompts' })).prompts!;
@@ -772,6 +775,7 @@ test('4. Delete, unassign, re-assign recovery, and restoreBackup propagate clean
   await deviceA.service.handleMessage({ type: 'moveChat', conversationId: 'c1', projectId: null });
   await deviceA.service.handleMessage({ type: 'deleteProject', projectId: 'p2' });
   await deviceA.service.handleMessage({ type: 'deletePrompt', id: tempPromptId });
+  await deviceA.service.flushSync();
 
   await deviceB.service.handleMessage({ type: 'syncNow' });
   let stateB = (await deviceB.service.handleMessage({ type: 'getState' })).state!;
@@ -783,6 +787,7 @@ test('4. Delete, unassign, re-assign recovery, and restoreBackup propagate clean
   // Re-assign c1 on Device B -> overrides tombstone and propagates back to Device A
   clock.tick(100);
   await deviceB.service.handleMessage({ type: 'moveChat', conversationId: 'c1', projectId: 'p1' });
+  await deviceB.service.flushSync();
   await deviceA.service.handleMessage({ type: 'syncNow' });
   const stateA = (await deviceA.service.handleMessage({ type: 'getState' })).state!;
   assert.equal(stateA.chatIndex['c1']?.projectId, 'p1');
@@ -877,6 +882,7 @@ test('5. Duplicate gemini-projects-sync-v1.json files self-heal into oldest file
     editing: false
   });
   assert.equal(pushRes.ok, true);
+  await device.service.flushSync();
   assert.equal(server.files.length, 1, 'Push after 404 must fall back to listing and recreate Drive file');
   const status = (await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(status.state, 'synced');
@@ -902,6 +908,7 @@ test('6. Token expiry & HTTP 401 silent renewal, auth_expired without unsolicite
     project: makeProject('p-renew', 'After Pre-Expiry Renewal', clock.now()),
     editing: false
   });
+  await device.service.flushSync();
   assert.equal(device.identity.interactiveCalls, 1, 'Must never open interactive popup on pre-expiry renewal');
   assert.equal(device.identity.silentCalls, 1, 'Should silently renew expiring token');
   assert.equal((await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus?.state, 'synced');
@@ -914,6 +921,7 @@ test('6. Token expiry & HTTP 401 silent renewal, auth_expired without unsolicite
     project: makeProject('p-401-ok', 'Recovered From 401', clock.now()),
     editing: false
   });
+  await device.service.flushSync();
   assert.equal(device.identity.interactiveCalls, 1, 'Must never open interactive popup on 401 retry');
   assert.equal(device.identity.silentCalls, 2, 'Should retry once with silent renewal after HTTP 401');
   assert.equal((await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus?.state, 'synced');
@@ -928,6 +936,7 @@ test('6. Token expiry & HTTP 401 silent renewal, auth_expired without unsolicite
     editing: false
   });
   assert.equal(localWriteRes.ok, true, 'Local mutation must succeed even when Drive auth expires');
+  await device.service.flushSync();
   assert.equal(device.identity.interactiveCalls, 1, 'Must NEVER open unsolicited interactive OAuth window');
   const expiredStatus = (await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(expiredStatus.state, 'auth_expired');
@@ -960,6 +969,7 @@ test('7. Disconnect pauses sync safely, reconnect union-merges edits, and legacy
     project: makeProject('p-shared', 'Shared', clock.tick(10)),
     editing: false
   });
+  await deviceA.service.flushSync();
 
   // Disconnect Device A -> clears token, sets enabled=false, keeps local & Drive data intact
   const discRes = await deviceA.service.handleMessage({ type: 'disconnectGoogleDrive' });
@@ -978,6 +988,7 @@ test('7. Disconnect pauses sync safely, reconnect union-merges edits, and legacy
     project: makeProject('p-while-disconnected', 'Offline Local Edit', clock.tick(50)),
     editing: false
   });
+  await deviceA.service.flushSync();
   assert.equal(server.totalRequests, reqsBeforeOfflineEdit, 'Disconnected edits must make 0 Drive calls');
 
   // Device B makes an edit to Drive while Device A is disconnected
@@ -986,6 +997,7 @@ test('7. Disconnect pauses sync safely, reconnect union-merges edits, and legacy
     project: makeProject('p-from-b', 'Remote B Edit', clock.tick(50)),
     editing: false
   });
+  await deviceB.service.flushSync();
 
   // Reconnect Device A -> union-merges both local offline edit and Device B's remote edit
   const reconRes = await deviceA.service.handleMessage({ type: 'connectGoogleDrive' });
@@ -1103,6 +1115,7 @@ test('8. syncIfStale throttles to 15s intervals, skips unchanged downloads, and 
     project: makeProject('p-from-focus', 'Pulled on Focus', clock.tick(100)),
     editing: false
   });
+  await deviceA.service.flushSync();
   clock.tick(16_000);
   await deviceB.service.handleMessage({ type: 'syncIfStale' });
   const stateB = (await deviceB.service.handleMessage({ type: 'getState' })).state!;
@@ -1220,6 +1233,7 @@ test('10. Real Drive fields=id,modifiedTime,version contract skips unchanged fil
     ).ok,
     true
   );
+  await deviceA.service.flushSync();
   const metaAfterUpdate = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
   assert.equal(metaAfterUpdate.driveLastModifiedTime, server.files[0].modifiedTime);
   assert.equal(metaAfterUpdate.driveLastVersion, '2');
@@ -1290,6 +1304,7 @@ test('11. Network resilience: request timeouts, 1x transient retries, and offlin
   });
   assert.equal(timeoutWriteRes.ok, true, 'Local write must complete without hanging on Drive timeout');
   assert.ok(timeoutWriteRes.state?.projects.some((p) => p.id === 'p-timeout'));
+  await device.service.flushSync();
   const timeoutStatus = (await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(timeoutStatus.state, 'error');
   assert.match(timeoutStatus.lastError ?? '', /timed out/i);
@@ -1382,6 +1397,7 @@ test('12. SW cold restart with slow Drive returns local state immediately and re
     ).ok,
     true
   );
+  await deviceA.service.flushSync();
 
   // Device B pushes a newer project while Device A is offline/before restart
   assert.equal((await deviceB.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
@@ -1395,6 +1411,7 @@ test('12. SW cold restart with slow Drive returns local state immediately and re
     ).ok,
     true
   );
+  await deviceB.service.flushSync();
 
   deviceA.restartSw();
   server.failNextRequests.push({ delayMs: 80 });
@@ -1441,6 +1458,7 @@ test('13. Backwards clock jump does not freeze syncIfStale and slow-clock chat r
     ).ok,
     true
   );
+  await deviceFast.service.flushSync();
   await deviceSlow.service.handleMessage({ type: 'syncNow' });
 
   assert.equal(
@@ -1453,6 +1471,7 @@ test('13. Backwards clock jump does not freeze syncIfStale and slow-clock chat r
     ).ok,
     true
   );
+  await deviceFast.service.flushSync();
   clockSlow.tick(-3_600_000); // system clock jumps backwards by 1 hour
   await deviceSlow.service.handleMessage({ type: 'syncIfStale' });
   const slowStateAfterJump = (await deviceSlow.service.handleMessage({ type: 'getState' })).state!;
@@ -1473,6 +1492,7 @@ test('13. Backwards clock jump does not freeze syncIfStale and slow-clock chat r
     }
   });
   const fastUpdatedAt = fastChatMove.state!.chatIndex['chat-skew'].updatedAt;
+  await deviceFast.service.flushSync();
 
   await deviceSlow.service.handleMessage({ type: 'syncNow' });
   const slowRename = await deviceSlow.service.handleMessage({
@@ -1531,6 +1551,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
     editing: false
   });
   assert.equal(preExpiryWrite.ok, true);
+  await device.service.flushSync();
   assert.equal(device.identity.silentCalls, 1);
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('prompt'), 'none');
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('login_hint'), 'sync-owner@example.com');
@@ -1546,6 +1567,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
     editing: false
   });
   assert.equal(retry401Write.ok, true);
+  await device.service.flushSync();
   assert.equal(device.identity.silentCalls, 2);
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('prompt'), 'none');
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('login_hint'), 'sync-owner@example.com');
@@ -1593,6 +1615,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
     project: makeProject('p-unbound-blocked', 'Should Not Sync Unbound', clock.now()),
     editing: false
   });
+  await device.service.flushSync();
   assert.equal(device.identity.silentCalls, silentBeforeUnbound, 'Unbound token must refuse silent renewal');
   assert.equal((await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus?.state, 'auth_expired');
   assert.equal(
@@ -1610,6 +1633,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
     project: makeProject('p-mismatch-blocked', 'Should Not Leak To Other Account', clock.now()),
     editing: false
   });
+  await device.service.flushSync();
   const mismatchStatus = (await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(mismatchStatus.state, 'auth_expired');
   assert.equal(device.local.data[DRIVE_AUTH_STORAGE_KEY], undefined, 'Mismatched token must be cleared');
@@ -1640,6 +1664,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
     ).ok,
     true
   );
+  await seedDevice.service.flushSync();
 
   const deviceA = createDriveDevice(server, clock);
   await deviceA.service.handleMessage({
@@ -1707,6 +1732,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
     ).ok,
     true
   );
+  await deviceB.service.flushSync();
 
   clock.tick(50);
   const restoreRemoteAware = await deviceA.service.handleMessage({
@@ -1794,6 +1820,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
     editing: false
   });
   assert.equal(pushAfterStaleHash.ok, true);
+  await deviceA.service.flushSync();
   const mergedAfterStale = (await deviceA.service.handleMessage({ type: 'getState' })).state!;
   assert.deepEqual(
     mergedAfterStale.projects.map((p) => p.id).sort(),
@@ -1858,6 +1885,7 @@ test('16. Default seed prompts: deterministic IDs prevent multi-device duplicate
     (await deviceA.service.handleMessage({ type: 'deletePrompt', id: 'seed-email-polish' })).ok,
     true
   );
+  await deviceA.service.flushSync();
 
   const deviceD = createDriveDevice(server, clock);
   const localD = (await deviceD.service.handleMessage({ type: 'getPrompts' })).prompts!;
@@ -2033,5 +2061,184 @@ test('17. Warm local read requests do not block behind slow in-flight Google Dri
 
   const moveResult = await pendingMove;
   assert.equal(moveResult.ok, true);
+  await device.service.flushSync();
   device.dispose();
+});
+
+// 18. Local mutations (upsertProject, savePrompt, deletePrompt, deleteProject) return immediately
+//     without waiting for slow Google Drive syncs and still coalesce & converge cleanly across devices
+test('18. Local project and prompt mutations return immediately during slow Drive sync and converge cleanly', async () => {
+  const clock = createClock();
+  const server = new MockGoogleDriveServer();
+  const deviceA = createDriveDevice(server, clock);
+  const deviceB = createDriveDevice(server, clock);
+
+  assert.equal((await deviceA.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+  assert.equal((await deviceB.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+
+  // Start a slow 180ms background syncIfStale on Device A
+  clock.tick(20_000);
+  server.failNextRequests.push({ delayMs: 180 }, { delayMs: 180 });
+  const slowPoll = deviceA.service.handleMessage({ type: 'syncIfStale' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // While slow Drive network is busy, create project, save prompt, and delete another project -> must all complete in < 50ms
+  const fastMutations = await Promise.race([
+    (async () => {
+      const p1 = await deviceA.service.handleMessage({
+        type: 'upsertProject',
+        project: makeProject('p-instant-1', 'Instant Project 1', clock.tick(10)),
+        editing: false
+      });
+      const p2 = await deviceA.service.handleMessage({
+        type: 'upsertProject',
+        project: makeProject('p-instant-2', 'Instant Project 2', clock.tick(10)),
+        editing: false
+      });
+      const pr = await deviceA.service.handleMessage({
+        type: 'savePrompt',
+        prompt: { title: 'Instant Prompt', content: 'Fast {{var}}' }
+      });
+      const del = await deviceA.service.handleMessage({
+        type: 'deleteProject',
+        projectId: 'p-instant-2'
+      });
+      return { p1, p2, pr, del };
+    })(),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 50))
+  ]);
+
+  assert.ok(fastMutations !== null, 'upsertProject/savePrompt/deleteProject must NOT block on slow Drive HTTP');
+  assert.equal(fastMutations.p1.ok, true);
+  assert.equal(fastMutations.p2.ok, true);
+  assert.equal(fastMutations.pr.ok, true);
+  assert.equal(fastMutations.del.ok, true);
+
+  await slowPoll;
+  await deviceA.service.flushSync();
+
+  // Device B syncs and receives the exact converged state (p-instant-1 + Instant Prompt, p-instant-2 tombstoned)
+  assert.equal((await deviceB.service.handleMessage({ type: 'syncNow' })).ok, true);
+  const stateB = (await deviceB.service.handleMessage({ type: 'getState' })).state!;
+  const promptsB = (await deviceB.service.handleMessage({ type: 'getPrompts' })).prompts!;
+  assert.deepEqual(stateB.projects.map((p) => p.id), ['p-instant-1']);
+  assert.ok(Object.values(promptsB.prompts).some((p) => p.title === 'Instant Prompt'));
+
+  deviceA.dispose();
+  deviceB.dispose();
+});
+
+// 19. Decoupled sync safety: concurrent edit during restoreBackup, getPrompts during initial connect, and storage-error push recovery
+test('19. Decoupled sync preserves edits during restoreBackup, avoids default seed leak on initial connect, and recovers push scheduling after storage errors', async () => {
+  const clock = createClock();
+  const server = new MockGoogleDriveServer();
+
+  // 19a. Project created while restoreBackup is fetching remote snapshot is preserved on top of restored backup (not silently wiped)
+  const devA = createDriveDevice(server, clock);
+  assert.equal((await devA.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+  await devA.service.handleMessage({
+    type: 'upsertProject',
+    project: makeProject('p-old', 'Old', clock.tick(10)),
+    editing: false
+  });
+  await devA.service.flushSync();
+
+  server.failNextRequests.push({ delayMs: 60 });
+  const restorePromise = devA.service.handleMessage({
+    type: 'restoreBackup',
+    data: {
+      version: 1,
+      exportedAt: new Date(clock.tick(10)).toISOString(),
+      projects: {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        projects: [makeProject('p-restored', 'Restored', 1000)],
+        chatIndex: {},
+        uiPrefs: { projectsCollapsed: false }
+      },
+      prompts: { version: 1, prompts: {} }
+    }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const concurrentWritePromise = devA.service.handleMessage({
+    type: 'upsertProject',
+    project: makeProject('p-during-restore', 'During Restore', clock.tick(10)),
+    editing: false
+  });
+
+  const [restoreRes, concurrentRes] = await Promise.all([restorePromise, concurrentWritePromise]);
+  assert.equal(restoreRes.ok, true);
+  assert.equal(concurrentRes.ok, true);
+  await devA.service.flushSync();
+
+  const devAState = (await devA.service.handleMessage({ type: 'getState' })).state!;
+  assert.deepEqual(devAState.projects.map((p) => p.id).sort(), ['p-during-restore', 'p-restored']);
+
+  // 19b. Opening prompt picker on a brand-new device during initial connectGoogleDrive waits for remote prompts instead of publishing defaults
+  const serverB = new MockGoogleDriveServer();
+  const snapWithCustomPrompt: SyncSnapshot = {
+    projects: [],
+    chats: [],
+    prompts: [{ id: 'custom-only', title: 'Custom Only', content: 'Body', createdAt: clock.now(), updatedAt: clock.now() }],
+    tombstones: createEmptyTombstones()
+  };
+  serverB.seedFile(
+    JSON.stringify({
+      v: 1,
+      clientId: 'remote-client',
+      rev: 1,
+      updatedAt: clock.now(),
+      hash: computeSnapshotHash(snapWithCustomPrompt),
+      snapshot: snapWithCustomPrompt
+    }),
+    clock.now()
+  );
+  const freshDev = createDriveDevice(serverB, clock);
+  serverB.failNextRequests.push({ delayMs: 60 });
+  const connectPromise = freshDev.service.handleMessage({ type: 'connectGoogleDrive' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const promptsDuringConnect = await freshDev.service.handleMessage({ type: 'getPrompts' });
+  await connectPromise;
+  assert.equal(promptsDuringConnect.ok, true);
+  assert.deepEqual(Object.keys(promptsDuringConnect.prompts!.prompts), ['custom-only']);
+  const finalRemotePrompts = (JSON.parse(serverB.files[0].content) as DriveSyncEnvelopeV1).snapshot.prompts;
+  assert.deepEqual(finalRemotePrompts.map((p) => p.id), ['custom-only']);
+
+  // 19c. Temporary storage.set failure during background sync metadata write must not wedge subsequent automatic pushes
+  const origSet = devA.local.set.bind(devA.local);
+  let remainingMetaFailures = 2;
+  devA.local.set = async (items) => {
+    if (remainingMetaFailures > 0 && Object.hasOwn(items, SYNC_LOCAL_META_KEY)) {
+      remainingMetaFailures -= 1;
+      throw new Error('QuotaExceededError');
+    }
+    return origSet(items);
+  };
+  assert.equal(
+    (await devA.service.handleMessage({
+      type: 'upsertProject',
+      project: makeProject('p-fail-meta', 'Meta Fails', clock.tick(10)),
+      editing: false
+    })).ok,
+    true
+  );
+  await devA.service.flushSync();
+  assert.equal(remainingMetaFailures, 0);
+
+  assert.equal(
+    (await devA.service.handleMessage({
+      type: 'upsertProject',
+      project: makeProject('p-after-recover', 'After Recover', clock.tick(10)),
+      editing: false
+    })).ok,
+    true
+  );
+  await devA.service.flushSync();
+  const driveAfterRecover = JSON.parse(server.files[0].content) as DriveSyncEnvelopeV1;
+  assert.ok(
+    driveAfterRecover.snapshot.projects.some((p) => p.id === 'p-after-recover'),
+    'Auto-upload must resume cleanly after temporary storage failure'
+  );
+
+  devA.dispose();
+  freshDev.dispose();
 });
