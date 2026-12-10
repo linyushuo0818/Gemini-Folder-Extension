@@ -2,6 +2,12 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.2
+
+- **Instant Project & Prompt Saves**: Decoupled local extension writes from Google Drive HTTP sync so creating or editing projects and prompts finishes immediately while background sync coalesces and reconciles safely across devices.
+- **Interaction & UI Polish**: Stabilized Prompt Library height during search filtering, wired Cancel/`×` to the unsaved-draft guard, added `{{variable}}` highlight preview and shortcut hints, improved icon/color contrast in the New Project dialog, completed **Move to Project → New Project** auto-assignment with an **Undo** toast, strengthened project delete confirmation with `Chats stay in Gemini` reassurance, and refined response folding with an unmasked **Expand response** pill, bottom-right collapse control on tall responses, keyboard focus handoff, and a live **Response folding** toggle in the Projects `⋮` menu.
+- **Gentle In-App Rating Prompt & Edge Support**: Added a local-only in-app rating prompt card across all 9 locales (routing to Chrome Web Store or Microsoft Edge Add-ons) with refined multi-locale store metadata.
+
 ## v3.1.1
 
 - **Kubai Hover Icon Motion & Global `Icon motion` Toggle**: Added authentic Kubai Icons hover animations across all 30 project icons in all 3 styles (`Outline`, `Solid`, `Duotone` — 90 animated icons) on both sidebar project rows and the modal icon picker, paired with a local-only **Icon motion** toggle switch at the bottom of the Projects `⋮` menu (`default: on`) that syncs live across tabs and respects `prefers-reduced-motion`.
