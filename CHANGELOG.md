@@ -2,6 +2,13 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.3
+
+- Create projects from the Projects header. The heading now follows Gemini’s sidebar typography and spacing, and two-tone icons have stronger contrast.
+- Both Move to Project menus show pinned projects first with the same pin icons and order as the sidebar.
+- Large project lists render chats on demand and reuse existing rows when switching chats.
+- Google Drive status updates preserve menu controls. Opening help keeps the menu in place and lets you scroll inside it on smaller screens.
+
 ## v3.1.2
 
 - **Instant Project & Prompt Saves**: Decoupled local extension writes from Google Drive HTTP sync so creating or editing projects and prompts finishes immediately while background sync coalesces and reconciles safely across devices.
