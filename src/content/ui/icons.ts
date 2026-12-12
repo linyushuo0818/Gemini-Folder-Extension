@@ -108,7 +108,9 @@ export function renderIconSvg(
       break;
     }
     default: {
-      const duotone = DUOTONE_PROJECT_ICONS[option.id].replace(/__K__/g, `gp-duotone-${maskId}`);
+      const duotone = DUOTONE_PROJECT_ICONS[option.id]
+        .replace(/__K__/g, `gp-duotone-${maskId}`)
+        .replaceAll('opacity=".4"', 'opacity=".56"');
       shape = `<g data-gp-icon-duotone transform="scale(1.5)">${duotone}</g>`;
     }
   }

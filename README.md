@@ -25,7 +25,8 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 ## Key Features
 
-- Create project folders in the Gemini sidebar
+- Choose **New Project** for your first folder. After that, use **+** next to **Projects**, even when the list is collapsed. Hover over **+** or focus it with the keyboard to see **New Project**.
+- Enter a name and press Enter to create a project, or choose a color, style, and icon directly in the same dialog before saving.
 - Move existing chats into projects (via menu or drag-and-drop)
 - Remove chats from a project while keeping them in Gemini
 - See when a project chat is missing because it was deleted from Gemini history on another device

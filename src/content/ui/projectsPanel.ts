@@ -957,6 +957,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       :host(.dark) {
         --gp-fg: #e3e3e3;
+        --gp-tooltip-text: #1f1f1f;
         --gp-fg-muted: #bdc1c6;
         --gp-section: rgba(255, 255, 255, 0.62);
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
@@ -1020,6 +1021,33 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         opacity: 0.72;
         transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
         flex-shrink: 0;
+      }
+
+      .gp-create {
+        padding: 0;
+        margin-right: 0;
+        opacity: 1;
+      }
+
+      .gp-create::after {
+        content: attr(aria-label);
+        position: absolute;
+        right: calc(100% + 4px);
+        z-index: 1;
+        padding: 5px 9px;
+        border-radius: 6px;
+        background: var(--gp-fg);
+        color: var(--gp-tooltip-text, white);
+        font: 500 12px/16px var(--gp-font);
+        white-space: nowrap;
+        pointer-events: none;
+        visibility: hidden;
+      }
+
+      .gp-create:hover::after,
+      .gp-create:focus-visible::after {
+        visibility: visible;
+        transition: visibility 0s 300ms;
       }
 
       .gp-header-menu svg {
@@ -1463,8 +1491,9 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
   return 'Synced';
 }
 
-function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus): string {
+export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
+  const hasProjects = state.projects.length > 0;
   const chevronSvg = renderUiIcon('chevronDown', 18);
   const warningTitle = getSyncWarningTitle(syncStatus);
 
@@ -1476,6 +1505,11 @@ function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus): str
           <span>Projects</span>
           <span class="gp-chevron">${chevronSvg}</span>
         </div>
+        ${hasProjects ? `
+          <button class="gp-header-menu gp-create" type="button" data-gp-action="new-project" aria-label="New Project">
+            ${renderUiIcon('plus', 18)}
+          </button>
+        ` : ''}
         <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
           ${renderUiIcon('moreVertical', 18)}
           <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
@@ -1485,10 +1519,12 @@ function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus): str
       <!-- Collapsible Container -->
       <div class="gp-list-container ${collapsed ? 'collapsed' : ''}" data-gp-list-container>
         <div class="gp-list-content">
-          <div class="gp-row gp-new" data-gp-action="new-project" role="button" tabindex="0">
-            <span class="gp-icon">${renderUiIcon('plus', 20)}</span>
-            <span class="gp-label">New Project</span>
-          </div>
+          ${hasProjects ? '' : `
+            <div class="gp-row gp-new" data-gp-action="new-project" role="button" tabindex="0">
+              <span class="gp-icon">${renderUiIcon('plus', 20)}</span>
+              <span class="gp-label">New Project</span>
+            </div>
+          `}
           ${renderProjectsSection(
     state.projects,
     state.chatIndex,

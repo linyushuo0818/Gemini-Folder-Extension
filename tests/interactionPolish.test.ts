@@ -9,7 +9,9 @@ import {
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
-import type { ChatRef, Project } from '../src/shared/types';
+import { buildPanelMarkup } from '../src/content/ui/projectsPanel';
+import { createDefaultSyncStatus } from '../src/shared/sync';
+import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
 const LEFT_SUBMENU = { left: 20, top: 100, right: 240, bottom: 320 };
@@ -175,4 +177,32 @@ test('tokenizePromptPreview splits {{placeholder}} variables safely without trea
   );
 
   assert.deepEqual(tokenizePromptPreview('   \n\t  '), []);
+});
+
+test('project creation moves from the empty list to the persistent header', () => {
+  const state: RuntimeState = {
+    projects: [],
+    chatIndex: new Map(),
+    expandedProjectIds: new Set(),
+    nativeConversationIds: new Set(),
+    nativeChatsReady: true,
+    activeConversationId: null,
+    ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const status = createDefaultSyncStatus();
+  const empty = buildPanelMarkup(state, status);
+  assert.equal(empty.match(/data-gp-action="new-project"/g)?.length, 1);
+  assert.match(empty, /data-gp-list-container[^]*data-gp-action="new-project"[^]*>New Project</);
+
+  state.projects.push({
+    id: 'writing', name: 'Writing', icon: 'default', iconStyle: 'duotone',
+    isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 0
+  });
+  for (const collapsed of [false, true]) {
+    state.uiPrefs.projectsCollapsed = collapsed;
+    const markup = buildPanelMarkup(state, status);
+    assert.equal(markup.match(/data-gp-action="new-project"/g)?.length, 1);
+    assert.match(markup, /<button [^>]*data-gp-action="new-project"[^>]*aria-label="New Project"[^]*data-gp-list-container/);
+  }
 });
