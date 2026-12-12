@@ -2,6 +2,11 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.4
+
+- Reduced sidebar indentation so chat titles have more room. Vertical guides line up with project icons, and chat dots line up with project names.
+- Aligned the right edges of project and chat hover backgrounds and centered both three-dot menus on the same vertical line.
+
 ## v3.1.3
 
 - Create projects from the Projects header. The heading now follows Gemini’s sidebar typography and spacing, and two-tone icons have stronger contrast.

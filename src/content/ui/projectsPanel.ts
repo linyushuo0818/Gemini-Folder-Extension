@@ -1367,7 +1367,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-chat-row {
         height: 32px;
         padding: 0 8px 0 12px;
-        margin: 0;
+        margin: 0 2px 0 0;
         display: flex;
         align-items: center;
         text-decoration: none;
@@ -1479,7 +1479,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         cursor: pointer;
         opacity: 0;
         transition: background 0.15s ease, opacity 0.15s ease;
-        margin-right: -6px; /* Scaled margin (-8px * 0.75 = -6px) */
+        margin-right: -4px;
         flex-shrink: 0;
       }
       /* 视觉保持 24px 克制尺寸，透明热区扩展至 32px 以对齐行高（菲茨定律）。 */
