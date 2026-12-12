@@ -10,6 +10,7 @@ import { renderUiIcon, UiIconName } from './uiIcons';
 import { showSurface, hideSurface, setSurfaceOrigin, installMotionStyles, shouldAnimateMotion, isKeyboardInput, MOTION_EASE } from './motion';
 import { createSubmenuIntent } from './submenuIntent';
 import { NativeChatAction } from '../dom/nativeChatActions';
+import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from './projectList';
 import { PROJECT_ICON_STYLE_CSS } from './projectIconStyle';
 import { bindProjectIconMotion } from './projectIconMotion';
 import { PANEL_TITLE_TYPOGRAPHY } from './typography';
@@ -215,7 +216,11 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           }
         } else {
           element = previous.element;
-          if (previous.chatKey !== row.chatKey) updateProjectChats(element, row, animate);
+          if (previous.chatKey !== row.chatKey) {
+            updateProjectChats(element, row, animate);
+          } else if (previous.activeIndex !== row.activeIndex) {
+            updateActiveChat(element, row, previous.activeIndex);
+          }
         }
         if (element !== cursor) list.insertBefore(element, cursor);
         cursor = element.nextElementSibling;
@@ -856,44 +861,65 @@ function prepareProjectRows(state: RuntimeState) {
     else groups.set(chat.projectId, [chat]);
   }
 
-  const sorted = [...state.projects].sort((a, b) =>
-    Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
-  );
-  return sorted.map(project => {
+  return sortedProjects(state.projects).map(project => {
     const group = groups.get(project.id) ?? [];
     const pinned = project.isPinned === true;
     const count = group.length;
     const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
     const chats = state.expandedProjectIds.has(project.id)
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
-          const isActive = chat.conversationId === state.activeConversationId;
-          const isMissing = state.nativeChatsReady && !isActive && !state.nativeConversationIds.has(chat.conversationId);
-          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, isActive, isMissing };
+          const absent = state.nativeChatsReady && !state.nativeConversationIds.has(chat.conversationId);
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent };
         })
       : null;
-    return { project, pinned, count, headerKey, chats, chatKey: chats && JSON.stringify(chats) };
+    const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
+    return { project, pinned, count, headerKey, chats, activeIndex, chatKey: chats && JSON.stringify(chats) };
   });
 }
 
 type ProjectRow = ReturnType<typeof prepareProjectRows>[number];
 
-type RenderedProject = Pick<ProjectRow, 'pinned' | 'headerKey' | 'chatKey'> & { element: HTMLElement };
+type RenderedProject = Pick<ProjectRow, 'pinned' | 'headerKey' | 'chatKey' | 'activeIndex'> & { element: HTMLElement };
 
-function snapshotProject({ pinned, headerKey, chatKey }: ProjectRow, element: HTMLElement): RenderedProject {
-  return { pinned, headerKey, chatKey, element };
+function snapshotProject({ pinned, headerKey, chatKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
+  return { pinned, headerKey, chatKey, activeIndex, element };
 }
 
-function renderChatRows({ project, chats }: ProjectRow): string {
+const MISSING_CHAT_TITLE = 'Not in currently loaded history — click to open';
+const MISSING_CHAT_BADGE = '<span class="gp-chat-missing">Missing</span>';
+
+function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
+  const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
+  for (const index of [previousIndex, row.activeIndex]) {
+    if (index < 0) continue;
+    const item = items[index];
+    const active = index === row.activeIndex;
+    item.classList.toggle('active', active);
+    if (!row.chats?.[index].absent) continue;
+    const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link')!;
+    item.classList.toggle('missing', !active);
+    if (active) {
+      link.removeAttribute('title');
+      link.querySelector('.gp-chat-missing')?.remove();
+    } else {
+      link.title = MISSING_CHAT_TITLE;
+      link.insertAdjacentHTML('beforeend', MISSING_CHAT_BADGE);
+    }
+  }
+}
+
+function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
   if (!chats) return '';
   if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
-  return chats.map(chat => {
-    const { isActive, isMissing } = chat;
+  return chats.map((chat, index) => {
+    const isActive = index === activeIndex;
+    const isMissing = !isActive && chat.absent;
     return `
       <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? 'title="Not in currently loaded history — click to open"' : ''}>
+        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? `title="${MISSING_CHAT_TITLE}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
           <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
-          ${isMissing ? '<span class="gp-chat-missing">Missing</span>' : ''}
+          ${isMissing ? MISSING_CHAT_BADGE : ''}
         </a>
         <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
       </div>
@@ -933,7 +959,7 @@ function renderProjectRow(row: ProjectRow): string {
       <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
         <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
         <span class="gp-label">${escapeHtml(project.name)}</span>
-        ${project.isPinned ? `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderProjectActionIcon('pin')}</span>` : ''}
+        ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
           <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
@@ -2046,6 +2072,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         border-radius: var(--gp-radius-menu);
         corner-shape: var(--gp-corner-shape);
       }
+      .gp-section-menu [hidden] { display: none; }
       .gp-section-menu-list {
         display: flex;
         flex-direction: column;
@@ -2297,6 +2324,7 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         padding: 0 12px;
         font-size: 14px;
       }
+      ${MOVE_PIN_CSS}
       .gp-submenu .gp-menu-item svg {
         width: 18px;
         height: 18px;
@@ -2710,94 +2738,27 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
   }
 
-  function renderItems(preserveFocusAction?: string | null) {
-    const warningTitle = getSyncWarningTitle(status);
-    const helpToggleMarkup = `
-      <button type="button" class="gp-sync-help-btn${helpExpanded ? ' active' : ''}" data-gp-section-action="toggle-sync-help" aria-label="About Google Drive sync" aria-expanded="${helpExpanded ? 'true' : 'false'}">
-        ${renderUiIcon('helpCircle', 16)}
-      </button>
-    `;
-    const helpCollapseMarkup = `
-      <div class="gp-sync-help-collapse${helpExpanded ? ' open' : ''}" aria-hidden="${helpExpanded ? 'false' : 'true'}">
-        <div class="gp-sync-help-inner">
-          <div class="gp-sync-help-card">${escapeHtml(getSyncHelpText())}</div>
-        </div>
-      </div>
-    `;
-
-    let syncSectionMarkup = '';
-    if (status.enabled) {
-      const isExpired = status.state === 'auth_expired';
-      const hasDriveWarning = isExpired || status.state === 'error';
-      const driveMeta = connectingDrive
-        ? 'Reconnecting…'
-        : formatDriveStatusLabel(status);
-      const primaryActionDisabled = busy || status.state === 'syncing' || !status.available;
-      syncSectionMarkup = `
+  function renderItems() {
+    menu.innerHTML = `
+      <div class="gp-section-menu-list">
         <div class="gp-sync-row-wrap">
-          ${isExpired ? `
-            <button type="button" role="menuitem" class="gp-menu-item gp-sync-row" data-gp-section-action="drive-header"${primaryActionDisabled ? ' disabled' : ''}${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
-              ${renderUiIcon('googleDrive', 18)}
-              <span class="gp-sync-copy">
-                <span class="gp-sync-title">Google Drive</span>
-                <span class="gp-sync-meta">${escapeHtml(driveMeta)}</span>
-              </span>
-              <span class="gp-drive-status-dot${hasDriveWarning ? ' warn' : ''}" aria-hidden="true"></span>
-            </button>
-          ` : `
-            <div class="gp-sync-header"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
-              ${renderUiIcon('googleDrive', 18)}
-              <span class="gp-sync-copy">
-                <span class="gp-sync-title">Google Drive</span>
-                <span class="gp-sync-meta">${escapeHtml(driveMeta)}</span>
-              </span>
-              <span class="gp-drive-status-dot${hasDriveWarning ? ' warn' : ''}" aria-hidden="true"></span>
-            </div>
-          `}
-          ${helpToggleMarkup}
+          <button type="button" class="gp-sync-help-btn" data-gp-section-action="toggle-sync-help" aria-label="About Google Drive sync" aria-expanded="false">
+            ${renderUiIcon('helpCircle', 16)}
+          </button>
         </div>
-        ${helpCollapseMarkup}
-        ${isExpired ? `
-          <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="reconnect-drive"${primaryActionDisabled ? ' disabled' : ''}>
-            ${renderUiIcon('refreshCw', 18)}
-            <span>${connectingDrive ? 'Reconnecting…' : 'Reconnect'}</span>
-          </button>
-        ` : `
-          <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="sync-now"${primaryActionDisabled ? ' disabled' : ''}>
-            ${renderUiIcon('refreshCw', 18)}
-            <span>${status.state === 'syncing' ? 'Syncing…' : 'Sync now'}</span>
-          </button>
-        `}
-        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="disconnect-drive"${busy ? ' disabled' : ''}>
+        <div class="gp-sync-help-collapse" aria-hidden="true">
+          <div class="gp-sync-help-inner">
+            <div class="gp-sync-help-card"></div>
+          </div>
+        </div>
+        <button type="button" role="menuitem" class="gp-menu-item gp-drive-action">
+          ${renderUiIcon('refreshCw', 18)}
+          <span></span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="disconnect-drive">
           ${renderUiIcon('logOut', 18)}
           <span>Disconnect</span>
         </button>
-      `;
-    } else {
-      const connectMeta = !status.available
-        ? 'Unavailable'
-        : connectingDrive
-          ? 'Connecting…'
-          : 'Connect';
-      const connectDisabled = busy || !status.available;
-      syncSectionMarkup = `
-        <div class="gp-sync-row-wrap">
-          <button type="button" role="menuitem" class="gp-menu-item gp-sync-row" data-gp-section-action="connect-drive"${connectDisabled ? ' disabled' : ''}>
-            ${renderUiIcon('googleDrive', 18)}
-            <span class="gp-sync-copy">
-              <span class="gp-sync-title">Google Drive</span>
-              <span class="gp-sync-meta">${escapeHtml(connectMeta)}</span>
-            </span>
-          </button>
-          ${helpToggleMarkup}
-        </div>
-        ${helpCollapseMarkup}
-      `;
-    }
-
-    menu.innerHTML = `
-      <div class="gp-section-menu-list">
-        ${syncSectionMarkup}
         <div class="gp-menu-divider" role="separator"></div>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="backup">
           ${renderUiIcon('download', 18)}
@@ -2825,10 +2786,62 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       </div>
     `;
 
-    if (preserveFocusAction) {
-      const target = menu.querySelector<HTMLButtonElement>(`[data-gp-section-action="${preserveFocusAction}"]:not(:disabled)`);
-      target?.focus({ preventScroll: true });
+    updateDriveControls();
+  }
+
+  function updateDriveControls() {
+    const expired = status.enabled && status.state === 'auth_expired';
+    const clickable = !status.enabled || expired;
+    const disabled = busy || !status.available || status.state === 'syncing';
+    const warning = getSyncWarningTitle(status);
+    const wrap = menu.querySelector<HTMLElement>('.gp-sync-row-wrap')!;
+    let header = wrap.querySelector<HTMLElement>('.gp-sync-header, .gp-sync-row');
+    if (!header || (header instanceof HTMLButtonElement) !== clickable) {
+      header?.remove();
+      header = document.createElement(clickable ? 'button' : 'div');
+      header.className = clickable ? 'gp-menu-item gp-sync-row' : 'gp-sync-header';
+      if (header instanceof HTMLButtonElement) {
+        header.type = 'button';
+        header.setAttribute('role', 'menuitem');
+      }
+      header.innerHTML = `
+        ${renderUiIcon('googleDrive', 18)}
+        <span class="gp-sync-copy">
+          <span class="gp-sync-title">Google Drive</span>
+          <span class="gp-sync-meta"></span>
+        </span>
+        <span class="gp-drive-status-dot" aria-hidden="true"></span>
+      `;
+      wrap.prepend(header);
     }
+    if (header instanceof HTMLButtonElement) {
+      header.dataset.gpSectionAction = expired ? 'drive-header' : 'connect-drive';
+      header.disabled = disabled;
+    }
+    if (warning) header.title = warning;
+    else header.removeAttribute('title');
+    const dot = header.querySelector<HTMLElement>('.gp-drive-status-dot')!;
+    dot.hidden = !status.enabled;
+    dot.classList.toggle('warn', warning !== null);
+    const meta = header.querySelector<HTMLElement>('.gp-sync-meta')!;
+    let label = status.enabled ? formatDriveStatusLabel(status) : status.available ? 'Connect' : 'Unavailable';
+    if (connectingDrive) label = status.enabled ? 'Reconnecting…' : 'Connecting…';
+    if (meta.textContent !== label) meta.textContent = label;
+    const help = menu.querySelector<HTMLElement>('.gp-sync-help-card')!;
+    if (help.textContent !== getSyncHelpText()) help.textContent = getSyncHelpText();
+
+    const action = menu.querySelector<HTMLButtonElement>('.gp-drive-action')!;
+    action.hidden = !status.enabled;
+    action.disabled = disabled;
+    action.dataset.gpSectionAction = expired ? 'reconnect-drive' : 'sync-now';
+    const text = action.querySelector('span')!;
+    const actionLabel = expired
+      ? (connectingDrive ? 'Reconnecting…' : 'Reconnect')
+      : (status.state === 'syncing' ? 'Syncing…' : 'Sync now');
+    if (text.textContent !== actionLabel) text.textContent = actionLabel;
+    const disconnect = menu.querySelector<HTMLButtonElement>('[data-gp-section-action="disconnect-drive"]')!;
+    disconnect.hidden = !status.enabled;
+    disconnect.disabled = busy;
   }
 
   function positionMenu(anchorRect: DOMRect) {
@@ -2856,7 +2869,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     renderItems();
     showSurface(menu, 'menu', 'block', () => positionMenu(anchorRect));
     if (nextCallbacks.openedByKeyboard) {
-      menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+      menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({ preventScroll: true });
     } else {
       menu.focus({ preventScroll: true });
     }
@@ -2864,10 +2877,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
 
   function update(nextStatus: CloudSyncStatus) {
     status = nextStatus;
-    if (!isOpen()) return;
-    const active = (layer.getRootNode() as ShadowRoot).activeElement as HTMLElement | null;
-    const focusAction = active?.dataset?.gpSectionAction ?? null;
-    renderItems(focusAction);
+    if (isOpen()) updateDriveControls();
   }
 
   function close(restoreFocus = false) {
@@ -2902,7 +2912,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       if (busy || !status.available || !status.enabled) return;
       const activeCallbacks = callbacks;
       busy = true;
-      renderItems(action);
+      updateDriveControls();
       try {
         await activeCallbacks.onSyncNow();
         close(true);
@@ -2910,7 +2920,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         activeCallbacks.onSyncError(error);
       } finally {
         busy = false;
-        if (isOpen()) renderItems(action);
+        if (isOpen()) updateDriveControls();
       }
       return;
     }
@@ -2924,7 +2934,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       const activeCallbacks = callbacks;
       busy = true;
       connectingDrive = true;
-      renderItems(action);
+      updateDriveControls();
       try {
         await activeCallbacks.onConnectGoogleDrive();
         if (isOpen()) close(true);
@@ -2933,7 +2943,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       } finally {
         busy = false;
         connectingDrive = false;
-        if (isOpen()) renderItems(action);
+        if (isOpen()) updateDriveControls();
       }
       return;
     }
@@ -2942,7 +2952,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       if (busy) return;
       const activeCallbacks = callbacks;
       busy = true;
-      renderItems('disconnect-drive');
+      updateDriveControls();
       try {
         await activeCallbacks.onDisconnectGoogleDrive();
         if (isOpen()) close(true);
@@ -2950,7 +2960,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         activeCallbacks.onSyncError(error);
       } finally {
         busy = false;
-        if (isOpen()) renderItems();
+        if (isOpen()) updateDriveControls();
       }
       return;
     }
@@ -3052,7 +3062,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     const anchorRect = anchor.getBoundingClientRect();
 
     // 获取其他项目列表（排除当前项目）
-    const otherProjects = getProjects().filter(p => p.id !== projectId);
+    const otherProjects = sortedProjects(getProjects()).filter(p => p.id !== projectId);
 
     const nativeActionsMarkup = nextCallbacks.hasNativeActions ? `
       <div class="gp-menu-divider" role="separator"></div>
@@ -3086,6 +3096,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
             <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="move" data-gp-target-project="${escapeAttr(p.id)}">
               ${renderIconSvg(p.icon, p.iconStyle, p.color)}
               <span>${escapeHtml(p.name)}</span>
+              ${renderProjectPin(p)}
             </button>
           `).join('')}
         </div>

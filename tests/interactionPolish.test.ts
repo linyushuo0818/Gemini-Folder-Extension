@@ -9,6 +9,7 @@ import {
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
+import { renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
@@ -249,4 +250,18 @@ test('Drive help uses remaining space below the initial menu position', () => {
   assert.deepEqual(getSectionMenuBounds(anchor, 317, 900), { top: 344, maxHeight: 548 });
   assert.deepEqual(getSectionMenuBounds(anchor, 317, 640), { top: 8, maxHeight: 624 });
   assert.deepEqual(getSectionMenuBounds({ top: 500, bottom: 528 }, 317, 720), { top: 177, maxHeight: 535 });
+});
+
+test('project lists pin in sort order and restore the original order after unpinning', () => {
+  const projects: Project[] = [3, 1, 4, 2].map(sortIndex => ({
+    id: String(sortIndex), name: String(sortIndex), icon: 'default', iconStyle: 'duotone',
+    isPinned: sortIndex > 2, createdAt: 1, updatedAt: 1, sortIndex
+  }));
+  const sorted = sortedProjects(projects);
+  assert.deepEqual(sorted.map(project => project.id), ['3', '4', '1', '2']);
+  assert.deepEqual(projects.map(project => project.id), ['3', '1', '4', '2']);
+  assert.match(renderProjectPin(sorted[0]), /aria-label="Pinned project"/);
+  projects[0].isPinned = false;
+  assert.equal(renderProjectPin(projects[0]), '');
+  assert.deepEqual(sortedProjects(projects).map(project => project.id), ['4', '1', '2', '3']);
 });

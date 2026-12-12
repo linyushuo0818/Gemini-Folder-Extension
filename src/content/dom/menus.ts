@@ -10,6 +10,7 @@ import {
   getConversationId,
   getConversationIdFromChatRow
 } from './anchors';
+import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../ui/projectList';
 import { renderIconSvg } from '../ui/icons';
 import { renderUiIcon } from '../ui/uiIcons';
 import { CONTINUOUS_CORNER_SHAPE, MENU_ITEM_RADIUS, PILL_RADIUS } from '../ui/radii';
@@ -180,7 +181,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     const layer = options.overlayShadow.getElementById('gp-overlay-layer') ?? options.overlayShadow;
     layer.appendChild(menu);
 
-    function addAction(label: string, icon: string, action: () => void) {
+    function addAction(label: string, icon: string, action: () => void, project?: Project) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'gp-move-item';
@@ -189,6 +190,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       const text = document.createElement('span');
       text.textContent = label;
       button.appendChild(text);
+      if (project) button.insertAdjacentHTML('beforeend', renderProjectPin(project));
       button.onclick = () => {
         const currentNativeMenu = nativeMenu;
         const nativeButton = kebab;
@@ -201,10 +203,10 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
 
     addAction('New Project', renderIconSvg('default'), () => options.onCreateProject(conversationId));
     const current = options.getChatProjectId(conversationId);
-    for (const project of options.getProjects()) {
+    for (const project of sortedProjects(options.getProjects())) {
       if (project.id === current) continue;
       addAction(project.name, renderIconSvg(project.icon, project.iconStyle, project.color),
-        () => options.onMoveChat(conversationId, project.id));
+        () => options.onMoveChat(conversationId, project.id), project);
     }
     if (current) addAction('Remove from Project', '', () => options.onMoveChat(conversationId, null));
 
@@ -809,6 +811,7 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       pointer-events: auto;
       z-index: 2147483647;
     }
+    ${MOVE_PIN_CSS}
     .gp-move-item {
       display: flex;
       align-items: center;
