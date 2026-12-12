@@ -980,10 +980,12 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         pointer-events: auto;
         position: relative;
         isolation: isolate;
-        padding-top: 8px;
       }
 
-      #gp-panel-root { font-family: var(--gp-font); }
+      #gp-panel-root {
+        font-family: var(--gp-font);
+        padding-bottom: 12px;
+      }
 
       :host(.dark) {
         --gp-fg: #e3e3e3;
@@ -1008,10 +1010,22 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       }
 
       .gp-header {
+        color: var(--lumi-sys-color--on-surface-variant, var(--gp-section));
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 4px;
+      }
+
+      .gp-title, .gp-label {
+        font-family: var(--gp-font);
+        font-size: var(--gem-sys-typography-type-scale--body-s-font-size, 13px);
+        font-weight: var(--gem-sys-typography-type-scale--body-s-font-weight, 400);
+        line-height: var(--gem-sys-typography-type-scale--body-s-line-height, 17px);
+        font-variation-settings: "ROND" 0, "slnt" 0,
+          var(--gem-sys-typography-type-scale--body-s-font-width, "wdth" 92),
+          var(--gem-sys-typography-type-scale--body-s-font-wght, "wght" 400);
+        -webkit-font-smoothing: antialiased;
       }
 
       .gp-title {
@@ -1020,15 +1034,12 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         display: flex;
         align-items: center;
         justify-content: flex-start;
-        gap: 6px;
+        gap: 4px;
         margin: 0;
-        padding: 0 8px 0 14px;
+        padding: 0 8px 0 16px;
         height: 32px;
-        color: var(--gp-section);
-        font-family: var(--gp-font);
-        font-size: 13px;
-        font-weight: 400;
-        line-height: 17px;
+        color: inherit;
+        white-space: nowrap;
         cursor: pointer;
         user-select: none;
         border-radius: var(--gp-radius-pill);
@@ -1039,24 +1050,22 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         position: relative;
         width: 28px;
         height: 28px;
-        margin-right: 2px;
+        margin-right: 4px;
         border-radius: var(--gp-radius-circle);
         border: none;
         background: transparent;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: var(--gp-section);
+        color: inherit;
         cursor: pointer;
-        opacity: 0.72;
-        transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+        transition: background 0.15s ease, color 0.15s ease;
         flex-shrink: 0;
       }
 
       .gp-create {
         padding: 0;
         margin-right: 0;
-        opacity: 1;
       }
 
       .gp-create::after {
@@ -1085,14 +1094,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         height: 18px;
       }
 
-      .gp-header:hover .gp-header-menu,
-      .gp-header-menu:hover,
-      .gp-header-menu:focus-visible,
-      .gp-header-menu[aria-expanded="true"],
-      .gp-header-menu.has-alert {
-        opacity: 1;
-      }
-
       .gp-header-menu:hover {
         background: var(--gp-bg-hover);
         color: var(--gp-fg);
@@ -1118,25 +1119,18 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         display: block;
       }
 
-      .gp-title:hover {
-        background: transparent;
-        color: var(--gp-fg-muted);
-      }
-
       .gp-chevron {
-        width: 18px;
-        height: 18px;
+        width: 16px;
+        height: 16px;
         display: flex;
         align-items: center;
         justify-content: center;
         transition: transform ${PANEL_COLLAPSE_ANIMATION_MS}ms var(--gp-motion-ease);
-        color: var(--gp-fg-muted);
-        opacity: 0.82;
       }
 
       .gp-chevron svg {
-        width: 18px;
-        height: 18px;
+        width: 13px;
+        height: 13px;
         fill: none;
         display: block;
       }
@@ -1188,10 +1182,10 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-row {
         display: flex;
         align-items: center;
-        gap: 8px;
-        margin: 0 0 0 6px;
-        padding: 0 8px;
-        width: calc(100% - 6px);
+        gap: 10px;
+        margin: 0 2px 0 8px;
+        padding: 0 8px 0 6px;
+        width: calc(100% - 10px);
         height: 32px;
         border-radius: var(--gp-radius-pill);
         text-decoration: none;
@@ -1235,9 +1229,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        font-size: 13px;
-        font-weight: 400;
-        line-height: 17px;
       }
 
       .gp-new .gp-icon {
@@ -1524,7 +1515,7 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
 export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
   const hasProjects = state.projects.length > 0;
-  const chevronSvg = renderUiIcon('chevronDown', 18);
+  const chevronSvg = renderUiIcon('chevronDown', 13);
   const warningTitle = getSyncWarningTitle(syncStatus);
 
   return `
