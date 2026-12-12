@@ -85,7 +85,6 @@ let sidebarObserver: MutationObserver | null = null;
 let chatsObserver: MutationObserver | null = null;
 let rescanTimer: number | null = null;
 let pendingPanelRetryCount = 0;
-let lastRenderKey = '';
 let chatMenuOverlayShadow: ShadowRoot | null = null;
 let detachChatMenu: (() => void) | null = null;
 let stateReady = false;
@@ -289,7 +288,7 @@ function installStorageSync() {
     applyCommittedState(next);
     pruneExpandedProjectIds();
     applyNativeChatVisibility();
-    renderPanelIfChanged();
+    panel?.render(state);
   });
 }
 
@@ -379,14 +378,14 @@ function rescanSidebar() {
   ensureChatsList();
   syncNativeChatsFromDom();
   applyNativeChatVisibility();
-  renderPanelIfChanged();
+  panel?.render(state);
 }
 
 function syncActiveConversationFromUrl() {
   const nextId = getConversationId(window.location.href);
   if (nextId === state.activeConversationId) return;
   state.activeConversationId = nextId;
-  renderPanelIfChanged();
+  panel?.render(state);
 }
 
 function installLifecycleRescans() {
@@ -447,9 +446,6 @@ function ensurePanel() {
     });
     panel.setSyncStatus(syncStatus);
     panelHost = host;
-    // Gemini 在 Chat 与 Spark 间切换时会替换内部滚动区但保留外层 bard-sidenav，
-    // 新挂载的宿主必须强制渲染首帧。
-    lastRenderKey = '';
   }
 
   if (chatMenuOverlayShadow !== overlayShadow) {
@@ -652,7 +648,7 @@ async function handleSaveProject(project: Project, editing: boolean) {
   if (!response.ok) throw new Error(response.error);
   if (response.state && storageSyncSeq === beforeStorageSeq) {
     applyCommittedState(response.state);
-    renderPanelIfChanged(true);
+    panel?.render(state);
   }
   if (!editing) {
     scheduleReviewPromptCheck(2000);
@@ -680,7 +676,7 @@ function handleToggleProjectExpand(projectId: string) {
     state.expandedProjectIds.add(projectId);
   }
   saveExpandedProjectIds(state.expandedProjectIds);
-  renderPanelIfChanged(true);
+  panel?.render(state);
 }
 
 async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
@@ -688,7 +684,7 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
   const beforeStorageSeq = storageSyncSeq;
   pendingProjectPins.set(projectId, { token, isPinned });
   reprojectState();
-  renderPanelIfChanged(true);
+  panel?.render(state);
 
   try {
     const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
@@ -703,20 +699,20 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
       pendingProjectPins.delete(projectId);
     }
     reprojectState();
-    renderPanelIfChanged(true);
+    panel?.render(state);
   }
 }
 
 function handleToggleCollapse(collapsed: boolean) {
   state.uiPrefs.projectsCollapsed = collapsed;
   sendMessage({ type: 'updateUiPrefs', prefs: { projectsCollapsed: collapsed } }).catch(() => undefined);
-  renderPanelIfChanged(true);
+  panel?.render(state);
 }
 
 function handleToggleIconMotion(enabled: boolean) {
   state.uiPrefs.iconMotionEnabled = enabled;
   sendMessage({ type: 'updateUiPrefs', prefs: { iconMotionEnabled: enabled } }).catch(() => undefined);
-  renderPanelIfChanged(true);
+  panel?.render(state);
 }
 
 function handleToggleResponseFolding(enabled: boolean) {
@@ -736,7 +732,7 @@ async function handleDeleteProject(projectId: string) {
     saveExpandedProjectIds(state.expandedProjectIds);
   }
   applyNativeChatVisibility();
-  renderPanelIfChanged(true);
+  panel?.render(state);
   panel?.showToast('Project deleted — chats remain in Gemini');
 }
 
@@ -763,7 +759,7 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
     pendingChatMoves.set(conversationId, { token, projectId, fallbackChat });
     reprojectState();
     applyNativeChatVisibility();
-    renderPanelIfChanged(true);
+    panel?.render(state);
   }
 
   try {
@@ -782,7 +778,7 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
     }
     reprojectState();
     applyNativeChatVisibility();
-    renderPanelIfChanged(true);
+    panel?.render(state);
   }
 }
 
@@ -802,7 +798,7 @@ async function handleUndoMoveChat(
     if (latestProjectId !== expectedCurrentProjectId) {
       applyCommittedState(latest.state);
       applyNativeChatVisibility();
-      renderPanelIfChanged(true);
+      panel?.render(state);
       panel?.showToast('Chat was already moved elsewhere');
       return;
     }
@@ -993,7 +989,6 @@ function cleanupInjectedProjects() {
   chatsObserver = null;
   state.nativeConversationIds = new Set();
   state.nativeChatsReady = false;
-  lastRenderKey = '';
   document.getElementById('gemini-projects-host')?.remove();
   document.getElementById('gemini-projects-overlay')?.remove();
   document.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));
@@ -1012,32 +1007,6 @@ function nodeHasConversationLink(node: Node): boolean {
   if (node.closest('#gemini-projects-host')) return false;
   if (node instanceof HTMLAnchorElement && getConversationId(node.href)) return true;
   return Boolean(Array.from(node.querySelectorAll<HTMLAnchorElement>('a[href]')).find((link) => getConversationId(link.href)));
-}
-
-function renderPanelIfChanged(force = false) {
-  if (!panel) return;
-  const key = getRenderKey();
-  if (!force && key === lastRenderKey) return;
-  lastRenderKey = key;
-  panel.render(state);
-}
-
-function getRenderKey(): string {
-  const projects = state.projects
-    .map((project) => `${project.id}:${project.name}:${project.icon}:${project.iconStyle}:${project.color || ''}:${project.useIconPalette === true}:${project.sortIndex}:${project.isPinned === true}`)
-    .join('|');
-  const chats = Array.from(state.chatIndex.values())
-    .filter((chat) => chat.projectId)
-    .map((chat) => {
-      const missing =
-        state.nativeChatsReady &&
-        chat.conversationId !== state.activeConversationId &&
-        !state.nativeConversationIds.has(chat.conversationId);
-      return `${chat.conversationId}:${chat.title}:${chat.projectId}:${chat.lastUrl || ''}:${chat.updatedAt}:${missing}`;
-    })
-    .sort()
-    .join('|');
-  return `${state.activeConversationId || ''}|${state.uiPrefs.projectsCollapsed}|${state.uiPrefs.iconMotionEnabled !== false}|${Array.from(state.expandedProjectIds).sort().join(',')}|${projects}|${chats}`;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

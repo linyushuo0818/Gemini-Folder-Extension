@@ -179,8 +179,8 @@ test('tokenizePromptPreview splits {{placeholder}} variables safely without trea
   assert.deepEqual(tokenizePromptPreview('   \n\t  '), []);
 });
 
-test('project creation moves from the empty list to the persistent header', () => {
-  const state: RuntimeState = {
+function createPanelState(): RuntimeState {
+  return {
     projects: [],
     chatIndex: new Map(),
     expandedProjectIds: new Set(),
@@ -190,6 +190,10 @@ test('project creation moves from the empty list to the persistent header', () =
     ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
     uiPrefs: { projectsCollapsed: false }
   };
+}
+
+test('project creation moves from the empty list to the persistent header', () => {
+  const state = createPanelState();
   const status = createDefaultSyncStatus();
   const empty = buildPanelMarkup(state, status);
   assert.equal(empty.match(/data-gp-action="new-project"/g)?.length, 1);
@@ -205,4 +209,36 @@ test('project creation moves from the empty list to the persistent header', () =
     assert.equal(markup.match(/data-gp-action="new-project"/g)?.length, 1);
     assert.match(markup, /<button [^>]*data-gp-action="new-project"[^>]*aria-label="New Project"[^]*data-gp-list-container/);
   }
+});
+
+test('collapsed projects retain counts without mounting chats, expanded projects reflect the latest assignments', () => {
+  const state = createPanelState();
+  const render = () => buildPanelMarkup(state, createDefaultSyncStatus());
+  for (const id of ['a', 'b']) {
+    state.projects.push({
+      id, name: id, icon: 'default', iconStyle: 'duotone',
+      isPinned: id === 'b', createdAt: 1, updatedAt: 1, sortIndex: 0
+    });
+  }
+  state.chatIndex.set('old', { conversationId: 'old', title: 'Old', projectId: 'a', updatedAt: 1 });
+  state.chatIndex.set('new', { conversationId: 'new', title: 'New', projectId: 'a', updatedAt: 2 });
+  state.chatIndex.set('other', { conversationId: 'other', title: 'Other', projectId: 'b', updatedAt: 3 });
+  const closed = render();
+  assert.doesNotMatch(closed, /data-gp-chat-id/);
+  assert.match(closed, /data-gp-project-id="b"[^]*>1<\/span>[^]*data-gp-project-id="a"[^]*>2<\/span>/);
+
+  state.nativeChatsReady = true;
+  state.activeConversationId = 'new';
+  state.expandedProjectIds.add('a');
+  const opened = render();
+  assert.match(opened, /gp-chat-row active [^>]*data-gp-chat-id="new"[^]*gp-chat-row +missing[^>]*data-gp-chat-id="old"/);
+  assert.doesNotMatch(opened, /data-gp-chat-id="other"/);
+  state.expandedProjectIds.clear();
+  state.chatIndex.get('old')!.projectId = 'b';
+  state.expandedProjectIds.add('b');
+  state.nativeConversationIds.add('old');
+  state.nativeConversationIds.add('other');
+  const moved = render();
+  assert.match(moved, /data-gp-chat-id="other"[^]*data-gp-chat-id="old"/);
+  assert.doesNotMatch(moved, /data-gp-chat-id="new"|gp-chat-missing/);
 });

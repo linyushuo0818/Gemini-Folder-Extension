@@ -102,8 +102,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let inputDirty = false;
   let iconButton: HTMLButtonElement | null = null;
 
-  let structureSignature = '';
-  let pinnedSnapshot = new Map<string, boolean>();
+  let list: HTMLElement | null = null;
+  let collapsed: boolean | undefined;
+  const rendered = new Map<string, RenderedProject>();
 
   const iconStyleSwitcher = modal.element.querySelector<HTMLElement>('.gp-icon-style-switcher');
   const iconStyleInputs = modal.element.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
@@ -142,26 +143,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     renderModalIcons();
   }, { signal: lifecycleController.signal });
 
-  function buildStructureSignature(state: RuntimeState): string {
-    const projects = state.projects
-      .map((project) =>
-        `${project.id}:${project.name}:${project.icon}:${project.iconStyle}:${project.color || ''}:${project.useIconPalette === true}:${project.sortIndex}:${project.isPinned === true}`
-      )
-      .join('|');
-    const assignedChats = Array.from(state.chatIndex.values())
-      .filter((chat) => chat.projectId)
-      .map((chat) => {
-        const missing =
-          state.nativeChatsReady &&
-          chat.conversationId !== state.activeConversationId &&
-          !state.nativeConversationIds.has(chat.conversationId);
-        return `${chat.conversationId}:${chat.title}:${chat.projectId}:${chat.lastUrl || ''}:${chat.updatedAt}:${missing}`;
-      })
-      .sort()
-      .join('|');
-    return `${projects}#${assignedChats}`;
-  }
-
   function capturePanelFocus(): (() => HTMLElement | null) | null {
     const active = options.shadow.activeElement as HTMLElement | null;
     if (!active || !panelRoot.contains(active)) return null;
@@ -186,60 +167,77 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     return null;
   }
 
-  function syncActiveChatHighlight(state: RuntimeState) {
-    const activeId = state.activeConversationId;
-    panelRoot.querySelectorAll<HTMLElement>('.gp-chat-row').forEach((row) => {
-      row.classList.toggle('active', activeId !== null && row.dataset.gpChatId === activeId);
-    });
-  }
-
   function render(state: RuntimeState) {
     currentState = state;
     sectionMenu.syncIconMotion(isIconMotionEnabled());
     sectionMenu.syncResponseFolding(isResponseFoldingEnabled());
-    const signature = buildStructureSignature(state);
-    const pinChanged = state.projects.some((project) =>
-      pinnedSnapshot.has(project.id) && pinnedSnapshot.get(project.id) !== (project.isPinned === true)
-    );
-    const previousRects = new Map<string, DOMRect>();
-    if (pinChanged && shouldAnimateMotion()) {
-      panelRoot.querySelectorAll<HTMLElement>('.gp-project').forEach((project) => {
-        previousRects.set(project.dataset.gpProjectId!, project.getBoundingClientRect());
+    const rows = prepareProjectRows(state);
+    const restoreFocus = capturePanelFocus();
+    const animate = shouldAnimateMotion();
+    const previousTops = new Map<string, number>();
+    if (animate && rows.some(row => {
+      const previous = rendered.get(row.project.id);
+      return previous && previous.pinned !== row.pinned;
+    })) {
+      for (const [id, { element }] of rendered) {
+        previousTops.set(id, element.getBoundingClientRect().top);
+      }
+    }
+
+    // 仅空列表与非空列表切换时需要更换新建入口。
+    if (!list || (rendered.size === 0) !== (rows.length === 0)) {
+      panelRoot.innerHTML = buildPanelMarkup(state, currentSyncStatus, rows);
+      list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
+      rendered.clear();
+      const elements = list.children;
+      rows.forEach((row, index) => {
+        rendered.set(row.project.id, snapshotProject(row, elements[index] as HTMLElement));
       });
-    }
-    // 仅折叠态或活跃对话变化时保留节点，避免打断过渡或丢失键盘焦点。
-    if (signature !== structureSignature) {
-      const restoreFocus = capturePanelFocus();
-      panelRoot.innerHTML = buildPanelMarkup(state, currentSyncStatus);
-      structureSignature = signature;
-      const focusTarget = restoreFocus?.();
-      if (focusTarget && !focusTarget.closest('[inert]')) {
-        focusTarget.focus({ preventScroll: true });
+      collapsed = undefined;
+    } else {
+      const ids = new Set(rows.map(row => row.project.id));
+      for (const [id, { element }] of rendered) {
+        if (ids.has(id)) continue;
+        element.remove();
+        rendered.delete(id);
+      }
+      let cursor = list.firstElementChild;
+      for (const row of rows) {
+        const previous = rendered.get(row.project.id);
+        let element: HTMLElement;
+        if (!previous || previous.headerKey !== row.headerKey) {
+          const template = document.createElement('template');
+          template.innerHTML = renderProjectRow(row);
+          element = template.content.firstElementChild as HTMLElement;
+          if (previous) {
+            previous.element.replaceWith(element);
+            if (cursor === previous.element) cursor = element;
+          }
+        } else {
+          element = previous.element;
+          if (previous.chatKey !== row.chatKey) updateProjectChats(element, row, animate);
+        }
+        if (element !== cursor) list.insertBefore(element, cursor);
+        cursor = element.nextElementSibling;
+        rendered.set(row.project.id, snapshotProject(row, element));
       }
     }
-    syncHeaderIndicator();
-    setPanelCollapsed(state.uiPrefs.projectsCollapsed);
-    syncActiveChatHighlight(state);
-    panelRoot.querySelectorAll<HTMLElement>('.gp-project').forEach((project) => {
-      const expanded = state.expandedProjectIds.has(project.dataset.gpProjectId!);
-      const toggle = project.querySelector<HTMLElement>('[data-gp-action="toggle-project"]');
-      const content = project.querySelector<HTMLElement>('.gp-project-collapse');
-      toggle?.classList.toggle('active', expanded);
-      toggle?.setAttribute('aria-expanded', String(expanded));
-      if (content) {
-        content.toggleAttribute('data-gp-motion-instant', !shouldAnimateMotion());
-        content.classList.toggle('collapsed', !expanded);
-        content.inert = !expanded;
-      }
-      const previous = previousRects.get(project.dataset.gpProjectId!);
-      if (previous) {
-        const distance = previous.top - project.getBoundingClientRect().top;
-        if (Math.abs(distance) > 1) project.animate([
-          { transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }
-        ], { duration: 180, easing: MOTION_EASE });
-      }
-    });
-    pinnedSnapshot = new Map(state.projects.map((project) => [project.id, project.isPinned === true]));
+    if (collapsed !== state.uiPrefs.projectsCollapsed) {
+      collapsed = state.uiPrefs.projectsCollapsed;
+      setPanelCollapsed(collapsed);
+    }
+    const focusTarget = restoreFocus?.();
+    if (focusTarget && focusTarget !== options.shadow.activeElement && !focusTarget.closest('[inert]')) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    for (const [id, top] of previousTops) {
+      const element = rendered.get(id)?.element;
+      if (!element) continue;
+      const distance = top - element.getBoundingClientRect().top;
+      if (Math.abs(distance) > 1) element.animate([
+        { transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }
+      ], { duration: 180, easing: MOTION_EASE });
+    }
   }
 
   function clearDragExpandTimer() {
@@ -849,73 +847,105 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   };
 }
 
-export function renderProjectsSection(
-  projects: Project[],
-  chatIndex: Map<string, ChatRef>,
-  expandedProjectIds: Set<string>,
-  nativeConversationIds: Set<string> = new Set(),
-  nativeChatsReady = false,
-  activeConversationId: string | null = null
-): string {
-  const sorted = [...projects].sort((a, b) =>
-    Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
-  );
-  if (!sorted.length) {
-    return ''; // No placeholder when empty, cleaner look
+function prepareProjectRows(state: RuntimeState) {
+  const groups = new Map<string, ChatRef[]>();
+  for (const chat of state.chatIndex.values()) {
+    if (!chat.projectId) continue;
+    const group = groups.get(chat.projectId);
+    if (group) group.push(chat);
+    else groups.set(chat.projectId, [chat]);
   }
 
-  return sorted
-    .map((project) => {
-      const isExpanded = expandedProjectIds.has(project.id);
-      const chats = Array.from(chatIndex.values())
-        .filter((chat) => chat.projectId === project.id)
-        .sort((a, b) => b.updatedAt - a.updatedAt);
-      const accentColor = getProjectAccentColor(project);
+  const sorted = [...state.projects].sort((a, b) =>
+    Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
+  );
+  return sorted.map(project => {
+    const group = groups.get(project.id) ?? [];
+    const pinned = project.isPinned === true;
+    const count = group.length;
+    const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
+    const chats = state.expandedProjectIds.has(project.id)
+      ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
+          const isActive = chat.conversationId === state.activeConversationId;
+          const isMissing = state.nativeChatsReady && !isActive && !state.nativeConversationIds.has(chat.conversationId);
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, isActive, isMissing };
+        })
+      : null;
+    return { project, pinned, count, headerKey, chats, chatKey: chats && JSON.stringify(chats) };
+  });
+}
 
-      const chatRows = `
-          <div class="gp-project-chats" style="--gp-project-color: ${escapeAttr(accentColor)};">
-            ${chats.length
-          ? chats
-            .map(
-              (chat) => {
-                const isActive = activeConversationId !== null && chat.conversationId === activeConversationId;
-                const isMissing = nativeChatsReady && !isActive && !nativeConversationIds.has(chat.conversationId);
-                return `
-                        <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-                          <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? 'title="Not in currently loaded history — click to open"' : ''}>
-                            <span class="gp-chat-color" aria-hidden="true"></span>
-                            <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
-                            ${isMissing ? '<span class="gp-chat-missing">Missing</span>' : ''}
-                          </a>
-                          <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
-                        </div>
-                      `
-              }
-            )
-            .join('')
-          : '<div class="gp-chat-empty">No chats yet</div>'
-        }
-          </div>
-        `;
+type ProjectRow = ReturnType<typeof prepareProjectRows>[number];
 
-      return `
-        <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-          <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
-            <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
-            <span class="gp-label">${escapeHtml(project.name)}</span>
-            ${project.isPinned ? `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderProjectActionIcon('pin')}</span>` : ''}
-            <span class="gp-row-trailing">
-              ${chats.length > 0 ? `<span class="gp-project-count" aria-hidden="true">${chats.length}</span>` : ''}
-              <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
-            </span>
-          </div>
-          <div class="gp-project-collapse ${isExpanded ? '' : 'collapsed'}" ${isExpanded ? '' : 'inert'}>
-            ${chatRows}
-          </div>
+type RenderedProject = Pick<ProjectRow, 'pinned' | 'headerKey' | 'chatKey'> & { element: HTMLElement };
+
+function snapshotProject({ pinned, headerKey, chatKey }: ProjectRow, element: HTMLElement): RenderedProject {
+  return { pinned, headerKey, chatKey, element };
+}
+
+function renderChatRows({ project, chats }: ProjectRow): string {
+  if (!chats) return '';
+  if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
+  return chats.map(chat => {
+    const { isActive, isMissing } = chat;
+    return `
+      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? 'title="Not in currently loaded history — click to open"' : ''}>
+          <span class="gp-chat-color" aria-hidden="true"></span>
+          <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
+          ${isMissing ? '<span class="gp-chat-missing">Missing</span>' : ''}
+        </a>
+        <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function updateProjectChats(element: HTMLElement, row: ProjectRow, animate: boolean) {
+  const expanded = row.chats !== null;
+  const toggle = element.querySelector<HTMLElement>('.gp-project-row')!;
+  const content = element.querySelector<HTMLElement>('.gp-project-collapse')!;
+  const chats = content.querySelector<HTMLElement>('.gp-project-chats')!;
+  if (expanded) chats.innerHTML = renderChatRows(row);
+  toggle.classList.toggle('active', expanded);
+  toggle.setAttribute('aria-expanded', String(expanded));
+  content.toggleAttribute('data-gp-motion-instant', !animate);
+  content.classList.toggle('collapsed', !expanded);
+  content.inert = !expanded;
+  if (expanded) return;
+
+  // 折叠过渡结束前保留内容高度，快速重新展开时保留新节点。
+  if (animate) {
+    const first = chats.firstElementChild;
+    window.setTimeout(() => {
+      if (content.inert && chats.firstElementChild === first) chats.replaceChildren();
+    }, PROJECT_COLLAPSE_ANIMATION_MS);
+  } else {
+    chats.replaceChildren();
+  }
+}
+
+function renderProjectRow(row: ProjectRow): string {
+  const { project, count } = row;
+  const isExpanded = row.chats !== null;
+  return `
+    <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
+      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
+        <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
+        <span class="gp-label">${escapeHtml(project.name)}</span>
+        ${project.isPinned ? `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderProjectActionIcon('pin')}</span>` : ''}
+        <span class="gp-row-trailing">
+          ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
+          <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
+        </span>
+      </div>
+      <div class="gp-project-collapse ${isExpanded ? '' : 'collapsed'}" ${isExpanded ? '' : 'inert'}>
+        <div class="gp-project-chats" style="--gp-project-color: ${escapeAttr(getProjectAccentColor(project))};">
+          ${renderChatRows(row)}
         </div>
-      `;
-    })
-    .join('');
+      </div>
+    </div>
+  `;
 }
 
 function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
@@ -1491,7 +1521,7 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
   return 'Synced';
 }
 
-export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus): string {
+export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
   const hasProjects = state.projects.length > 0;
   const chevronSvg = renderUiIcon('chevronDown', 18);
@@ -1525,14 +1555,7 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
               <span class="gp-label">New Project</span>
             </div>
           `}
-          ${renderProjectsSection(
-    state.projects,
-    state.chatIndex,
-    state.expandedProjectIds,
-    state.nativeConversationIds,
-    state.nativeChatsReady,
-    state.activeConversationId
-  )}
+          ${rows.map(renderProjectRow).join('')}
         </div>
       </div>
     </div>
