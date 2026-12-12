@@ -1359,8 +1359,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         flex-direction: column;
         gap: 0;
         position: relative;
-        margin-left: 30px;
-        padding-left: 20px;
+        margin-left: 26px;
+        padding-left: 6px;
         border-left: 1px solid color-mix(in srgb, var(--gp-project-color) 45%, transparent);
       }
 
