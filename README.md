@@ -43,6 +43,8 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 Google Drive Sync is **off by default** — you can use the extension strictly locally with zero network requests.
 
+Click **?** next to Google Drive to show or hide sync details. The menu stays in place. Scroll inside it to reach the remaining options on smaller screens.
+
 ### How to Enable Cross-Browser Sync
 
 1. Click the **`⋮`** button next to **Projects** in the Gemini sidebar.

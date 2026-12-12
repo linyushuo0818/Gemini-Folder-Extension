@@ -9,7 +9,7 @@ import {
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
-import { buildPanelMarkup } from '../src/content/ui/projectsPanel';
+import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
 
@@ -241,4 +241,12 @@ test('collapsed projects retain counts without mounting chats, expanded projects
   const moved = render();
   assert.match(moved, /data-gp-chat-id="other"[^]*data-gp-chat-id="old"/);
   assert.doesNotMatch(moved, /data-gp-chat-id="new"|gp-chat-missing/);
+});
+
+test('Drive help uses remaining space below the initial menu position', () => {
+  const anchor = { top: 310, bottom: 338 };
+  assert.deepEqual(getSectionMenuBounds(anchor, 317, 720), { top: 344, maxHeight: 368 });
+  assert.deepEqual(getSectionMenuBounds(anchor, 317, 900), { top: 344, maxHeight: 548 });
+  assert.deepEqual(getSectionMenuBounds(anchor, 317, 640), { top: 8, maxHeight: 624 });
+  assert.deepEqual(getSectionMenuBounds({ top: 500, bottom: 528 }, 317, 720), { top: 177, maxHeight: 535 });
 });

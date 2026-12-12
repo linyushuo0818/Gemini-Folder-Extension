@@ -2651,6 +2651,16 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   return { open, close, isOpen: () => menu.dataset.gpMotionState === 'open' };
 }
 
+export function getSectionMenuBounds(anchor: Pick<DOMRect, 'top' | 'bottom'>, height: number, viewportHeight: number) {
+  const margin = 8;
+  const gap = 6;
+  const bottom = viewportHeight - margin;
+  const below = anchor.bottom + gap;
+  const preferred = below + height <= bottom ? below : anchor.top - gap - height;
+  const top = Math.max(margin, Math.min(preferred, bottom - height));
+  return { top, maxHeight: bottom - top };
+}
+
 function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   const menu = document.createElement('div');
   menu.className = 'gp-menu gp-section-menu';
@@ -2682,14 +2692,6 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   let busy = false;
   let connectingDrive = false;
   let helpExpanded = false;
-  let helpRepositionTimer: number | null = null;
-
-  function clearHelpRepositionTimer() {
-    if (helpRepositionTimer !== null) {
-      window.clearTimeout(helpRepositionTimer);
-      helpRepositionTimer = null;
-    }
-  }
 
   function getSyncHelpText(): string {
     return status.enabled
@@ -2839,22 +2841,19 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   }
 
   function positionMenu(anchorRect: DOMRect) {
+    // 每次打开只按初始内容定位，说明展开和同步状态变化只影响内部滚动。
+    menu.style.removeProperty('max-height');
+    menu.scrollTop = 0;
     const width = menu.offsetWidth;
-    const height = menu.offsetHeight;
-    const preferredLeft = anchorRect.right - width;
-    const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - width - 8));
-    const preferredTop = anchorRect.bottom + 6;
-    const top = Math.max(8, Math.min(
-      preferredTop + height <= window.innerHeight - 8 ? preferredTop : anchorRect.top - height - 6,
-      window.innerHeight - height - 8
-    ));
+    const left = Math.max(8, Math.min(anchorRect.right - width, window.innerWidth - width - 8));
+    const { top, maxHeight } = getSectionMenuBounds(anchorRect, menu.offsetHeight, window.innerHeight);
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+    menu.style.maxHeight = `${maxHeight}px`;
     setSurfaceOrigin(menu, anchorRect, left, top);
   }
 
   function open(anchor: HTMLButtonElement, nextStatus: CloudSyncStatus, nextCallbacks: SectionMenuCallbacks) {
-    clearHelpRepositionTimer();
     helpExpanded = false;
     callbacks = nextCallbacks;
     opener = anchor;
@@ -2878,13 +2877,9 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     const active = (layer.getRootNode() as ShadowRoot).activeElement as HTMLElement | null;
     const focusAction = active?.dataset?.gpSectionAction ?? null;
     renderItems(focusAction);
-    if (opener?.isConnected) {
-      positionMenu(opener.getBoundingClientRect());
-    }
   }
 
   function close(restoreFocus = false) {
-    clearHelpRepositionTimer();
     helpExpanded = false;
     const currentOpener = opener;
     const currentCallbacks = callbacks;
@@ -2908,17 +2903,6 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       if (collapse) {
         collapse.classList.toggle('open', helpExpanded);
         collapse.setAttribute('aria-hidden', helpExpanded ? 'false' : 'true');
-      }
-      // 展开或收起动画结束后按视口重新定位，避免短屏裁切或停留在锚点上方
-      clearHelpRepositionTimer();
-      if (opener?.isConnected) {
-        helpRepositionTimer = window.setTimeout(() => {
-          helpRepositionTimer = null;
-          if (!isOpen() || !opener?.isConnected) return;
-          if (!helpExpanded || menu.getBoundingClientRect().bottom > window.innerHeight - 8) {
-            positionMenu(opener.getBoundingClientRect());
-          }
-        }, 190);
       }
       return;
     }
