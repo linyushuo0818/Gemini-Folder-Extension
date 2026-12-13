@@ -9,8 +9,10 @@ import {
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
-import { renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
+import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
+import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
+import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
 
@@ -264,4 +266,15 @@ test('project lists pin in sort order and restore the original order after unpin
   projects[0].isPinned = false;
   assert.equal(renderProjectPin(projects[0]), '');
   assert.deepEqual(sortedProjects(projects).map(project => project.id), ['4', '1', '2', '3']);
+});
+
+test('Move to Project pin SVG selector outranks generic submenu item SVG sizing', () => {
+  assert.match(MOVE_PIN_CSS, /\.gp-submenu\s+\.gp-menu-item\s+\.gp-project-pin\s+svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/);
+});
+
+test('shared UI typography tokens unify on Google Sans Flex and Google Sans', () => {
+  assert.match(UI_FONT_STACK, /^"Google Sans Flex",\s*"Google Sans",/);
+  assert.ok(SURFACE_THEME_CSS.includes(`--gp-font-sans: ${UI_FONT_STACK};`));
+  assert.doesNotMatch(SURFACE_THEME_CSS, /Anthropic Sans Text|--gp-font-serif/);
+  assert.ok(PANEL_TITLE_TYPOGRAPHY.includes('var(--gp-font-sans'));
 });

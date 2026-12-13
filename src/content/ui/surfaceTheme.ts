@@ -1,12 +1,11 @@
-import { PANEL_TITLE_FONT_STACK } from './typography';
+import { UI_FONT_STACK } from './typography';
 import { RADIUS_TOKENS_CSS } from './radii';
 
 // 独立面板共用颜色与表面层级；侧栏继续沿用 Gemini 的原生样式。
 export const SURFACE_THEME_CSS = `
   ${RADIUS_TOKENS_CSS}
   :host {
-    --gp-font-serif: ${PANEL_TITLE_FONT_STACK};
-    --gp-font-sans: "Anthropic Sans Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --gp-font-sans: ${UI_FONT_STACK};
     --gp-surface: #ffffff;
     --gp-surface-sunken: #f5f4ef;
     --gp-surface-footer: #faf9f5;

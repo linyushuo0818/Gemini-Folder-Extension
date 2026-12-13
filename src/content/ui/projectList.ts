@@ -18,7 +18,7 @@ export const MOVE_PIN_CSS = `
     flex: 0 0 14px;
     color: var(--gp-muted);
   }
-  .gp-move-item .gp-project-pin svg, .gp-submenu .gp-project-pin svg {
+  .gp-move-item .gp-project-pin svg, .gp-submenu .gp-menu-item .gp-project-pin svg {
     width: 14px;
     height: 14px;
     flex: 0 0 14px;

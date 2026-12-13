@@ -14,6 +14,7 @@ import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../ui/projectLis
 import { renderIconSvg } from '../ui/icons';
 import { renderUiIcon } from '../ui/uiIcons';
 import { CONTINUOUS_CORNER_SHAPE, MENU_ITEM_RADIUS, PILL_RADIUS } from '../ui/radii';
+import { UI_FONT_STACK } from '../ui/typography';
 import { resolveGeminiTheme } from '../ui/theme';
 
 const MENU_ITEM_ATTR = 'data-gp-item';
@@ -521,7 +522,7 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
     gap: 8,
     height: 36,
     borderRadius: PILL_RADIUS,
-    fontFamily: '"Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif',
+    fontFamily: UI_FONT_STACK,
     fontSize: '13px',
     fontWeight: '400',
     lineHeight: '17px',
@@ -803,7 +804,7 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
       color: var(--gp-fg, #141413);
       border: .5px solid var(--gp-border, rgb(31 30 29 / .15));
       box-shadow: var(--gp-shadow-menu, inset 0 1px 0 rgb(255 255 255 / .72), 0 12px 32px rgb(20 20 19 / .14), 0 2px 8px rgb(20 20 19 / .06));
-      font-family: var(--gp-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      font-family: var(--gp-font-sans, ${UI_FONT_STACK});
       font-size: 14px;
       font-weight: 500;
       line-height: 20px;

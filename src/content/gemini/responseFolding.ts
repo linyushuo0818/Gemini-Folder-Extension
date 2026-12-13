@@ -3,6 +3,7 @@ import { getConversationId } from '../dom/anchors';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
 import { observeGeminiTheme } from '../ui/theme';
+import { UI_FONT_STACK } from '../ui/typography';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const STYLE_ID = 'gp-response-fold-style';
@@ -983,7 +984,7 @@ function ensureStyles(): void {
       background: rgb(250 249 245 / .94);
       color: #3d3d3a;
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .72), 0 2px 8px rgb(20 20 19 / .1);
-      font-family: "Anthropic Sans Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: ${UI_FONT_STACK};
       font-size: 12px;
       font-weight: 500;
       line-height: 1;

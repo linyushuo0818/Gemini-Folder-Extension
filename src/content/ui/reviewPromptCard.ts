@@ -11,7 +11,7 @@ export interface ReviewPromptCardActions {
 
 const HOST_ID = 'gp-review-prompt-host';
 
-// 严格对齐 projectsPanel / prompt modal 的表面层级、超椭圆嵌套圆角与衬线标题规范。
+// 严格对齐 projectsPanel / prompt modal 的表面层级、超椭圆嵌套圆角与标题规范。
 const CARD_CSS = `
   ${SURFACE_THEME_CSS}
   :host {
@@ -61,11 +61,11 @@ const CARD_CSS = `
   }
   .gp-review-title {
     margin: 0;
-    font-family: var(--gp-font-serif);
+    font-family: var(--gp-font-sans);
     font-size: 18px;
     line-height: 24px;
-    font-weight: 600;
-    letter-spacing: -.02em;
+    font-weight: 700;
+    letter-spacing: normal;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     color: var(--gp-fg);

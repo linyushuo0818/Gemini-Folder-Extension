@@ -13,7 +13,7 @@ import { NativeChatAction } from '../dom/nativeChatActions';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from './projectList';
 import { PROJECT_ICON_STYLE_CSS } from './projectIconStyle';
 import { bindProjectIconMotion } from './projectIconMotion';
-import { PANEL_TITLE_TYPOGRAPHY } from './typography';
+import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from './typography';
 import { SURFACE_THEME_CSS } from './surfaceTheme';
 import { RADIUS_TOKENS_CSS } from './radii';
 import { observeGeminiTheme } from './theme';
@@ -992,7 +992,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         box-sizing: border-box;
 
         /* Native Fonts & Colors (Gemini) */
-        --gp-font: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif;
+        --gp-font: ${UI_FONT_STACK};
         --gp-fg: #1f1f1f;
         --gp-fg-muted: #5f6368;
         --gp-section: rgba(0, 0, 0, 0.54);
@@ -2324,11 +2324,11 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         padding: 0 12px;
         font-size: 14px;
       }
-      ${MOVE_PIN_CSS}
       .gp-submenu .gp-menu-item svg {
         width: 18px;
         height: 18px;
       }
+      ${MOVE_PIN_CSS}
       @media (max-width: 560px) {
         .gp-modal { --gp-icon-columns: 8; }
       }
@@ -2789,7 +2789,11 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     updateDriveControls();
   }
 
-  function updateDriveControls() {
+  function updateDriveControls(restoreAction?: string) {
+    const root = layer.getRootNode() as ShadowRoot;
+    const active = root.activeElement as HTMLElement | null;
+    const hadFocus = active !== null && menu.contains(active);
+    const activeAction = active?.dataset?.gpSectionAction;
     const expired = status.enabled && status.state === 'auth_expired';
     const clickable = !status.enabled || expired;
     const disabled = busy || !status.available || status.state === 'syncing';
@@ -2842,6 +2846,27 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     const disconnect = menu.querySelector<HTMLButtonElement>('[data-gp-section-action="disconnect-drive"]')!;
     disconnect.hidden = !status.enabled;
     disconnect.disabled = busy;
+
+    // 替换 header 或禁用当前按钮会把焦点踢出菜单，导致 Esc 与方向键失效；保持焦点留在菜单内。
+    if (!hadFocus) return;
+    const targetAction = restoreAction ?? activeAction;
+    if (targetAction) {
+      const target = menu.querySelector<HTMLButtonElement>(
+        `[data-gp-section-action="${CSS.escape(targetAction)}"]:not(:disabled):not([hidden])`
+      );
+      if (target) {
+        if (root.activeElement !== target) target.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const nextActive = root.activeElement as HTMLElement | null;
+    if (
+      !nextActive ||
+      !menu.contains(nextActive) ||
+      (nextActive instanceof HTMLButtonElement && (nextActive.disabled || nextActive.hidden))
+    ) {
+      menu.focus({ preventScroll: true });
+    }
   }
 
   function positionMenu(anchorRect: DOMRect) {
@@ -2915,12 +2940,12 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       updateDriveControls();
       try {
         await activeCallbacks.onSyncNow();
-        close(true);
+        if (isOpen()) close(true);
       } catch (error) {
         activeCallbacks.onSyncError(error);
       } finally {
         busy = false;
-        if (isOpen()) updateDriveControls();
+        if (isOpen()) updateDriveControls(action);
       }
       return;
     }
@@ -2943,7 +2968,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       } finally {
         busy = false;
         connectingDrive = false;
-        if (isOpen()) updateDriveControls();
+        if (isOpen()) updateDriveControls(action);
       }
       return;
     }
@@ -2960,7 +2985,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         activeCallbacks.onSyncError(error);
       } finally {
         busy = false;
-        if (isOpen()) updateDriveControls();
+        if (isOpen()) updateDriveControls(action);
       }
       return;
     }
