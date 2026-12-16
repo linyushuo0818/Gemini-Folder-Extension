@@ -1010,7 +1010,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       #gp-panel-root {
         font-family: var(--gp-font);
-        padding-bottom: 12px;
+        padding-top: 12px;
+        padding-bottom: 0;
       }
 
       :host(.dark) {

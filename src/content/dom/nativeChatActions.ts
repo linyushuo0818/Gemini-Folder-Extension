@@ -61,16 +61,35 @@ export function isDeleteConfirmButtonDescriptor(descriptor: {
   return DELETE_CONFIRM_TEXT_TOKENS.some((token) => combined === token || combined.includes(token));
 }
 
-export function selectOwnedNativeMenu<T extends { id?: string; isClosing?: boolean }>(
+export function selectOwnedNativeMenu<
+  T extends { id?: string; ariaLabel?: string | null; isClosing?: boolean }
+>(
   candidates: T[],
   controlledId: string | null,
-  preExisting: Set<T>
+  preExisting: Set<T>,
+  ownerLabel?: string | null
 ): T | null {
   // 当触发器已通过 aria-controls 指向明确面板 ID 时，严格只认该 ID，绝不回退到其他会话的菜单。
   if (controlledId) {
     return candidates.find((item) => item.id === controlledId && !item.isClosing && !preExisting.has(item)) ?? null;
   }
-  return candidates.find((item) => !item.isClosing && !preExisting.has(item)) ?? null;
+  const normalizedOwner = (ownerLabel || '').trim();
+  if (normalizedOwner) {
+    // Base UI 菜单复用同会话节点且携带与触发器完全一致的 aria-label：优先新挂载节点，其次允许同会话复用节点，严禁跨会话误匹配。
+    const freshOwned = candidates.find(
+      (item) => item.ariaLabel?.trim() === normalizedOwner && !item.isClosing && !preExisting.has(item)
+    );
+    if (freshOwned) return freshOwned;
+    const reusedOwned = candidates.find(
+      (item) => item.ariaLabel?.trim() === normalizedOwner
+    );
+    if (reusedOwned) return reusedOwned;
+  }
+  const matchesOwnerOrUnlabeled = (item: T) =>
+    !normalizedOwner || !item.ariaLabel?.trim() || item.ariaLabel.trim() === normalizedOwner;
+  return candidates.find(
+    (item) => !item.isClosing && !preExisting.has(item) && matchesOwnerOrUnlabeled(item)
+  ) ?? null;
 }
 
 function stopDeleteConfirmWatcher(): void {
@@ -153,38 +172,46 @@ function ensureProxyStyle(): void {
   const style = document.createElement('style');
   style.id = PROXY_STYLE_ID;
   // 仅隐藏临时打开与退场中的原生菜单及其透明遮罩，绝不隐藏随后弹出的官方对话框（Share / Rename / Delete）。
-  // 隐藏原生行 rect 为 (0,0)，若在 Angular 菜单退场动画结束前解除抑制，会在左上角短暂闪现菜单。
+  // Base UI 对隐藏锚点行会打上 data-anchor-hidden 并停留在左上角 (0,0)；只隐藏外层 portal 且不禁用内部 [role="menu"] 的 transition，
+  // 既杜绝左上角闪现，又避免打断 Base UI 自身的 transitionend 卸载周期。
   style.textContent = `
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-pane:has(.conversation-actions-menu, .mat-mdc-menu-panel),
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .conversation-actions-menu,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .mat-mdc-menu-panel,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-transparent-backdrop,
-    :root[${PROXY_ACTIVE_ATTR}="true"] [role="menu"],
-    [${PROXY_CLOSING_ATTR}="true"] {
+    .cdk-overlay-container [${PROXY_CLOSING_ATTR}="true"],
+    .cdk-overlay-pane[${PROXY_CLOSING_ATTR}="true"],
+    .cdk-overlay-connected-position-bounding-box[${PROXY_CLOSING_ATTR}="true"] {
       visibility: hidden !important;
       opacity: 0 !important;
       pointer-events: none !important;
       transition: none !important;
       animation: none !important;
     }
+    [data-base-ui-portal]:has([data-anchor-hidden] [role="menu"]),
+    [data-base-ui-portal]:has([role="menu"][data-anchor-hidden]),
+    :root[${PROXY_ACTIVE_ATTR}="true"] [data-base-ui-portal]:has([role="menu"]),
+    [data-base-ui-portal][${PROXY_CLOSING_ATTR}="true"] {
+      visibility: hidden !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
   `;
   document.documentElement.appendChild(style);
 }
 
 function markClosingMenuHidden(menu: HTMLElement): void {
-  const targets = new Set<HTMLElement>([menu]);
-  const pane = menu.closest<HTMLElement>('.cdk-overlay-pane');
-  if (pane) targets.add(pane);
-  const boundingBox = menu.closest<HTMLElement>('.cdk-overlay-connected-position-bounding-box');
-  if (boundingBox) targets.add(boundingBox);
-  if (!pane && !menu.closest('.cdk-overlay-container')) {
-    let portal: HTMLElement | null = menu;
-    while (portal?.parentElement && portal.parentElement !== document.body && portal.parentElement !== document.documentElement) {
-      portal = portal.parentElement;
-    }
-    if (portal && portal !== document.body && portal !== document.documentElement && !isExtensionElement(portal)) {
-      targets.add(portal);
-    }
+  const baseUiPortal = menu.closest<HTMLElement>('[data-base-ui-portal]');
+  const targets = new Set<HTMLElement>();
+  if (baseUiPortal && !isExtensionElement(baseUiPortal)) {
+    // Base UI 场景仅标记外层 portal，保留内部 [role="menu"] 的原生过渡动画与同会话复检能力。
+    targets.add(baseUiPortal);
+  } else {
+    targets.add(menu);
+    const pane = menu.closest<HTMLElement>('.cdk-overlay-pane');
+    if (pane) targets.add(pane);
+    const boundingBox = menu.closest<HTMLElement>('.cdk-overlay-connected-position-bounding-box');
+    if (boundingBox) targets.add(boundingBox);
   }
   if (!document.querySelector('.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container')) {
     document
@@ -368,9 +395,19 @@ function queryNativeMenuPanels(): HTMLElement[] {
   ).filter((panel) => !isExtensionElement(panel));
 }
 
+function getTriggerOwnerLabel(triggerHost: HTMLElement, clickTarget?: HTMLElement): string | null {
+  const label = (
+    triggerHost.getAttribute('aria-label') ||
+    clickTarget?.getAttribute('aria-label') ||
+    ''
+  ).trim();
+  return label || null;
+}
+
 function locateOpenedMenu(
   triggerHost: HTMLElement,
-  preExistingMenus: Set<HTMLElement>
+  preExistingMenus: Set<HTMLElement>,
+  ownerLabel?: string | null
 ): HTMLElement | null {
   const controlledId = triggerHost.getAttribute('aria-controls');
   const candidateNodes: HTMLElement[] = [];
@@ -389,27 +426,37 @@ function locateOpenedMenu(
   const wrapped = candidateNodes.map((node) => ({
     node,
     id: node.id || undefined,
+    ariaLabel: node.getAttribute('aria-label'),
     isClosing: isClosingMenuElement(node)
   }));
   const preExistingWrapped = new Set(wrapped.filter((entry) => preExistingMenus.has(entry.node)));
-  const selected = selectOwnedNativeMenu(wrapped, controlledId, preExistingWrapped);
+  const selected = selectOwnedNativeMenu(wrapped, controlledId, preExistingWrapped, ownerLabel);
   return selected?.node ?? null;
 }
 
 function waitForNativeMenu(
   triggerHost: HTMLElement,
-  preExistingMenus: Set<HTMLElement>
+  preExistingMenus: Set<HTMLElement>,
+  ownerLabel: string | null,
+  clickTarget: HTMLButtonElement,
+  hadPreExistingOwnedMenu: boolean
 ): Promise<HTMLElement | null> {
   return new Promise((resolve) => {
     let frames = 0;
+    let retriedToggle = false;
     const deadline = performance.now() + PROXY_HARD_TIMEOUT_MS;
     const poll = () => {
-      const menu = locateOpenedMenu(triggerHost, preExistingMenus);
+      const menu = locateOpenedMenu(triggerHost, preExistingMenus, ownerLabel);
       if (menu) {
         resolve(menu);
         return;
       }
       frames += 1;
+      // 若首次点击只是将残留的同会话 Base UI 菜单切换关闭，则补点一次重新打开。
+      if (!retriedToggle && hadPreExistingOwnedMenu && frames >= 3) {
+        retriedToggle = true;
+        clickTarget.click();
+      }
       if (frames >= MENU_OPEN_MAX_FRAMES || performance.now() >= deadline) {
         resolve(null);
         return;
@@ -450,8 +497,10 @@ export async function triggerNativeChatAction(
   chatsList: HTMLElement | null,
   options?: { onDeleteConfirmed?: () => void }
 ): Promise<boolean> {
-  if (activeProxyPromise) {
-    return false;
+  const pendingProxy = activeProxyPromise;
+  if (pendingProxy) {
+    await pendingProxy.catch(() => false);
+    if (activeProxyPromise) return false;
   }
 
   const row = findNativeChatRowById(conversationId, chatsList);
@@ -459,6 +508,7 @@ export async function triggerNativeChatAction(
   if (!control) return false;
 
   const { triggerHost, clickTarget } = control;
+  const ownerLabel = getTriggerOwnerLabel(triggerHost, clickTarget);
 
   const run = async (): Promise<boolean> => {
     proxyActiveCount += 1;
@@ -475,7 +525,11 @@ export async function triggerNativeChatAction(
       // 若当前触发器本身已处于展开态，先只关闭它自己的旧菜单。
       if (triggerHost.getAttribute('aria-expanded') === 'true') {
         const existingId = triggerHost.getAttribute('aria-controls');
-        const existingMenu = existingId ? document.getElementById(existingId) : null;
+        const existingMenu =
+          (existingId ? document.getElementById(existingId) : null) ??
+          (ownerLabel
+            ? queryNativeMenuPanels().find((panel) => panel.getAttribute('aria-label')?.trim() === ownerLabel) ?? null
+            : null);
         if (existingMenu) {
           markClosingMenuHidden(existingMenu);
           dismissMenuForcefully(existingMenu, clickTarget);
@@ -485,9 +539,21 @@ export async function triggerNativeChatAction(
 
       // 记录点击前已存在的菜单节点（含上一条会话尚未卸载的退场菜单），严格防止误点上一条会话的按钮。
       const preExistingMenus = new Set(queryNativeMenuPanels());
+      const hadPreExistingOwnedMenu = Boolean(
+        ownerLabel &&
+        Array.from(preExistingMenus).some(
+          (panel) => panel.closest('[data-base-ui-portal]') && panel.getAttribute('aria-label')?.trim() === ownerLabel
+        )
+      );
 
       clickTarget.click();
-      const menu = await waitForNativeMenu(triggerHost, preExistingMenus);
+      const menu = await waitForNativeMenu(
+        triggerHost,
+        preExistingMenus,
+        ownerLabel,
+        clickTarget,
+        hadPreExistingOwnedMenu
+      );
       if (!menu) {
         const maybeControlledId = triggerHost.getAttribute('aria-controls');
         const maybeMenu = maybeControlledId ? document.getElementById(maybeControlledId) : null;

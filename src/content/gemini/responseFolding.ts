@@ -617,7 +617,11 @@ function findStableId(start: HTMLElement): string | null {
     for (const [key, value] of Object.entries(current.dataset || {})) {
       if (!value) continue;
       const lower = key.toLowerCase();
-      if ((lower.includes('message') || lower.includes('response') || lower.includes('turn')) && looksStableId(value)) {
+      if (
+        (lower.includes('message') || lower.includes('response') || lower.includes('turn')) &&
+        lower.endsWith('id') &&
+        looksStableId(value)
+      ) {
         return value;
       }
     }

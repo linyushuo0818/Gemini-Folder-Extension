@@ -107,6 +107,14 @@ test('selectOwnedNativeMenu strictly excludes pre-existing and closing menus fro
   // Once B's menu mounts, selects B cleanly (with or without aria-controls)
   assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], 'mat-menu-panel-3', preExisting), menuB);
   assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], null, preExisting), menuB);
+
+  // Base UI reused-node ownership: reuses A's menu when aria-label strictly matches A, but never crosses to B
+  const baseUiMenuA = { id: '_r_af_', ariaLabel: 'More options for Chat A', isClosing: true };
+  const baseUiMenuB = { id: '_r_bg_', ariaLabel: 'More options for Chat B', isClosing: false };
+  const basePreExisting = new Set([baseUiMenuA]);
+  assert.equal(selectOwnedNativeMenu([baseUiMenuA], null, basePreExisting, 'More options for Chat A'), baseUiMenuA);
+  assert.equal(selectOwnedNativeMenu([baseUiMenuA], null, basePreExisting, 'More options for Chat B'), null);
+  assert.equal(selectOwnedNativeMenu([baseUiMenuA, baseUiMenuB], null, basePreExisting, 'More options for Chat B'), baseUiMenuB);
 });
 
 test('isDeleteConfirmButtonDescriptor accepts official delete confirm buttons and rejects Cancel/disabled buttons', () => {

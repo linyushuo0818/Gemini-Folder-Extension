@@ -885,7 +885,11 @@ function findUnassignZone(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element) || target.closest('#gemini-projects-host')) return null;
   if (chatsList?.contains(target)) return chatsList;
   const all = target.closest<HTMLElement>('.chat-history');
-  return all && sidebarRoot?.contains(all) ? all : null;
+  if (all && sidebarRoot?.contains(all)) return all;
+  const allSection = target.closest<HTMLElement>('section');
+  return allSection && sidebarRoot?.contains(allSection) && chatsList && allSection.contains(chatsList)
+    ? allSection
+    : null;
 }
 
 function installNativeDragHandlers() {
