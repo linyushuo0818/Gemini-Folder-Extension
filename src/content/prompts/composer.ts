@@ -1,16 +1,23 @@
 const COMPOSER_SELECTOR = [
+  '[data-test-id="prompt-input"]',
   'rich-textarea [contenteditable="true"]',
+  'div[contenteditable="true"][role="textbox"]',
   'rich-textarea textarea',
   'input-area textarea',
   'textarea[aria-label*="Message"]',
   'textarea[placeholder*="Ask"]'
 ].join(', ');
 
+const EXCLUDED_COMPOSER_ANCESTOR =
+  '#gp-prompt-picker-root, #gemini-projects-host, #gemini-projects-overlay, bard-sidenav, nav, aside, [role="navigation"], [role="complementary"]';
+
 export function findComposer(): HTMLElement | null {
   const composers = Array.from(document.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR))
     .filter((editor) => {
+      if (editor.closest(EXCLUDED_COMPOSER_ANCESTOR)) return false;
       const rect = editor.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && getComputedStyle(editor).visibility !== 'hidden';
+      const style = getComputedStyle(editor);
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
     });
   return composers.find((editor) => editor.contains(document.activeElement)) ?? composers[0] ?? null;
 }
@@ -109,26 +116,58 @@ export function tokenizePromptPreview(content: string): Array<{ text: string; is
   return tokens;
 }
 
+function dispatchLexicalPaste(composer: HTMLElement, text: string): boolean {
+  if (typeof ClipboardEvent === 'undefined' || typeof DataTransfer === 'undefined') return false;
+  try {
+    document.dispatchEvent(new Event('selectionchange'));
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/plain', text);
+    const pasteEvent = new ClipboardEvent('paste', {
+      clipboardData: dataTransfer,
+      bubbles: true,
+      cancelable: true
+    });
+    composer.dispatchEvent(pasteEvent);
+    return pasteEvent.defaultPrevented;
+  } catch {
+    return false;
+  }
+}
+
 export function insertPrompt(session: ComposerSession, text: string): boolean {
   if (!restoreComposerFocus(session)) return false;
   const { composer } = session;
   const selection = window.getSelection();
   if (session.slash && getComposerPlainText(composer).trim() === '/') {
-    if (composer instanceof HTMLTextAreaElement) composer.select();
-    else selection?.selectAllChildren(composer);
+    if (composer instanceof HTMLTextAreaElement) {
+      composer.select();
+    } else if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(composer);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
   }
 
   const start = composer instanceof HTMLTextAreaElement ? composer.selectionStart : textBeforeSelection(composer);
-  if (start === null || !document.execCommand('insertText', false, text)) return false;
+  if (start === null) return false;
+
+  const isLexical = composer.hasAttribute('data-lexical-editor');
+  // 新版 Gemini 输入框基于 Lexical：execCommand('insertText') 会吞掉换行符，走 paste 事件可同步保留多行段落。
+  const inserted = isLexical
+    ? dispatchLexicalPaste(composer, text) || document.execCommand('insertText', false, text)
+    : document.execCommand('insertText', false, text);
+  if (!inserted) return false;
 
   const placeholder = PLACEHOLDER_RE.exec(text);
   if (placeholder) {
     if (composer instanceof HTMLTextAreaElement) {
       composer.setSelectionRange(start + placeholder.index, start + placeholder.index + placeholder[0].length);
     } else {
-      // execCommand 对换行使用块节点，Range.toString() 只计入文本节点的字符。
+      // execCommand 与 Lexical 段落对换行使用块节点，Range.toString() 只计入文本节点的字符。
       const insertedPrefix = text.slice(0, placeholder.index).replace(/[\r\n]/g, '');
       selectTextAt(composer, start + insertedPrefix.length, placeholder[0]);
+      if (isLexical) document.dispatchEvent(new Event('selectionchange'));
     }
   }
   return true;

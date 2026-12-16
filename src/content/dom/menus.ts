@@ -103,17 +103,21 @@ export function dismissNativeMenu(menu: HTMLElement | null, nativeButton: HTMLEl
   backdrop?.click();
 
   if (isElementStillVisible(menu)) {
-    const target: EventTarget = menu.isConnected ? menu : document;
-    target.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        keyCode: 27,
-        which: 27,
-        bubbles: true,
-        cancelable: true
-      })
-    );
+    const escapeInit: KeyboardEventInit = {
+      key: 'Escape',
+      code: 'Escape',
+      keyCode: 27,
+      which: 27,
+      bubbles: true,
+      cancelable: true
+    };
+    if (menu.isConnected) {
+      menu.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+    }
+    // 新版 Base UI 菜单在 document 上监听 Escape，仅派发给 menu 节点无法关闭。
+    if (isElementStillVisible(menu)) {
+      document.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+    }
   }
 
   if (
@@ -492,12 +496,29 @@ interface NativeMenuItemMetrics {
   color: string;
 }
 
+function isNativeIconElement(el: Element): boolean {
+  if (el.closest('mat-icon, gem-icon, svg')) return true;
+  const fontFamily = getComputedStyle(el).fontFamily.toLowerCase();
+  return /symbols|material\s+icons/.test(fontFamily);
+}
+
+function findNativeMenuIcon(item: HTMLElement): HTMLElement | null {
+  const explicit = item.querySelector<HTMLElement>('mat-icon, gem-icon, svg');
+  if (explicit) return explicit;
+  for (const el of Array.from(item.querySelectorAll<HTMLElement>('span, i'))) {
+    if (el.children.length === 0 && isNativeIconElement(el)) {
+      return el;
+    }
+  }
+  return null;
+}
+
 function findNativeMenuLabelInfo(item: HTMLElement): { rect: DOMRect; style: CSSStyleDeclaration } | null {
   const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const parent = node.parentElement;
-    if (!parent || parent.closest('mat-icon, gem-icon, svg')) continue;
+    if (!parent || isNativeIconElement(parent)) continue;
     const raw = node.textContent || '';
     const firstNonSpace = raw.search(/\S/);
     if (firstNonSpace < 0) continue;
@@ -534,18 +555,26 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
   const itemRect = referenceItem.getBoundingClientRect();
   const itemStyle = getComputedStyle(referenceItem);
   const isRtl = itemStyle.direction === 'rtl';
+  // Base UI 菜单入场带 scale 动画，用 offsetWidth/offsetHeight 还原未缩放几何，避免注入项被缩成 29px。
+  const rawScaleX = referenceItem.offsetWidth > 0 && itemRect.width > 0
+    ? itemRect.width / referenceItem.offsetWidth
+    : 1;
+  const scaleX = rawScaleX > 0.5 && rawScaleX < 1.5 ? rawScaleX : 1;
 
   const cssPadStart = parseFloat(isRtl ? itemStyle.paddingRight : itemStyle.paddingLeft);
   const cssPadEnd = parseFloat(isRtl ? itemStyle.paddingLeft : itemStyle.paddingRight);
   let padStart = Number.isFinite(cssPadStart) && cssPadStart > 0 ? Math.round(cssPadStart) : defaults.padStart;
   const padEnd = Number.isFinite(cssPadEnd) && cssPadEnd > 0 ? Math.round(cssPadEnd) : defaults.padEnd;
 
-  const nativeIcon = referenceItem.querySelector<HTMLElement>('mat-icon, gem-icon, svg');
+  const nativeIcon = findNativeMenuIcon(referenceItem);
   const iconRect = nativeIcon?.getBoundingClientRect();
-  const hasIconRect = Boolean(iconRect && iconRect.width >= 12 && iconRect.width <= 32 && itemRect.width > 0);
-  const iconBoxSize = hasIconRect ? Math.round(iconRect!.width) : defaults.iconBoxSize;
+  const unscaledIconWidth = iconRect ? iconRect.width / scaleX : 0;
+  const hasIconRect = Boolean(iconRect && unscaledIconWidth >= 12 && unscaledIconWidth <= 32 && itemRect.width > 0);
+  const iconBoxSize = hasIconRect ? Math.round(unscaledIconWidth) : defaults.iconBoxSize;
   if (hasIconRect) {
-    const measuredStart = Math.round(isRtl ? itemRect.right - iconRect!.right : iconRect!.left - itemRect.left);
+    const measuredStart = Math.round(
+      (isRtl ? itemRect.right - iconRect!.right : iconRect!.left - itemRect.left) / scaleX
+    );
     if (measuredStart >= 0 && measuredStart <= 32) {
       padStart = measuredStart;
     }
@@ -557,13 +586,15 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
   let gap = defaults.gap;
   if (labelInfo && hasIconRect) {
     const measuredGap = Math.round(
-      isRtl ? iconRect!.left - labelInfo.rect.right : labelInfo.rect.left - iconRect!.right
+      (isRtl ? iconRect!.left - labelInfo.rect.right : labelInfo.rect.left - iconRect!.right) / scaleX
     );
     if (measuredGap >= 4 && measuredGap <= 28) {
       gap = measuredGap;
     }
   } else if (labelInfo && itemRect.width > 0) {
-    const labelStart = Math.round(isRtl ? itemRect.right - labelInfo.rect.right : labelInfo.rect.left - itemRect.left);
+    const labelStart = Math.round(
+      (isRtl ? itemRect.right - labelInfo.rect.right : labelInfo.rect.left - itemRect.left) / scaleX
+    );
     const derivedGap = labelStart - padStart - iconBoxSize;
     if (derivedGap >= 4 && derivedGap <= 28) {
       gap = derivedGap;
@@ -571,7 +602,8 @@ function measureNativeMenuItemMetrics(referenceItem?: HTMLElement): NativeMenuIt
   }
 
   const textStyle = labelInfo?.style ?? itemStyle;
-  const height = itemRect.height >= 28 && itemRect.height <= 56 ? Math.round(itemRect.height) : defaults.height;
+  const unscaledHeight = referenceItem.offsetHeight || parseFloat(itemStyle.height) || itemRect.height;
+  const height = unscaledHeight >= 28 && unscaledHeight <= 56 ? Math.round(unscaledHeight) : defaults.height;
 
   return {
     padStart,
@@ -601,7 +633,11 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
     return null;
   }
 
-  const metrics = measureNativeMenuItemMetrics(deleteItem);
+  // Delete 项在新版 UI 中带红色警示色，优先以同级常规菜单项（如 Share/Rename）作为度量基准，避免误继承红色。
+  const neutralSibling = Array.from(container.querySelectorAll<HTMLElement>('[role="menuitem"], button')).find(
+    (el) => el !== deleteItem && !el.hasAttribute(MENU_ITEM_ATTR)
+  );
+  const metrics = measureNativeMenuItemMetrics(neutralSibling ?? deleteItem);
 
   const item = document.createElement('button');
   item.type = 'button';
@@ -619,6 +655,7 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   item.style.setProperty('height', `${metrics.height}px`, 'important');
   item.style.setProperty('min-height', `${metrics.height}px`, 'important');
   item.style.setProperty('max-height', `${metrics.height}px`, 'important');
+  item.style.setProperty('flex-shrink', '0', 'important');
   item.style.setProperty('padding-top', '0', 'important');
   item.style.setProperty('padding-bottom', '0', 'important');
   item.style.setProperty('padding-inline-start', `${metrics.padStart}px`, 'important');

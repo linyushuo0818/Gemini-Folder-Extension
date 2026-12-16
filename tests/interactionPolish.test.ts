@@ -83,6 +83,11 @@ test('matchNativeMenuAction matches by data-test-id, mat-icon, and localized tex
   assert.equal(matchNativeMenuAction({ text: '重命名' }, 'rename'), true);
   assert.equal(matchNativeMenuAction({ text: '删除' }, 'delete'), true);
 
+  // Base UI menu items (no mat-icon, icon-font ligature text prefix, null testId on Share/Rename)
+  assert.equal(matchNativeMenuAction({ testId: null, iconNames: ['share_2'], text: 'share_2Share' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ testId: null, iconNames: ['edit'], text: 'editRename' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ testId: 'delete-button', iconNames: ['delete'], text: 'deleteDelete' }, 'delete'), true);
+
   // Never match unrelated, disabled, or extension-injected items
   assert.equal(matchNativeMenuAction({ testId: 'pin-button', iconNames: ['push_pin'], text: ' Pin ' }, 'share'), false);
   assert.equal(matchNativeMenuAction({ testId: 'delete-button', disabled: true, text: 'Delete' }, 'delete'), false);

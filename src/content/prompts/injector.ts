@@ -1,5 +1,6 @@
 import { CIRCLE_RADIUS } from '../ui/radii';
 import { renderUiIcon } from '../ui/uiIcons';
+import { findComposer } from './composer';
 const PROMPT_BTN_ATTR = 'data-gp-prompt-btn';
 const PROMPT_BTN_ID = 'gp-prompt-btn';
 const TOOL_HINTS = ['tools', '\u5de5\u5177'];
@@ -7,11 +8,13 @@ const UPLOAD_HINTS = [
     'upload',
     'add files',
     'add file',
+    'input menu',
     '\u9644\u4ef6',
     '\u4e0a\u4f20',
-    '\u6587\u4ef6'
+    '\u6587\u4ef6',
+    '\u8f93\u5165\u83dc\u5355'
 ];
-const MIC_HINTS = ['mic', 'microphone', '\u9ea6\u514b\u98ce'];
+const MIC_HINTS = ['mic', 'microphone', 'dictate', 'voice', '\u9ea6\u514b\u98ce', '\u8bed\u97f3'];
 const SPEED_HINTS = ['fast', 'quick', '\u5feb\u901f'];
 const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406'];
 
@@ -76,6 +79,9 @@ function hasUploadHint(el: HTMLElement): boolean {
 
 function isIgnoredControl(el: HTMLElement): boolean {
     if (el.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) return true;
+    if (el.getAttribute('data-test-id') === 'bard-mode-menu-button' || el.closest('[data-test-id="bard-mode-menu-button"]')) {
+        return true;
+    }
     const label = elementLabel(el);
     const text = elementVisibleText(el);
     const nodeType = normalize(el.getAttribute('data-node-type'));
@@ -122,25 +128,9 @@ function uniqueElements(elements: HTMLElement[]): HTMLElement[] {
     return out;
 }
 
-function findComposer(): HTMLElement | null {
-    const selectors = [
-        'rich-textarea [contenteditable="true"]',
-        'div[contenteditable="true"][role="textbox"]',
-        'textarea'
-    ];
-    for (const selector of selectors) {
-        const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
-        const visible = candidates.find((candidate) => isVisibleElement(candidate));
-        if (visible) {
-            return visible;
-        }
-    }
-    return null;
-}
-
 function findComposerRoot(composer: HTMLElement): HTMLElement {
     return (
-        composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area') ||
+        composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ||
         composer.parentElement ||
         composer
     );
@@ -170,8 +160,8 @@ function isLikelyComposerToolbarButton(anchor: HTMLElement, composer: HTMLElemen
     const ar = anchor.getBoundingClientRect();
     const cr = composer.getBoundingClientRect();
     const centerY = ar.top + ar.height / 2;
-    const withinHorizontal = ar.right >= cr.left - 40 && ar.left <= cr.right + 40;
-    const withinVertical = centerY >= cr.top - 8 && centerY <= cr.bottom + 44;
+    const withinHorizontal = ar.right >= cr.left - 120 && ar.left <= cr.right + 40;
+    const withinVertical = centerY >= cr.top - 16 && centerY <= cr.bottom + 64;
     const sensibleSize = ar.width <= 320 && ar.height <= 96;
     return withinHorizontal && withinVertical && sensibleSize;
 }
@@ -315,21 +305,51 @@ function isToolsAnchor(el: HTMLElement): boolean {
     );
 }
 
+function findHorizontalActionRowTarget(
+    composer: HTMLElement,
+    composerRoot: HTMLElement,
+    anchorButton: HTMLElement
+): { container: HTMLElement; sibling: HTMLElement } | null {
+    let current: HTMLElement = anchorButton;
+    for (let depth = 0; depth < 5; depth += 1) {
+        const parent = current.parentElement;
+        if (!parent || parent === composerRoot || parent === document.body) break;
+        if (parent.contains(composer)) break;
+        const parentStyle = window.getComputedStyle(parent);
+        const isHorizontalFlex =
+            (parentStyle.display === 'flex' || parentStyle.display === 'inline-flex') &&
+            (parentStyle.flexDirection === 'row' || parentStyle.flexDirection === 'row-reverse');
+        if (isHorizontalFlex) {
+            return { container: parent, sibling: current };
+        }
+        // 穿透 Base UI / StyleX 的 display:contents 与单子元素包裹层，避免按钮在 block 容器内纵向堆叠。
+        const canAscend = parentStyle.display === 'contents' || parent.children.length === 1;
+        if (!canAscend) break;
+        current = parent;
+    }
+    return null;
+}
+
 function resolveInsertionTarget(
     composer: HTMLElement,
     anchorButton: HTMLElement
 ): { container: HTMLElement | null; sibling: HTMLElement } {
-    if (isToolsAnchor(anchorButton) || hasToolHint(anchorButton) || hasUploadHint(anchorButton)) {
-        const wrapper =
-            anchorButton.closest<HTMLElement>('simplified-input-menu') ||
-            anchorButton.closest<HTMLElement>('.toolbox-drawer-container, .toolbox-drawer-button-container') ||
-            anchorButton.closest<HTMLElement>('gem-icon-button') ||
-            anchorButton;
+    const composerRoot = findComposerRoot(composer);
+    const legacyWrapper =
+        anchorButton.closest<HTMLElement>('simplified-input-menu') ||
+        anchorButton.closest<HTMLElement>('.toolbox-drawer-container, .toolbox-drawer-button-container') ||
+        anchorButton.closest<HTMLElement>('gem-icon-button');
+    if (legacyWrapper && (isToolsAnchor(anchorButton) || hasToolHint(anchorButton) || hasUploadHint(anchorButton))) {
         const container =
-            wrapper.parentElement ||
+            legacyWrapper.parentElement ||
             anchorButton.closest<HTMLElement>('.leading-actions-wrapper') ||
-            findComposerRoot(composer);
-        return { container, sibling: wrapper };
+            composerRoot;
+        return { container, sibling: legacyWrapper };
+    }
+
+    const flexRowTarget = findHorizontalActionRowTarget(composer, composerRoot, anchorButton);
+    if (flexRowTarget) {
+        return flexRowTarget;
     }
 
     return {
@@ -454,13 +474,17 @@ function tryInject() {
     const targetContainer = insertion.container || root;
     if (!targetContainer) return;
 
-    createAndInjectButton(targetContainer, insertion.sibling);
+    createAndInjectButton(targetContainer, insertion.sibling, anchorButton);
     currentComposerRoot = root;
 }
 
-function createAndInjectButton(container: HTMLElement, sibling: Element) {
+function createAndInjectButton(container: HTMLElement, sibling: Element, anchorButton: HTMLElement) {
     const siblingEl = sibling as HTMLElement;
     const pickStyleSource = (): HTMLElement => {
+        const anchorRect = anchorButton.getBoundingClientRect();
+        if (anchorRect.height >= 28 && anchorRect.height <= 48) {
+            return anchorButton;
+        }
         const candidates = Array.from(container.querySelectorAll<HTMLElement>('button, div[role="button"]'))
             .filter((el) => el !== siblingEl && !el.hasAttribute(PROMPT_BTN_ATTR));
         const iconClassCandidates = candidates.filter((el) => /\bicon-button\b/.test(el.className));
@@ -501,10 +525,11 @@ function createAndInjectButton(container: HTMLElement, sibling: Element) {
     const computed = window.getComputedStyle(styleSource);
     const parsedHeight = Number.parseFloat(computed.height || '');
     const iconButtonSize = Number.isFinite(parsedHeight) && parsedHeight > 0
-        ? Math.max(36, Math.min(44, Math.round(parsedHeight)))
+        ? Math.max(32, Math.min(44, Math.round(parsedHeight)))
         : 40;
     const width = `${iconButtonSize}px`;
     const height = `${iconButtonSize}px`;
+    const svgSize = iconButtonSize <= 34 ? 18 : 20;
 
     btn.style.setProperty('width', width, 'important');
     btn.style.setProperty('height', height, 'important');
@@ -521,19 +546,19 @@ function createAndInjectButton(container: HTMLElement, sibling: Element) {
     iconSpan.style.display = 'flex';
     iconSpan.style.alignItems = 'center';
     iconSpan.style.justifyContent = 'center';
-    iconSpan.style.width = '20px';
-    iconSpan.style.height = '20px';
-    iconSpan.style.flex = '0 0 20px';
+    iconSpan.style.width = `${svgSize}px`;
+    iconSpan.style.height = `${svgSize}px`;
+    iconSpan.style.flex = `0 0 ${svgSize}px`;
 
     // Check if source had a specific icon class we might want to mimic (size-wise)
-    // but honestly, we forced the button to 40x40 flex centered, so just inserting our SVG/Icon is safest.
+    // but honestly, we forced the button to flex centered, so just inserting our SVG/Icon is safest.
 
     // Always use SVG to avoid ligature text leaking (e.g. "library_books").
     iconSpan.innerHTML = PROMPT_ICON_SVG.trim();
     const svg = iconSpan.querySelector('svg');
     if (svg) {
-        svg.setAttribute('width', '20');
-        svg.setAttribute('height', '20');
+        svg.setAttribute('width', String(svgSize));
+        svg.setAttribute('height', String(svgSize));
     }
 
     btn.appendChild(iconSpan);

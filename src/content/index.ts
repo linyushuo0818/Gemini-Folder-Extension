@@ -604,7 +604,14 @@ function getSafeNativeChatRow(
 
   const tag = row.tagName.toLowerCase();
   const role = row.getAttribute('role') || '';
-  if (tag === 'li' || tag === 'gem-nav-list-item' || role === 'listitem') return row;
+  if (
+    tag === 'li' ||
+    tag === 'gem-nav-list-item' ||
+    role === 'listitem' ||
+    row.getAttribute('data-test-id') === 'conversation'
+  ) {
+    return row;
+  }
 
   const parentConversationCount = row.parentElement
     ? collectNativeChatLinks(row.parentElement).length

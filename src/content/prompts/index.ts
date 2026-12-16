@@ -19,22 +19,40 @@ function installPromptTriggers() {
 
   document.addEventListener('beforeinput', (event) => {
     pendingSlash = null;
-    const typedSlash = slashKeyTarget === event.target;
+    const composer = findComposer();
+    const targetInComposer = Boolean(composer && event.target instanceof Node && composer.contains(event.target));
+    const typedSlash = Boolean(
+      composer &&
+      slashKeyTarget instanceof Node &&
+      composer.contains(slashKeyTarget) &&
+      targetInComposer
+    );
     slashKeyTarget = null;
     if (!typedSlash || !(event instanceof InputEvent) || composing || event.isComposing ||
         event.inputType !== 'insertText' || event.data !== '/') return;
-    const composer = findComposer();
-    if (composer && event.target === composer && !getComposerPlainText(composer).trim()) {
+    if (composer && !getComposerPlainText(composer).trim()) {
       pendingSlash = composer;
     }
   }, true);
 
+  document.addEventListener('beforeinput', (event) => {
+    const composer = pendingSlash;
+    if (!composer || !event.defaultPrevented) return;
+    pendingSlash = null;
+    // Lexical 在 beforeinput 中调用 preventDefault 并同步写入文本，不会再派发原生 input 事件。
+    if (event.target instanceof Node && composer.contains(event.target) &&
+        event instanceof InputEvent && event.inputType === 'insertText' && event.data === '/' &&
+        !event.isComposing && getComposerPlainText(composer).trim() === '/') {
+      PromptPicker.getInstance().open(captureComposer(composer, true), composer);
+    }
+  }, false);
+
   document.addEventListener('input', (event) => {
     const composer = pendingSlash;
     pendingSlash = null;
-    if (composer && event.target === composer && event instanceof InputEvent &&
-        event.inputType === 'insertText' && event.data === '/' && !event.isComposing &&
-        getComposerPlainText(composer).trim() === '/') {
+    if (composer && event.target instanceof Node && composer.contains(event.target) &&
+        event instanceof InputEvent && event.inputType === 'insertText' && event.data === '/' &&
+        !event.isComposing && getComposerPlainText(composer).trim() === '/') {
       PromptPicker.getInstance().open(captureComposer(composer, true), composer);
     }
   }, true);

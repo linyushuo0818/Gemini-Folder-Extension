@@ -82,6 +82,12 @@ function stopDeleteConfirmWatcher(): void {
   }
 }
 
+const EXTENSION_HOST_SELECTOR = '#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host';
+
+function isExtensionElement(el: Element | null): boolean {
+  return Boolean(el && el.closest(EXTENSION_HOST_SELECTOR));
+}
+
 // 仅在用户实际点击 Gemini 官方删除确认框里的确认按钮时才通知已确认删除，避免点 Cancel 后误清理归属。
 function watchNativeDeleteDialogConfirmation(onConfirmed: () => void): void {
   stopDeleteConfirmWatcher();
@@ -90,10 +96,11 @@ function watchNativeDeleteDialogConfirmation(onConfirmed: () => void): void {
   const { signal } = controller;
 
   const isInsideNativeDialog = (target: EventTarget | null): HTMLElement | null => {
-    if (!(target instanceof Element)) return null;
-    return target.closest<HTMLElement>(
-      '.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container, .cdk-overlay-container [role="alertdialog"]'
+    if (!(target instanceof Element) || isExtensionElement(target)) return null;
+    const dialog = target.closest<HTMLElement>(
+      '.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container, .cdk-overlay-container [role="alertdialog"], [role="dialog"], [role="alertdialog"], mat-dialog-container'
     );
+    return dialog && !isExtensionElement(dialog) ? dialog : null;
   };
 
   const inspectButton = (button: HTMLButtonElement | null) => {
@@ -152,6 +159,7 @@ function ensureProxyStyle(): void {
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .conversation-actions-menu,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .mat-mdc-menu-panel,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-transparent-backdrop,
+    :root[${PROXY_ACTIVE_ATTR}="true"] [role="menu"],
     [${PROXY_CLOSING_ATTR}="true"] {
       visibility: hidden !important;
       opacity: 0 !important;
@@ -169,6 +177,15 @@ function markClosingMenuHidden(menu: HTMLElement): void {
   if (pane) targets.add(pane);
   const boundingBox = menu.closest<HTMLElement>('.cdk-overlay-connected-position-bounding-box');
   if (boundingBox) targets.add(boundingBox);
+  if (!pane && !menu.closest('.cdk-overlay-container')) {
+    let portal: HTMLElement | null = menu;
+    while (portal?.parentElement && portal.parentElement !== document.body && portal.parentElement !== document.documentElement) {
+      portal = portal.parentElement;
+    }
+    if (portal && portal !== document.body && portal !== document.documentElement && !isExtensionElement(portal)) {
+      targets.add(portal);
+    }
+  }
   if (!document.querySelector('.cdk-overlay-container [role="dialog"], .cdk-overlay-container mat-dialog-container')) {
     document
       .querySelectorAll<HTMLElement>('.cdk-overlay-container .cdk-overlay-transparent-backdrop')
@@ -224,7 +241,7 @@ export function findNativeChatRowById(
     const row = findChatRowElement(link, chatsList);
     if (row && chatsList.contains(row)) return row;
   }
-  const rows = Array.from(chatsList.querySelectorAll<HTMLElement>('gem-nav-list-item, [role="listitem"], li'));
+  const rows = Array.from(chatsList.querySelectorAll<HTMLElement>('gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li'));
   return rows.find((row) => !row.closest('#gemini-projects-host') && getConversationIdFromChatRow(row) === conversationId) ?? null;
 }
 
@@ -297,33 +314,58 @@ export function matchNativeMenuAction(
   return spec.textTokens.some((token) => normalizedText === token || normalizedText.includes(token));
 }
 
+function collectItemIconNames(item: HTMLElement): string[] {
+  const names: string[] = [];
+  for (const icon of Array.from(item.querySelectorAll('mat-icon'))) {
+    names.push(icon.getAttribute('fonticon') || '', icon.getAttribute('data-mat-icon-name') || '');
+  }
+  for (const span of Array.from(item.querySelectorAll<HTMLElement>('span'))) {
+    if (span.children.length !== 0) continue;
+    const text = (span.textContent || '').trim();
+    if (!text || text.length > 32) continue;
+    const fontFamily = getComputedStyle(span).fontFamily.toLowerCase();
+    if (/symbols|material\s+icons/.test(fontFamily)) {
+      names.push(text);
+    }
+  }
+  return names;
+}
+
 export function findNativeMenuActionButton(
   menuRoot: HTMLElement,
   action: NativeChatAction
-): HTMLButtonElement | null {
-  const candidates = Array.from(menuRoot.querySelectorAll<HTMLButtonElement>('button[role="menuitem"], button'));
-  for (const button of candidates) {
-    const iconNames = Array.from(button.querySelectorAll('mat-icon')).flatMap((icon) => [
-      icon.getAttribute('fonticon') || '',
-      icon.getAttribute('data-mat-icon-name') || ''
-    ]);
+): HTMLElement | null {
+  const candidates = Array.from(menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"], button'));
+  for (const item of candidates) {
+    const iconNames = collectItemIconNames(item);
+    const disabled =
+      (item instanceof HTMLButtonElement && item.disabled) ||
+      item.getAttribute('aria-disabled') === 'true';
     const matched = matchNativeMenuAction(
       {
-        testId: button.getAttribute('data-test-id') || button.getAttribute('data-testid'),
+        testId: item.getAttribute('data-test-id') || item.getAttribute('data-testid'),
         iconNames,
-        text: button.textContent,
-        isExtensionItem: button.hasAttribute('data-gp-item'),
-        disabled: button.disabled || button.getAttribute('aria-disabled') === 'true'
+        text: item.textContent,
+        isExtensionItem: item.hasAttribute('data-gp-item'),
+        disabled
       },
       action
     );
-    if (matched) return button;
+    if (matched) return item;
   }
   return null;
 }
 
 function isClosingMenuElement(el: HTMLElement): boolean {
   return el.hasAttribute(PROXY_CLOSING_ATTR) || Boolean(el.closest(`[${PROXY_CLOSING_ATTR}="true"]`));
+}
+
+function queryNativeMenuPanels(): HTMLElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.cdk-overlay-container .conversation-actions-menu[role="menu"], .cdk-overlay-container .mat-mdc-menu-panel[role="menu"], [role="menu"]'
+    )
+  ).filter((panel) => !isExtensionElement(panel));
 }
 
 function locateOpenedMenu(
@@ -334,16 +376,11 @@ function locateOpenedMenu(
   const candidateNodes: HTMLElement[] = [];
   if (controlledId) {
     const controlled = document.getElementById(controlledId);
-    if (controlled && controlled.isConnected && controlled.querySelector('button[role="menuitem"], button')) {
+    if (controlled && controlled.isConnected && controlled.querySelector('[role="menuitem"], button')) {
       candidateNodes.push(controlled);
     }
   }
-  const panels = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '.cdk-overlay-container .conversation-actions-menu[role="menu"], .cdk-overlay-container .mat-mdc-menu-panel[role="menu"]'
-    )
-  );
-  for (const panel of panels) {
+  for (const panel of queryNativeMenuPanels()) {
     if (!candidateNodes.includes(panel) && panel.isConnected && isGeminiChatMenu(panel)) {
       candidateNodes.push(panel);
     }
@@ -389,17 +426,19 @@ function nextFrame(): Promise<void> {
 
 function dismissMenuForcefully(menu: HTMLElement | null, clickTarget: HTMLButtonElement): void {
   if (!menu || !menu.isConnected) return;
-  // menu 可能已经被设为 visibility:hidden，直接派发 Escape 给该菜单节点，避免操作其他正在退场的菜单遮罩。
-  menu.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'Escape',
-      code: 'Escape',
-      keyCode: 27,
-      which: 27,
-      bubbles: true,
-      cancelable: true
-    })
-  );
+  const escapeInit: KeyboardEventInit = {
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true
+  };
+  // menu 可能已经被设为 visibility:hidden，依次派发 Escape 给菜单与 document，兼容 Angular CDK 与 Base UI。
+  menu.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+  if (menu.isConnected) {
+    document.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+  }
   if (menu.isConnected) {
     dismissNativeMenu(menu, clickTarget);
   }
@@ -445,9 +484,7 @@ export async function triggerNativeChatAction(
       }
 
       // 记录点击前已存在的菜单节点（含上一条会话尚未卸载的退场菜单），严格防止误点上一条会话的按钮。
-      const preExistingMenus = new Set(
-        Array.from(document.querySelectorAll<HTMLElement>('.cdk-overlay-container [role="menu"]'))
-      );
+      const preExistingMenus = new Set(queryNativeMenuPanels());
 
       clickTarget.click();
       const menu = await waitForNativeMenu(triggerHost, preExistingMenus);

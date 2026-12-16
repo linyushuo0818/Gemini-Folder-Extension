@@ -436,6 +436,23 @@ function getStableProjectsInsertion(
     return { parent: root, insertBefore: null };
   }
 
+  // 新版 React 侧栏以独立 <section> 包裹 Notebooks / All 分区；把 Projects 插入在 All 分区包裹块之前，
+  // 避免侵入 React 管理的 <section> 内部或受其 overflow:hidden 裁切。
+  const chatsSectionContainer = chatsSection.closest<HTMLElement>('section');
+  if (chatsSectionContainer && root.contains(chatsSectionContainer)) {
+    let block: HTMLElement = chatsSectionContainer;
+    while (block.parentElement && block.parentElement !== root) {
+      const parent = block.parentElement;
+      const nonExtensionChildren = Array.from(parent.children).filter(
+        (child) => child.id !== PROJECTS_HOST_ID
+      );
+      if (nonExtensionChildren.length >= 2) {
+        return { parent, insertBefore: block };
+      }
+      block = parent;
+    }
+  }
+
   let candidate: HTMLElement = chatsSection;
   for (let depth = 0; candidate.parentElement && candidate.parentElement !== root && depth < 4; depth += 1) {
     const parent = candidate.parentElement;
@@ -629,7 +646,7 @@ export function getConversationIdFromChatRow(row: Element | null): string | null
 export function findChatRowElement(target: Element | null, listRoot?: HTMLElement | null): HTMLElement | null {
   if (!target) return null;
 
-  const directListItem = target.closest('gem-nav-list-item, [role="listitem"], li') as HTMLElement | null;
+  const directListItem = target.closest('gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li') as HTMLElement | null;
   if (directListItem) {
     return directListItem;
   }

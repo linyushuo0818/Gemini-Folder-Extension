@@ -300,7 +300,11 @@ export class PromptPicker {
   private updatePosition() {
     if (!this.session) return;
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
-    const rect = this.session.composer.getBoundingClientRect();
+    const composer = this.session.composer;
+    const anchorEl =
+      composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ??
+      composer;
+    const rect = anchorEl.getBoundingClientRect();
     const margin = 12;
     const gap = 10;
     const viewportWidth = window.innerWidth;
