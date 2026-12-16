@@ -2,6 +2,12 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.5
+
+- Restored Prompt Library injection, button clicks, `/` and `Alt+/` triggers, and multi-line prompt insertion for Gemini’s updated Lexical composer layout, aligning the Prompts button horizontally next to `+` and floating the picker cleanly above the composer pill.
+- Updated sidebar integration for Gemini’s new React and Base UI sidebar: anchored the Projects panel outside the native `All` section, restored native `Share` / `Rename` / `Delete` action proxying for Base UI menus, fixed `Move to Project` menu item height, color, and Escape dismissal, and handled single-chat row hiding.
+- Unified extension UI typography on Google Sans Flex / Google Sans, fixed submenu pin sizing, and preserved Projects section menu focus.
+
 ## v3.1.4
 
 - Reduced sidebar indentation so chat titles have more room. Vertical guides line up with project icons, and chat dots line up with project names.
