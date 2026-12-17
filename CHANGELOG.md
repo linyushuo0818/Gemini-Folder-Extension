@@ -2,6 +2,12 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.7
+
+- Fixed clicking a destination project inside **Move to Project** on uncategorized Gemini chats by guarding Shadow DOM submenu presses against Base UI's `document`-capture outside-press dismissal and suppressing closing-portal flashes after moving a chat.
+- Eliminated menu edge-flip jumps and exit flips by injecting **Move to Project** synchronously during Base UI's `data-starting-style` mount, resolving unscaled submenu anchor bounds during scale-in animations, retiring exiting triggers without shrinking closing menus, and preventing default focus rings on mouse open (`tabIndex = -1` with `:focus-visible` outlines).
+- Hardened menu, panel, and multi-tab reliability: prevented failed-injection observer retry loops, isolated pre-existing menus during A→B chat switches, preserved open menus across `window.resize`, kept scrollable menu keyboard focus and project chat menus aligned, enforced atomic background Undo checks and serialized cross-tab response fold merges, added `ResizeObserver` sidebar lifecycle tracking, enabled unassign drops on collapsed/empty `All` sections, disabled clipped Tab stops on folded responses, and restored Prompt Library focus when a focused item is deleted in another tab.
+
 ## v3.1.6
 
 - Fixed **Move to Project** intermittently missing in uncategorized Gemini chat menus by handling Base UI `click`-phase mounting (including long presses and high-refresh-rate displays), filtering closing/hidden-anchor and other-chat menus, supporting scrollable menus, and recognizing `[data-test-id="conversation"]` rows directly.
