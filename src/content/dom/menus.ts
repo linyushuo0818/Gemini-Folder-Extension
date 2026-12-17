@@ -70,7 +70,11 @@ function summarizeChatMenu(container: HTMLElement): {
 function isRowInChatsList(row: HTMLElement | null): boolean {
   if (!row) return false;
   const sidebarRoot = findSidebarRoot();
-  if (!sidebarRoot) return false;
+  if (!sidebarRoot || !sidebarRoot.contains(row)) return false;
+  if (row.closest('#gemini-projects-host')) return false;
+  if (row.getAttribute('data-test-id') === 'conversation' || row.closest('[data-test-id="conversation"]')) {
+    return true;
+  }
   const chatsHeader = findChatsSection(sidebarRoot);
   if (!chatsHeader) return false;
   const chatsList = findChatsListContainer(chatsHeader);
@@ -260,7 +264,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     session = controller;
     const { signal } = controller;
     let frame = 0;
-    let attempts = 0;
+    // 用绝对时间上限替代固定帧数，避免 120Hz 屏幕下 30 帧仅 ~250ms 导致鼠标按下略久于 click 时漏注。
+    const deadline = performance.now() + 1200;
     const findAndInject = () => {
       const root = findBestMenuRoot(button);
       if (root) {
@@ -275,15 +280,17 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
           const observer = new MutationObserver(() => {
             // Gemini 的菜单容器可在可见时被设为 pointer-events: none。
             if (!trigger?.isConnected || !nativeMenu?.getClientRects().length ||
-                getComputedStyle(nativeMenu).visibility === 'hidden') close();
+                getComputedStyle(nativeMenu).visibility === 'hidden' ||
+                nativeMenu.hasAttribute('data-closed') ||
+                nativeMenu.hasAttribute('data-ending-style')) close();
           });
           observer.observe(document.body, { childList: true, subtree: true });
-          observer.observe(nativeMenu, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+          observer.observe(nativeMenu, { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'data-closed', 'data-ending-style'] });
           signal.addEventListener('abort', () => observer.disconnect(), { once: true });
           return;
         }
       }
-      if (++attempts < 30) frame = requestAnimationFrame(findAndInject);
+      if (performance.now() < deadline) frame = requestAnimationFrame(findAndInject);
       else close();
     };
     frame = requestAnimationFrame(findAndInject);
@@ -294,7 +301,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     if (event.target instanceof Element) begin(event.target);
   }, { signal: lifecycle.signal, capture: true });
   document.addEventListener('click', (event) => {
-    if (!nativeMenu && event.detail === 0 && event.target instanceof Element) begin(event.target);
+    // Base UI 菜单在 click 阶段挂载而非 pointerdown；鼠标按下超过轮询窗口或首次未命中时在 click 重新触发注入。
+    if (!nativeMenu && event.target instanceof Element) begin(event.target);
     const path = event.composedPath();
     if (!path.includes(kebab!) && !path.includes(nativeMenu!) && !path.includes(submenu!)) close();
   }, { signal: lifecycle.signal, capture: true });
@@ -396,8 +404,20 @@ function findBestMenuRoot(targetEl?: HTMLElement): HTMLElement | null {
     candidates.push(...Array.from(root.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')));
   });
 
-  const visibleCandidates = candidates.filter((menu) => isMenuRootVisible(menu) && isGeminiChatMenu(menu));
+  const targetLabel = (targetEl?.getAttribute('aria-label') || '').trim();
+  const visibleCandidates = candidates.filter((menu) => {
+    if (!isMenuRootVisible(menu) || !isGeminiChatMenu(menu)) return false;
+    // 若触发按钮与 Base UI 菜单都带 aria-label，严格排除其他会话残留的菜单，防止错注到旧菜单里。
+    const menuLabel = (menu.getAttribute('aria-label') || '').trim();
+    if (targetLabel && menuLabel && menuLabel !== targetLabel) return false;
+    return true;
+  });
   if (!visibleCandidates.length) return null;
+
+  if (targetLabel) {
+    const exactOwned = visibleCandidates.find((menu) => (menu.getAttribute('aria-label') || '').trim() === targetLabel);
+    if (exactOwned) return exactOwned;
+  }
 
   const byHits = visibleCandidates
     .map((menu) => {
@@ -731,6 +751,8 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
     event.stopPropagation();
   });
 
+  container.querySelectorAll(`[${MENU_ITEM_ATTR}="move-to-project"]`).forEach((stale) => stale.remove());
+
   const insertParent = deleteItem?.parentNode || container;
   if (deleteItem?.parentNode) {
     deleteItem.parentNode.insertBefore(item, deleteItem.nextSibling);
@@ -753,7 +775,16 @@ function validateInjection(item: HTMLElement, menuRoot: HTMLElement): { passed: 
   const overlapArea = intersectionArea(menuRect, itemRect);
   const itemArea = Math.max(1, itemRect.width * itemRect.height);
   const overlap = overlapArea / itemArea;
-  const passed = menuRoot.contains(item) && overlap >= 0.95;
+  const menuStyle = window.getComputedStyle(menuRoot);
+  const isScrollableY =
+    (menuStyle.overflowY === 'auto' || menuStyle.overflowY === 'scroll') &&
+    menuRoot.scrollHeight > menuRoot.clientHeight + 2;
+  const fitsHorizontally =
+    itemRect.width > 0 &&
+    itemRect.height > 0 &&
+    itemRect.left >= menuRect.left - 2 &&
+    itemRect.right <= menuRect.right + 2;
+  const passed = menuRoot.contains(item) && (overlap >= 0.95 || (isScrollableY && fitsHorizontally));
   return { passed, overlap };
 }
 
@@ -768,6 +799,19 @@ function intersectionArea(a: DOMRect, b: DOMRect): number {
 }
 
 function isMenuRootVisible(element: HTMLElement): boolean {
+  if (element.hasAttribute('data-closed') || element.hasAttribute('data-ending-style')) {
+    return false;
+  }
+  if (element.hasAttribute('data-anchor-hidden') || element.closest('[data-anchor-hidden]')) {
+    return false;
+  }
+  const portal = element.closest<HTMLElement>('[data-base-ui-portal]');
+  if (portal) {
+    const portalStyle = window.getComputedStyle(portal);
+    if (portalStyle.display === 'none' || portalStyle.visibility === 'hidden' || portalStyle.opacity === '0') {
+      return false;
+    }
+  }
   const rect = element.getBoundingClientRect();
   const inViewport =
     rect.width > 0 &&
