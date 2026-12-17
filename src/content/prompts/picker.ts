@@ -872,6 +872,7 @@ export class PromptPicker {
 
     const focused = this.shadow.activeElement as HTMLElement | null;
     const focusedId = focused?.closest<HTMLElement>('.item')?.dataset.id;
+    const focusedIndex = focusedId ? this.visiblePromptIds.indexOf(focusedId) : -1;
     list.replaceChildren();
     this.visiblePromptIds = displayPrompts.map((prompt) => prompt.id);
     const count = this.shadow.getElementById('library-count');
@@ -885,7 +886,11 @@ export class PromptPicker {
       if (this.loadError) empty.setAttribute('role', 'status');
       list.appendChild(empty);
       this.selectedPromptId = null;
-      this.shadow.querySelector<HTMLInputElement>('.search-input')?.removeAttribute('aria-activedescendant');
+      const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');
+      searchInput?.removeAttribute('aria-activedescendant');
+      if (focusedId) {
+        searchInput?.focus({ preventScroll: true });
+      }
       if (this.searchQuery === '' || this.lockedHeight === null) {
         this.geometry = '';
         this.updatePosition();
@@ -895,7 +900,13 @@ export class PromptPicker {
       return;
     }
 
-    if (!this.selectedPromptId || !this.visiblePromptIds.includes(this.selectedPromptId)) {
+    const focusedRemoved = Boolean(focusedId && !this.visiblePromptIds.includes(focusedId));
+    const fallbackFocusIndex = focusedRemoved
+      ? Math.min(Math.max(0, focusedIndex), displayPrompts.length - 1)
+      : -1;
+    if (focusedRemoved && fallbackFocusIndex >= 0) {
+      this.selectedPromptId = this.visiblePromptIds[fallbackFocusIndex];
+    } else if (!this.selectedPromptId || !this.visiblePromptIds.includes(this.selectedPromptId)) {
       this.selectedPromptId = this.visiblePromptIds[0];
     }
 
@@ -978,6 +989,8 @@ export class PromptPicker {
       list.appendChild(item);
       if (focusedId === prompt.id) {
         (focused?.classList.contains('item-action-btn') ? editBtn : insertButton).focus({ preventScroll: true });
+      } else if (focusedRemoved && index === fallbackFocusIndex) {
+        insertButton.focus({ preventScroll: true });
       }
     });
     const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');

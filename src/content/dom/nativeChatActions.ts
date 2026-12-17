@@ -62,33 +62,37 @@ export function isDeleteConfirmButtonDescriptor(descriptor: {
 }
 
 export function selectOwnedNativeMenu<
-  T extends { id?: string; ariaLabel?: string | null; isClosing?: boolean }
+  T extends { id?: string; ariaLabel?: string | null; isClosing?: boolean; isOpen?: boolean }
 >(
   candidates: T[],
   controlledId: string | null,
   preExisting: Set<T>,
   ownerLabel?: string | null
 ): T | null {
-  // 当触发器已通过 aria-controls 指向明确面板 ID 时，严格只认该 ID，绝不回退到其他会话的菜单。
+  // 一律排除正在退场的菜单节点，防止连续代理或同名会话误命中旧菜单。
+  const activeCandidates = candidates.filter((item) => !item.isClosing);
+  // 当触发器已通过 aria-controls 指向明确面板 ID 时，严格只认该 ID；允许复用节点在重新打开（isOpen）后被选中。
   if (controlledId) {
-    return candidates.find((item) => item.id === controlledId && !item.isClosing && !preExisting.has(item)) ?? null;
+    const freshControlled = activeCandidates.find((item) => item.id === controlledId && !preExisting.has(item));
+    if (freshControlled) return freshControlled;
+    return activeCandidates.find((item) => item.id === controlledId && item.isOpen === true) ?? null;
   }
   const normalizedOwner = (ownerLabel || '').trim();
   if (normalizedOwner) {
-    // Base UI 菜单复用同会话节点且携带与触发器完全一致的 aria-label：优先新挂载节点，其次允许同会话复用节点，严禁跨会话误匹配。
-    const freshOwned = candidates.find(
-      (item) => item.ariaLabel?.trim() === normalizedOwner && !item.isClosing && !preExisting.has(item)
+    // Base UI 菜单复用同会话节点且携带与触发器一致的 aria-label：优先新挂载节点，其次仅允许未退场且已重新打开的复用节点。
+    const freshOwned = activeCandidates.find(
+      (item) => item.ariaLabel?.trim() === normalizedOwner && !preExisting.has(item)
     );
     if (freshOwned) return freshOwned;
-    const reusedOwned = candidates.find(
-      (item) => item.ariaLabel?.trim() === normalizedOwner
+    const reusedOpenOwned = activeCandidates.find(
+      (item) => item.ariaLabel?.trim() === normalizedOwner && item.isOpen === true
     );
-    if (reusedOwned) return reusedOwned;
+    if (reusedOpenOwned) return reusedOpenOwned;
   }
   const matchesOwnerOrUnlabeled = (item: T) =>
     !normalizedOwner || !item.ariaLabel?.trim() || item.ariaLabel.trim() === normalizedOwner;
-  return candidates.find(
-    (item) => !item.isClosing && !preExisting.has(item) && matchesOwnerOrUnlabeled(item)
+  return activeCandidates.find(
+    (item) => !preExisting.has(item) && matchesOwnerOrUnlabeled(item)
   ) ?? null;
 }
 
@@ -391,7 +395,18 @@ export function findNativeMenuActionButton(
 }
 
 function isClosingMenuElement(el: HTMLElement): boolean {
-  return el.hasAttribute(PROXY_CLOSING_ATTR) || Boolean(el.closest(`[${PROXY_CLOSING_ATTR}="true"]`));
+  return (
+    el.hasAttribute(PROXY_CLOSING_ATTR) ||
+    el.hasAttribute('data-closed') ||
+    el.hasAttribute('data-ending-style') ||
+    Boolean(el.closest(`[${PROXY_CLOSING_ATTR}="true"]`))
+  );
+}
+
+function isNativeMenuOpenElement(el: HTMLElement): boolean {
+  if (isClosingMenuElement(el)) return false;
+  if (el.hasAttribute('data-open')) return true;
+  return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
 }
 
 function queryNativeMenuPanels(): HTMLElement[] {
@@ -434,7 +449,8 @@ function locateOpenedMenu(
     node,
     id: node.id || undefined,
     ariaLabel: node.getAttribute('aria-label'),
-    isClosing: isClosingMenuElement(node)
+    isClosing: isClosingMenuElement(node),
+    isOpen: isNativeMenuOpenElement(node)
   }));
   const preExistingWrapped = new Set(wrapped.filter((entry) => preExistingMenus.has(entry.node)));
   const selected = selectOwnedNativeMenu(wrapped, controlledId, preExistingWrapped, ownerLabel);

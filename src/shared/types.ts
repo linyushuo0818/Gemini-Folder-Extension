@@ -100,7 +100,13 @@ export type BackgroundRequest =
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
   | { type: 'deleteProject'; projectId: string }
-  | { type: 'moveChat'; conversationId: string; projectId: string | null; metadata?: NativeChatMetadata }
+  | {
+      type: 'moveChat';
+      conversationId: string;
+      projectId: string | null;
+      metadata?: NativeChatMetadata;
+      expectedCurrentProjectId?: string | null;
+    }
   | { type: 'upsertChatRefs'; chats: NativeChatMetadata[] }
   | { type: 'updateUiPrefs'; prefs: Partial<UiPrefs> }
   | { type: 'getPrompts' }
@@ -111,8 +117,18 @@ export type BackgroundRequest =
   | { type: 'syncNow' }
   | { type: 'connectGoogleDrive' }
   | { type: 'disconnectGoogleDrive' }
+  | { type: 'mergeResponseFolds'; adds: string[]; deletes: string[]; maxRemembered: number }
   | { type: 'syncIfStale'; bypassBackoff?: boolean };
 
 export type BackgroundResponse =
-  | { ok: true; shouldShowReviewPrompt?: boolean; state?: StoredState; prompts?: PromptsData; syncStatus?: CloudSyncStatus; warning?: string }
+  | {
+      ok: true;
+      shouldShowReviewPrompt?: boolean;
+      state?: StoredState;
+      prompts?: PromptsData;
+      syncStatus?: CloudSyncStatus;
+      warning?: string;
+      conflict?: boolean;
+      foldedKeys?: string[];
+    }
   | { ok: false; error: string; syncStatus?: CloudSyncStatus };

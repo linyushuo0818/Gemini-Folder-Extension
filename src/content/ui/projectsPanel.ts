@@ -243,6 +243,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         { transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }
       ], { duration: 180, easing: MOTION_EASE });
     }
+    chatMenu.reconcile(state, panelRoot);
   }
 
   function clearDragExpandTimer() {
@@ -313,6 +314,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           const hasNativeActions = options.canRunNativeChatAction(chatId);
           chatMenu.open(
             chatMenuButton,
+            chatId,
             chatProjectId,
             project.name,
             {
@@ -3057,6 +3059,8 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     onNativeAction: (action: NativeChatAction) => Promise<void>;
   } | null = null;
   let opener: HTMLElement | null = null;
+  let activeChatId: string | null = null;
+  let activeProjectId: string | null = null;
   let closeSubmenu: ((restoreFocus?: boolean) => void) | null = null;
   let activeSubmenuEl: HTMLElement | null = null;
   let activeTriggerEl: HTMLElement | null = null;
@@ -3071,6 +3075,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
 
   function open(
     anchor: HTMLElement,
+    chatId: string,
     projectId: string,
     projectName: string,
     nextCallbacks: {
@@ -3085,6 +3090,8 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     hoverController = new AbortController();
     callbacks = nextCallbacks;
     opener = anchor;
+    activeChatId = chatId;
+    activeProjectId = projectId;
     const anchorRect = anchor.getBoundingClientRect();
 
     // 获取其他项目列表（排除当前项目）
@@ -3211,8 +3218,46 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     submenuIntent.reset();
     hideSurface(menu);
     callbacks = null;
-    if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
+    const prevOpener = opener;
+    const prevProjectId = activeProjectId;
     opener = null;
+    activeChatId = null;
+    activeProjectId = null;
+    if (restoreFocus) {
+      if (prevOpener?.isConnected) {
+        prevOpener.focus({ preventScroll: true });
+      } else {
+        const panelHost = document.getElementById('gemini-projects-host')?.shadowRoot;
+        const fallback =
+          (prevProjectId
+            ? panelHost?.querySelector<HTMLElement>(`.gp-project[data-gp-project-id="${CSS.escape(prevProjectId)}"] .gp-project-row`)
+            : null) ??
+          panelHost?.querySelector<HTMLElement>('[data-gp-action="toggle-section"]');
+        fallback?.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function reconcile(state: RuntimeState, panelRoot: HTMLElement) {
+    if (menu.dataset.gpMotionState !== 'open') return;
+    const stillValid =
+      Boolean(opener?.isConnected) &&
+      Boolean(activeChatId && activeProjectId) &&
+      state.chatIndex.get(activeChatId!)?.projectId === activeProjectId &&
+      state.expandedProjectIds.has(activeProjectId!);
+    if (stillValid) return;
+    const shadow = layer.getRootNode() as ShadowRoot;
+    const focusInsideMenu = Boolean(shadow.activeElement && menu.contains(shadow.activeElement));
+    const prevProjectId = activeProjectId;
+    close(false);
+    if (focusInsideMenu) {
+      const fallback =
+        (prevProjectId
+          ? panelRoot.querySelector<HTMLElement>(`.gp-project[data-gp-project-id="${CSS.escape(prevProjectId)}"] .gp-project-row`)
+          : null) ??
+        panelRoot.querySelector<HTMLElement>('[data-gp-action="toggle-section"]');
+      fallback?.focus({ preventScroll: true });
+    }
   }
 
   menu.addEventListener('click', (event) => {
@@ -3257,9 +3302,15 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
   document.addEventListener('click', (event) => {
     if (!event.composedPath().includes(menu)) close();
   }, { signal, capture: true });
+  document.addEventListener('scroll', (event) => {
+    if (menu.dataset.gpMotionState !== 'open' || !opener || !(event.target instanceof Node)) return;
+    if (event.target.contains(opener) || event.target.contains(document.getElementById('gemini-projects-host'))) {
+      close();
+    }
+  }, { signal, capture: true });
   window.addEventListener('resize', () => close(), { signal });
 
-  return { open, close, isOpen: () => menu.dataset.gpMotionState === 'open' };
+  return { open, close, reconcile, isOpen: () => menu.dataset.gpMotionState === 'open' };
 }
 
 function createToast(layer: HTMLElement) {

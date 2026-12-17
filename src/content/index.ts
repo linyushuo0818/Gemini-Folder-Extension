@@ -82,6 +82,8 @@ let sidebarRoot: HTMLElement | null = null;
 let chatsList: HTMLElement | null = null;
 let rootObserver: MutationObserver | null = null;
 let sidebarObserver: MutationObserver | null = null;
+let sidebarResizeObserver: ResizeObserver | null = null;
+let lastObservedSidebarExpanded: boolean | null = null;
 let chatsObserver: MutationObserver | null = null;
 let rescanTimer: number | null = null;
 let pendingPanelRetryCount = 0;
@@ -327,18 +329,57 @@ function scheduleRescan(delay = RESCAN_DELAY_MS) {
   }, delay);
 }
 
+function releaseSidebarWatchers() {
+  sidebarObserver?.disconnect();
+  sidebarObserver = null;
+  sidebarResizeObserver?.disconnect();
+  sidebarResizeObserver = null;
+  lastObservedSidebarExpanded = null;
+  sidebarRoot = null;
+}
+
+function attachSidebarWatchers(targetSidebar: HTMLElement) {
+  sidebarObserver?.disconnect();
+  sidebarObserver = new MutationObserver((mutations) => {
+    const relevant = mutations.some((mutation) =>
+      !(mutation.target instanceof HTMLElement && mutation.target.closest('#gemini-projects-host'))
+    );
+    if (relevant) scheduleRescan();
+  });
+  sidebarObserver.observe(targetSidebar, { childList: true, subtree: true });
+
+  sidebarResizeObserver?.disconnect();
+  lastObservedSidebarExpanded = isExpandedSidebar(targetSidebar);
+  if (typeof ResizeObserver !== 'undefined') {
+    // 监听侧栏纯样式/宽度开合动画，不依赖 DOM childList 增删即可实时重扫。
+    sidebarResizeObserver = new ResizeObserver(() => {
+      if (!targetSidebar.isConnected) {
+        releaseSidebarWatchers();
+        scheduleRescan(0);
+        return;
+      }
+      const expanded = isExpandedSidebar(targetSidebar);
+      if (expanded !== lastObservedSidebarExpanded) {
+        lastObservedSidebarExpanded = expanded;
+        scheduleRescan(0);
+      }
+    });
+    sidebarResizeObserver.observe(targetSidebar);
+  }
+}
+
 function rescanSidebar() {
   if (!stateReady) void loadInitialState().then(() => { if (stateReady) scheduleRescan(0); });
   state.activeConversationId = getConversationId(window.location.href);
 
   if (isSparkSurface()) {
-    cleanupInjectedProjects();
+    cleanupInjectedProjects(true);
     return;
   }
 
   const nextSidebar = findSidebarRoot();
   if (!nextSidebar) {
-    if (panel) cleanupInjectedProjects();
+    if (panel || sidebarRoot) cleanupInjectedProjects(true);
     if (pendingPanelRetryCount < PANEL_READY_RETRY_LIMIT) {
       pendingPanelRetryCount += 1;
       scheduleRescan(PANEL_READY_RETRY_MS);
@@ -346,25 +387,18 @@ function rescanSidebar() {
     return;
   }
 
+  if (sidebarRoot !== nextSidebar) {
+    cleanupInjectedProjects(true);
+    sidebarRoot = nextSidebar;
+    attachSidebarWatchers(sidebarRoot);
+    pendingPanelRetryCount = 0;
+  }
+
   if (!isExpandedSidebar(nextSidebar)) {
     state.nativeConversationIds = new Set();
     state.nativeChatsReady = false;
-    cleanupInjectedProjects();
+    cleanupInjectedProjects(false);
     return;
-  }
-
-  if (sidebarRoot !== nextSidebar) {
-    cleanupInjectedProjects();
-    sidebarRoot = nextSidebar;
-    sidebarObserver?.disconnect();
-    sidebarObserver = new MutationObserver((mutations) => {
-      const relevant = mutations.some((mutation) =>
-        !(mutation.target instanceof HTMLElement && mutation.target.closest('#gemini-projects-host'))
-      );
-      if (relevant) scheduleRescan();
-    });
-    sidebarObserver.observe(sidebarRoot, { childList: true, subtree: true });
-    pendingPanelRetryCount = 0;
   }
 
   if (!ensurePanel()) {
@@ -438,8 +472,8 @@ function ensurePanel() {
       onToggleIconMotion: handleToggleIconMotion,
       getResponseFoldingEnabled: () => responseFoldingEnabled,
       onToggleResponseFolding: handleToggleResponseFolding,
-      onRemoveChatFromProject: (conversationId) => handleMoveChat(conversationId, null),
-      onMoveChatToProject: handleMoveChat,
+      onRemoveChatFromProject: async (conversationId) => { await handleMoveChat(conversationId, null); },
+      onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
       canRunNativeChatAction: (conversationId) => hasNativeChatKebab(conversationId, chatsList),
       onNativeChatAction: handleNativeChatAction
@@ -743,7 +777,11 @@ async function handleDeleteProject(projectId: string) {
   panel?.showToast('Project deleted — chats remain in Gemini');
 }
 
-async function handleMoveChat(conversationId: string, projectId: string | null) {
+async function handleMoveChat(
+  conversationId: string,
+  projectId: string | null,
+  expectedCurrentProjectId?: string | null
+): Promise<{ conflict?: boolean }> {
   const existing = state.chatIndex.get(conversationId);
   const link = !existing?.lastUrl ? findNativeLinkByConversationId(conversationId) : null;
   const metadata = link ? readNativeMetadata(conversationId, link) : undefined;
@@ -770,15 +808,25 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
   }
 
   try {
-    const response = await sendMessage({ type: 'moveChat', conversationId, projectId, metadata });
+    const response = await sendMessage({
+      type: 'moveChat',
+      conversationId,
+      projectId,
+      metadata,
+      ...(expectedCurrentProjectId !== undefined ? { expectedCurrentProjectId } : {})
+    });
     if (!response.ok) throw new Error(response.error);
     if (response.state && storageSyncSeq === beforeStorageSeq) {
       committedProjects = response.state.projects;
       committedChatIndex = new Map(Object.entries(response.state.chatIndex));
     }
+    if (response.conflict) {
+      return { conflict: true };
+    }
     if (projectId !== null) {
       scheduleReviewPromptCheck(6000);
     }
+    return { conflict: false };
   } finally {
     if (pendingChatMoves.get(conversationId)?.token === token) {
       pendingChatMoves.delete(conversationId);
@@ -799,18 +847,10 @@ async function handleUndoMoveChat(
     panel?.showToast('Chat was already moved elsewhere');
     return;
   }
-  const latest = await sendMessage({ type: 'getState' });
-  if (latest.ok && latest.state) {
-    const latestProjectId = latest.state.chatIndex[conversationId]?.projectId ?? null;
-    if (latestProjectId !== expectedCurrentProjectId) {
-      applyCommittedState(latest.state);
-      applyNativeChatVisibility();
-      panel?.render(state);
-      panel?.showToast('Chat was already moved elsewhere');
-      return;
-    }
+  const result = await handleMoveChat(conversationId, restoreProjectId, expectedCurrentProjectId);
+  if (result.conflict) {
+    panel?.showToast('Chat was already moved elsewhere');
   }
-  await handleMoveChat(conversationId, restoreProjectId);
 }
 
 function reconcileConfirmedNativeDeletes() {
@@ -882,14 +922,18 @@ function clearDragFeedback() {
 }
 
 function findUnassignZone(target: EventTarget | null): HTMLElement | null {
-  if (!(target instanceof Element) || target.closest('#gemini-projects-host')) return null;
+  if (!(target instanceof Element) || !sidebarRoot?.contains(target) || target.closest('#gemini-projects-host')) return null;
   if (chatsList?.contains(target)) return chatsList;
   const all = target.closest<HTMLElement>('.chat-history');
-  if (all && sidebarRoot?.contains(all)) return all;
-  const allSection = target.closest<HTMLElement>('section');
-  return allSection && sidebarRoot?.contains(allSection) && chatsList && allSection.contains(chatsList)
-    ? allSection
-    : null;
+  if (all && sidebarRoot.contains(all)) return all;
+  // 新版 All 分区折起或未加载对话链接时 chatsList 可能为空，直接复用 All 分区锚点判定放置区域。
+  const chatsAnchor = findChatsSection(sidebarRoot);
+  if (chatsAnchor) {
+    const anchorSection = chatsAnchor.closest<HTMLElement>('section');
+    const zone = anchorSection && sidebarRoot.contains(anchorSection) ? anchorSection : chatsAnchor;
+    if (zone.contains(target)) return zone;
+  }
+  return null;
 }
 
 function installNativeDragHandlers() {
@@ -987,7 +1031,7 @@ function isSparkSurface(): boolean {
   return window.location.pathname === '/spark' || window.location.pathname.startsWith('/spark/');
 }
 
-function cleanupInjectedProjects() {
+function cleanupInjectedProjects(releaseSidebar = false) {
   clearDragFeedback();
   detachChatMenu?.();
   detachChatMenu = null;
@@ -998,6 +1042,9 @@ function cleanupInjectedProjects() {
   chatsList = null;
   chatsObserver?.disconnect();
   chatsObserver = null;
+  if (releaseSidebar) {
+    releaseSidebarWatchers();
+  }
   state.nativeConversationIds = new Set();
   state.nativeChatsReady = false;
   document.getElementById('gemini-projects-host')?.remove();

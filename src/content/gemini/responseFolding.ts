@@ -1,4 +1,6 @@
-import { storageLocalGet, storageLocalSet, webext } from '../../shared/webext';
+import { mergeFoldDelta, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
+import type { BackgroundResponse } from '../../shared/types';
+import { runtimeSendMessage, storageLocalGet, storageLocalSet, webext } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
@@ -8,8 +10,11 @@ import { renderUiIcon } from '../ui/uiIcons';
 
 const STYLE_ID = 'gp-response-fold-style';
 const FEATURE_ENABLED_KEY = 'gp_feature_response_folding_enabled';
-const FOLDS_KEY = 'gp_gemini_response_folds_v1';
+const FOLDS_KEY = RESPONSE_FOLDS_KEY;
 export const RESPONSE_FOLDING_ENABLED_KEY = FEATURE_ENABLED_KEY;
+export { mergeFoldDelta };
+const PREV_TABINDEX_ATTR = 'data-gp-rf-prev-tabindex';
+const TABBABLE_SELECTOR = 'a[href], button, input, textarea, select, summary, [tabindex], [contenteditable="true"]';
 
 const ROOT_CLASS = 'gp-rf-root';
 const COLLAPSED_CLASS = 'gp-rf-collapsed';
@@ -125,31 +130,7 @@ const runtime: RuntimeState = {
   consecutiveErrors: 0
 };
 
-export function mergeFoldDelta(
-  persistedKeys: Iterable<string>,
-  adds: Iterable<string>,
-  deletes: Iterable<string>,
-  maxRemembered: number
-): string[] {
-  const merged = new Set<string>();
-  for (const key of persistedKeys) {
-    if (key) merged.add(key);
-  }
-  for (const key of deletes) {
-    merged.delete(key);
-  }
-  for (const key of adds) {
-    if (!key) continue;
-    merged.delete(key);
-    merged.add(key);
-  }
-  while (merged.size > maxRemembered) {
-    const oldest = merged.values().next().value as string | undefined;
-    if (!oldest) break;
-    merged.delete(oldest);
-  }
-  return Array.from(merged);
-}
+// 保留纯函数导出以便测试与复用，具体实现位于 shared/responseFolding.ts。
 
 export function isResponseFoldingEnabled(): Promise<boolean> {
   return readFeatureEnabled();
@@ -546,6 +527,49 @@ function ensureFoldControls(root: HTMLElement): FoldControls {
   return { topButton, expandPill, bottomButton };
 }
 
+function restoreClippedTabStops(content: HTMLElement): void {
+  const managed = content.querySelectorAll<HTMLElement>(`[${PREV_TABINDEX_ATTR}]`);
+  for (const el of Array.from(managed)) {
+    const prev = el.getAttribute(PREV_TABINDEX_ATTR);
+    el.removeAttribute(PREV_TABINDEX_ATTR);
+    if (prev === '' || prev === null) {
+      el.removeAttribute('tabindex');
+    } else {
+      el.setAttribute('tabindex', prev);
+    }
+  }
+}
+
+// 折叠后屏蔽裁切线以下不可见控件的顺序 Tab 聚焦，避免键盘焦点落入不可见区域或撑滚裁切容器。
+function syncClippedTabStops(content: HTMLElement, collapsed: boolean): void {
+  if (!collapsed) {
+    restoreClippedTabStops(content);
+    return;
+  }
+  const contentRect = content.getBoundingClientRect();
+  if (contentRect.height <= 0) return;
+  const clipBottom = contentRect.bottom - 2;
+  const candidates = content.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR);
+  for (const el of Array.from(candidates)) {
+    if (el.hasAttribute(UI_ATTR) || el.closest(`[${UI_ATTR}]`)) continue;
+    const rect = el.getBoundingClientRect();
+    const isClipped = rect.top >= clipBottom;
+    if (isClipped) {
+      if (!el.hasAttribute(PREV_TABINDEX_ATTR)) {
+        const currentTabIndex = el.getAttribute('tabindex');
+        if (currentTabIndex === '-1') continue;
+        el.setAttribute(PREV_TABINDEX_ATTR, currentTabIndex ?? '');
+        el.setAttribute('tabindex', '-1');
+      }
+    } else if (el.hasAttribute(PREV_TABINDEX_ATTR)) {
+      const prev = el.getAttribute(PREV_TABINDEX_ATTR);
+      el.removeAttribute(PREV_TABINDEX_ATTR);
+      if (prev === '' || prev === null) el.removeAttribute('tabindex');
+      else el.setAttribute('tabindex', prev);
+    }
+  }
+}
+
 function applyCollapsedState(
   content: HTMLElement,
   controls: FoldControls,
@@ -556,6 +580,7 @@ function applyCollapsedState(
   const nextLabel = collapsed ? labels.expand : labels.collapse;
   const nextExpanded = collapsed ? 'false' : 'true';
   content.classList.toggle(COLLAPSED_CLASS, collapsed);
+  syncClippedTabStops(content, collapsed);
   // 仅在状态变化时更新属性，避免无谓的 DOM 变更触发扫描。
   if (controls.topButton.title !== nextLabel) controls.topButton.title = nextLabel;
   if (controls.topButton.getAttribute('aria-label') !== nextLabel) controls.topButton.setAttribute('aria-label', nextLabel);
@@ -579,6 +604,7 @@ function clearRootUi(root: HTMLElement): void {
   const content = runtime.contentByRoot.get(root);
   if (content) {
     content.classList.remove(COLLAPSED_CLASS);
+    restoreClippedTabStops(content);
   }
 
   root.querySelector<HTMLElement>(`:scope > .${BUTTON_CLASS}`)?.remove();
@@ -709,17 +735,36 @@ function flushPendingPersist(): void {
     });
     try {
       await guardedAsync('persist', async () => {
-        const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-        const raw = current?.[FOLDS_KEY];
-        const persistedKeys = raw && typeof raw === 'object'
-          ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
-          : [];
-        const mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
-        const payload: FoldMap = {};
-        for (const key of mergedKeys) {
-          payload[key] = 1;
+        // 优先经由后台 Service Worker 的串行队列原子合并增量，避免双标签页同时读取旧快照后互相覆盖。
+        let mergedKeys: string[] | null = null;
+        if (webext.runtime?.sendMessage) {
+          try {
+            const response = await runtimeSendMessage<BackgroundResponse>({
+              type: 'mergeResponseFolds',
+              adds: batchAdds,
+              deletes: batchDeletes,
+              maxRemembered: runtime.maxRemembered
+            });
+            if (response?.ok && Array.isArray(response.foldedKeys)) {
+              mergedKeys = response.foldedKeys;
+            }
+          } catch {
+            mergedKeys = null;
+          }
         }
-        await storageLocalSet({ [FOLDS_KEY]: payload });
+        if (mergedKeys === null) {
+          const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
+          const raw = current?.[FOLDS_KEY];
+          const persistedKeys = raw && typeof raw === 'object'
+            ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
+            : [];
+          mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
+          const payload: FoldMap = {};
+          for (const key of mergedKeys) {
+            payload[key] = 1;
+          }
+          await storageLocalSet({ [FOLDS_KEY]: payload });
+        }
         runtime.foldState = new Set(
           mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
         );

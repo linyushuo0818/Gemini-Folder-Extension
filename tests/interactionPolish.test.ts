@@ -14,6 +14,8 @@ import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/u
 import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
 import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
+import { createBackgroundService } from '../src/background/service';
+import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
 
@@ -109,13 +111,18 @@ test('selectOwnedNativeMenu strictly excludes pre-existing and closing menus fro
   assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], 'mat-menu-panel-3', preExisting), menuB);
   assert.equal(selectOwnedNativeMenu([menuA, preExistingVisible, menuB], null, preExisting), menuB);
 
-  // Base UI reused-node ownership: reuses A's menu when aria-label strictly matches A, but never crosses to B
-  const baseUiMenuA = { id: '_r_af_', ariaLabel: 'More options for Chat A', isClosing: true };
-  const baseUiMenuB = { id: '_r_bg_', ariaLabel: 'More options for Chat B', isClosing: false };
-  const basePreExisting = new Set([baseUiMenuA]);
-  assert.equal(selectOwnedNativeMenu([baseUiMenuA], null, basePreExisting, 'More options for Chat A'), baseUiMenuA);
-  assert.equal(selectOwnedNativeMenu([baseUiMenuA], null, basePreExisting, 'More options for Chat B'), null);
-  assert.equal(selectOwnedNativeMenu([baseUiMenuA, baseUiMenuB], null, basePreExisting, 'More options for Chat B'), baseUiMenuB);
+  // Base UI reused-node ownership: strictly rejects closing menus even when aria-label matches;
+  // only accepts reused nodes once they are open and not closing, and never crosses to chat B.
+  const baseUiClosingA = { id: '_r_af_', ariaLabel: 'More options for Chat A', isClosing: true, isOpen: false };
+  const baseUiReopenedA = { id: '_r_af_', ariaLabel: 'More options for Chat A', isClosing: false, isOpen: true };
+  const baseUiMenuB = { id: '_r_bg_', ariaLabel: 'More options for Chat B', isClosing: false, isOpen: true };
+  const basePreExisting = new Set([baseUiClosingA, baseUiReopenedA]);
+  assert.equal(selectOwnedNativeMenu([baseUiClosingA], null, basePreExisting, 'More options for Chat A'), null);
+  assert.equal(selectOwnedNativeMenu([baseUiReopenedA], null, basePreExisting, 'More options for Chat A'), baseUiReopenedA);
+  assert.equal(selectOwnedNativeMenu([baseUiReopenedA], '_r_af_', basePreExisting, 'More options for Chat A'), baseUiReopenedA);
+  assert.equal(selectOwnedNativeMenu([baseUiClosingA], '_r_af_', basePreExisting, 'More options for Chat A'), null);
+  assert.equal(selectOwnedNativeMenu([baseUiReopenedA], null, basePreExisting, 'More options for Chat B'), null);
+  assert.equal(selectOwnedNativeMenu([baseUiReopenedA, baseUiMenuB], null, basePreExisting, 'More options for Chat B'), baseUiMenuB);
 });
 
 test('isDeleteConfirmButtonDescriptor accepts official delete confirm buttons and rejects Cancel/disabled buttons', () => {
@@ -325,4 +332,116 @@ test('resolveUnscaledAnchorRect recovers final unscaled Base UI anchor during sc
     }),
     { left: 258, top: 478, right: 437, bottom: 506, width: 179, height: 28 }
   );
+});
+
+function createInMemoryLocalStorage() {
+  const store = new Map<string, unknown>();
+  return {
+    store,
+    async get(keys?: string | string[] | Record<string, unknown> | null) {
+      if (keys == null) return Object.fromEntries(store.entries());
+      if (typeof keys === 'string') {
+        return store.has(keys) ? { [keys]: store.get(keys) } : {};
+      }
+      if (Array.isArray(keys)) {
+        const out: Record<string, unknown> = {};
+        for (const k of keys) if (store.has(k)) out[k] = store.get(k);
+        return out;
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, def] of Object.entries(keys)) out[k] = store.has(k) ? store.get(k) : def;
+      return out;
+    },
+    async set(items: Record<string, unknown>) {
+      for (const [k, v] of Object.entries(items)) store.set(k, v);
+    },
+    async remove(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
+    }
+  };
+}
+
+test('background moveChat atomic expectedCurrentProjectId rejects stale cross-tab Undo', async () => {
+  const local = createInMemoryLocalStorage();
+  const service = createBackgroundService({ local });
+  try {
+    const projectB: Project = {
+      id: 'proj-b', name: 'B', icon: 'default', iconStyle: 'duotone',
+      isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 0
+    };
+    const projectC: Project = {
+      id: 'proj-c', name: 'C', icon: 'default', iconStyle: 'duotone',
+      isPinned: false, createdAt: 2, updatedAt: 2, sortIndex: 1
+    };
+    await service.handleMessage({ type: 'upsertProject', project: projectB, editing: false });
+    await service.handleMessage({ type: 'upsertProject', project: projectC, editing: false });
+
+    // Tab A moves chat-1 into B
+    const moveB = await service.handleMessage({
+      type: 'moveChat',
+      conversationId: 'chat-1',
+      projectId: 'proj-b',
+      metadata: { conversationId: 'chat-1', title: 'Chat 1', lastUrl: 'https://gemini.google.com/app/chat-1' }
+    });
+    assert.equal(moveB.ok, true);
+
+    // Tab C moves chat-1 into C, racing ahead of Tab A's Undo expecting proj-b
+    const [moveC, staleUndo] = await Promise.all([
+      service.handleMessage({ type: 'moveChat', conversationId: 'chat-1', projectId: 'proj-c' }),
+      service.handleMessage({
+        type: 'moveChat',
+        conversationId: 'chat-1',
+        projectId: null,
+        expectedCurrentProjectId: 'proj-b'
+      })
+    ]);
+    assert.equal(moveC.ok, true);
+    assert.equal(staleUndo.ok, true);
+    if (staleUndo.ok) {
+      assert.equal(staleUndo.conflict, true);
+      assert.equal(staleUndo.state?.chatIndex['chat-1']?.projectId, 'proj-c');
+    }
+
+    // Valid conditional Undo matching proj-c succeeds atomically
+    const validUndo = await service.handleMessage({
+      type: 'moveChat',
+      conversationId: 'chat-1',
+      projectId: null,
+      expectedCurrentProjectId: 'proj-c'
+    });
+    assert.equal(validUndo.ok, true);
+    if (validUndo.ok) {
+      assert.equal(validUndo.conflict, undefined);
+      assert.equal(validUndo.state?.chatIndex['chat-1']?.projectId, null);
+    }
+  } finally {
+    service.dispose();
+  }
+});
+
+test('background mergeResponseFolds serializes concurrent deltas from two tabs without data loss', async () => {
+  const local = createInMemoryLocalStorage();
+  const service = createBackgroundService({ local });
+  try {
+    const [resA, resB] = await Promise.all([
+      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-a'], deletes: [], maxRemembered: 10 }),
+      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-b'], deletes: [], maxRemembered: 10 })
+    ]);
+    assert.equal(resA.ok, true);
+    assert.equal(resB.ok, true);
+    const saved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    assert.deepEqual(Object.keys(saved).sort(), ['resp-a', 'resp-b']);
+
+    // Concurrent unfold of resp-a and fold of resp-c
+    const [resC, resD] = await Promise.all([
+      service.handleMessage({ type: 'mergeResponseFolds', adds: [], deletes: ['resp-a'], maxRemembered: 10 }),
+      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-c'], deletes: [], maxRemembered: 10 })
+    ]);
+    assert.equal(resC.ok, true);
+    assert.equal(resD.ok, true);
+    const finalSaved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    assert.deepEqual(Object.keys(finalSaved).sort(), ['resp-b', 'resp-c']);
+  } finally {
+    service.dispose();
+  }
 });

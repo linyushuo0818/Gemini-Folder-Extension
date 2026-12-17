@@ -449,6 +449,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     if (!button || !isChatKebabButton(button)) return;
     // 再次点击当前已展开菜单对应的同一按钮（用于收起）时，不拆掉重注，避免收起前闪烁。
     if (kebab === button && nativeMenu && isMenuRootVisible(nativeMenu)) return;
+    // 在清理旧会话前记录按下瞬间已可见的原生菜单，避免从会话 A 切到同名或无标签会话 B 时误注进即将退场的 A。
+    const preExistingMenus = new Set<HTMLElement>(collectVisibleNativeMenuRoots());
     close();
     const row = findChatRowFromTarget(button);
     const href = row?.querySelector<HTMLAnchorElement>('a[href*="/app/"]')?.href;
@@ -461,6 +463,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     const { signal } = controller;
     let frame = 0;
     let injected = false;
+    let injecting = false;
+    let deferredFailedRoot: HTMLElement | null = null;
     // 用绝对时间上限替代固定帧数，避免 120Hz 屏幕下 30 帧仅 ~250ms 导致鼠标按下略久于 click 时漏注。
     const deadline = performance.now() + 1200;
 
@@ -472,19 +476,48 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       frame = 0;
     };
 
-    const tryInject = (): boolean => {
-      if (injected || signal.aborted) return true;
-      const root = findBestMenuRoot(button);
-      if (!root) return false;
-      const candidateMenu = findActualMenuRoot(findMenuContainer(root));
-      const candidateTrigger = injectMoveToProject(candidateMenu, {
-        hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
-        open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
-        leave: (origin) => submenuIntent.scheduleClose(origin),
-        close
-      });
-      if (!candidateTrigger) return false;
+    const pruneClosedPreExisting = () => {
+      for (const existing of Array.from(preExistingMenus)) {
+        if (!existing.isConnected || !isMenuRootVisible(existing)) {
+          preExistingMenus.delete(existing);
+        }
+      }
+    };
 
+    const tryInject = (fromMutation: boolean): boolean => {
+      if (injected || signal.aborted || injecting) return true;
+      if (performance.now() >= deadline) {
+        close();
+        return true;
+      }
+      pruneClosedPreExisting();
+      const root = findBestMenuRoot(button, preExistingMenus);
+      if (!root) return false;
+      // 同一候选菜单在微任务校验失败（例如尚未完成布局尺寸）时，避免 mountObserver 因插入/移除自身节点陷入微任务死循环，
+      // 改为交由下一帧 requestAnimationFrame 重试。
+      if (fromMutation && root === deferredFailedRoot) return false;
+
+      injecting = true;
+      let candidateMenu: HTMLElement;
+      let candidateTrigger: HTMLElement | null;
+      try {
+        candidateMenu = findActualMenuRoot(findMenuContainer(root));
+        candidateTrigger = injectMoveToProject(candidateMenu, {
+          hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
+          open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
+          leave: (origin) => submenuIntent.scheduleClose(origin),
+          close
+        });
+      } finally {
+        injecting = false;
+      }
+
+      if (!candidateTrigger) {
+        deferredFailedRoot = root;
+        return false;
+      }
+
+      deferredFailedRoot = null;
       injected = true;
       stopSearching();
       nativeMenu = candidateMenu;
@@ -508,18 +541,29 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       return true;
     };
 
-    if (tryInject()) return;
+    if (tryInject(false)) return;
 
     // 抢在 Base UI / Floating UI 首次 computePosition 前于菜单挂载的同一微任务同步注入，
     // 防止后注入第 8 项撑高菜单导致弹出后从 bottom 翻转跳边到 top。
-    mountObserver = new MutationObserver(() => {
-      if (tryInject()) return;
-      if (performance.now() >= deadline) close();
+    mountObserver = new MutationObserver((mutations) => {
+      if (injecting || injected || signal.aborted) return;
+      if (performance.now() >= deadline) {
+        close();
+        return;
+      }
+      // 忽略仅由扩展自身注入/清理 Move to Project 产生的变更，防止自激微任务循环。
+      const hasExternalMutation = mutations.some((mutation) => {
+        const nodes = [...Array.from(mutation.addedNodes), ...Array.from(mutation.removedNodes)];
+        return nodes.some((node) => !(node instanceof Element && node.hasAttribute(MENU_ITEM_ATTR)));
+      });
+      if (!hasExternalMutation) return;
+      tryInject(true);
     });
     mountObserver.observe(document.body, { childList: true, subtree: true });
 
     const pollFrame = () => {
-      if (tryInject()) return;
+      deferredFailedRoot = null;
+      if (tryInject(false)) return;
       if (performance.now() < deadline) frame = requestAnimationFrame(pollFrame);
       else close();
     };
@@ -564,13 +608,23 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     if (nativeItems.at(-1) === event.target) {
       event.preventDefault();
       event.stopPropagation();
+      // 短视口可滚动菜单中，扩展项可能位于底部裁切区之外，聚焦前先滚入可见区域。
+      trigger.scrollIntoView({ block: 'nearest' });
       trigger.focus({ preventScroll: true });
     }
   }, { signal: lifecycle.signal, capture: true });
   document.addEventListener('scroll', (event) => {
-    if (submenu && kebab && event.target instanceof Node && event.target.contains(kebab)) closeSubmenu();
+    if (!submenu || !(event.target instanceof Node)) return;
+    const scrolledKebabContainer = Boolean(kebab && event.target.contains(kebab));
+    const scrolledMenuContainer = Boolean(
+      nativeMenu && (event.target === nativeMenu || event.target.contains(nativeMenu) || nativeMenu.contains(event.target))
+    );
+    if (scrolledKebabContainer || scrolledMenuContainer) closeSubmenu();
   }, { signal: lifecycle.signal, capture: true });
-  window.addEventListener('resize', () => close(), { signal: lifecycle.signal });
+  window.addEventListener('resize', () => {
+    if (submenu) closeSubmenu(false, true);
+    if (nativeMenu && !isMenuRootVisible(nativeMenu)) close();
+  }, { signal: lifecycle.signal });
 
   return () => {
     close(false, { immediateRemoveTrigger: true });
@@ -646,23 +700,34 @@ function collectSearchRoots(): (Document | ShadowRoot)[] {
   return roots;
 }
 
-function findBestMenuRoot(targetEl?: HTMLElement): HTMLElement | null {
+function collectVisibleNativeMenuRoots(): HTMLElement[] {
   const roots = collectSearchRoots();
   const candidates: HTMLElement[] = [];
-
   roots.forEach((root) => {
     candidates.push(...Array.from(root.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')));
   });
+  return candidates.filter((menu) => isMenuRootVisible(menu) && isGeminiChatMenu(menu));
+}
 
+function findBestMenuRoot(targetEl?: HTMLElement, preExistingMenus?: ReadonlySet<HTMLElement>): HTMLElement | null {
+  const controlledId = (targetEl?.getAttribute('aria-controls') || '').trim();
   const targetLabel = (targetEl?.getAttribute('aria-label') || '').trim();
-  const visibleCandidates = candidates.filter((menu) => {
-    if (!isMenuRootVisible(menu) || !isGeminiChatMenu(menu)) return false;
+  const visibleCandidates = collectVisibleNativeMenuRoots().filter((menu) => {
+    // 排除按下触发器前就已展开的旧会话菜单，除非触发器通过 aria-controls 明确绑定到该节点 ID。
+    if (preExistingMenus?.has(menu) && (!controlledId || menu.id !== controlledId)) {
+      return false;
+    }
     // 若触发按钮与 Base UI 菜单都带 aria-label，严格排除其他会话残留的菜单，防止错注到旧菜单里。
     const menuLabel = (menu.getAttribute('aria-label') || '').trim();
     if (targetLabel && menuLabel && menuLabel !== targetLabel) return false;
     return true;
   });
   if (!visibleCandidates.length) return null;
+
+  if (controlledId) {
+    const controlled = visibleCandidates.find((menu) => menu.id === controlledId);
+    if (controlled) return controlled;
+  }
 
   if (targetLabel) {
     const exactOwned = visibleCandidates.find((menu) => (menu.getAttribute('aria-label') || '').trim() === targetLabel);

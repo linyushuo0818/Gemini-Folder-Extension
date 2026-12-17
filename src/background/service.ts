@@ -24,6 +24,7 @@ import {
   REVIEW_PROMPT_STORAGE_KEY
 } from '../shared/reviewPrompt';
 import { validateBackup } from '../shared/backup';
+import { mergeFoldDelta, RESPONSE_FOLDS_KEY } from '../shared/responseFolding';
 import { SYNC_LOCAL_META_KEY } from '../shared/sync';
 import { CloudSyncManager, StorageAreaLike } from './cloudSync';
 import type { GoogleDriveSyncClient } from './googleDriveSync';
@@ -416,6 +417,30 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
             return { ok: false, error: 'Review prompt storage unavailable.' };
           }
         }
+        case 'mergeResponseFolds': {
+          try {
+            const raw = (await deps.local.get(RESPONSE_FOLDS_KEY))[RESPONSE_FOLDS_KEY];
+            const persistedKeys = raw && typeof raw === 'object'
+              ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
+              : [];
+            const maxRemembered = Number.isFinite(message.maxRemembered)
+              ? Math.max(1, Math.min(5000, Math.floor(message.maxRemembered)))
+              : 1200;
+            const adds = Array.isArray(message.adds)
+              ? message.adds.filter((k): k is string => typeof k === 'string' && k.length > 0)
+              : [];
+            const deletes = Array.isArray(message.deletes)
+              ? message.deletes.filter((k): k is string => typeof k === 'string' && k.length > 0)
+              : [];
+            const mergedKeys = mergeFoldDelta(persistedKeys, adds, deletes, maxRemembered);
+            const payload: Record<string, 1> = {};
+            for (const key of mergedKeys) payload[key] = 1;
+            await deps.local.set({ [RESPONSE_FOLDS_KEY]: payload });
+            return { ok: true, foldedKeys: mergedKeys };
+          } catch {
+            return { ok: false, error: 'Could not save response fold state.' };
+          }
+        }
         case 'getPrompts':
           return { ok: true, prompts: await getPrompts() };
         case 'savePrompt':
@@ -507,13 +532,20 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           return { ok: true, state: nextState };
         }
         case 'moveChat': {
-          const { conversationId, projectId, metadata } = message;
+          const { conversationId, projectId, metadata, expectedCurrentProjectId } = message;
           if (!isSafeId(conversationId) ||
               (projectId !== null && !state.projects.some((item) => item.id === projectId))) {
             return { ok: false, error: 'Chat or destination project is unavailable.' };
           }
           const now = clockNow();
           const existing = state.chatIndex[conversationId];
+          // Undo 等条件写入在后台串行队列内原子校验当前归属，防止跨标签页并发移动后被旧 Undo 覆盖。
+          if (expectedCurrentProjectId !== undefined) {
+            const currentProjectId = existing?.projectId ?? null;
+            if (currentProjectId !== expectedCurrentProjectId) {
+              return { ok: true, state, conflict: true };
+            }
+          }
           const chat = mergeNativeMetadata(
             existing,
             metadata ? { ...metadata, conversationId } : { conversationId, title: '' },
