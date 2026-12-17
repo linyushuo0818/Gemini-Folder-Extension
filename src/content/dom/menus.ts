@@ -911,6 +911,9 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
 
   const item = document.createElement('button');
   item.type = 'button';
+  // 与原生 Base UI [role="menuitem"]（tabindex="-1"）保持一致，避免打开菜单时 FloatingFocusManager 将初始焦点抢到本项；
+  // 键盘导航到达末项后仍可通过 trigger.focus() 正常聚焦。
+  item.tabIndex = -1;
   item.setAttribute('aria-haspopup', 'menu');
   item.setAttribute('aria-expanded', 'false');
   item.style.width = '100%';
@@ -977,8 +980,12 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   item.addEventListener('mouseenter', () => actions.hoverEnter(item));
   item.addEventListener('mouseleave', (event) => actions.leave({ x: event.clientX, y: event.clientY }));
   item.addEventListener('focus', () => {
-    item.style.outline = '2px solid currentColor';
-    item.style.outlineOffset = '-2px';
+    if (item.matches(':focus-visible')) {
+      item.style.outline = '2px solid currentColor';
+      item.style.outlineOffset = '-2px';
+    } else {
+      item.style.outline = '';
+    }
   });
   item.addEventListener('blur', () => { item.style.outline = ''; });
   item.addEventListener('click', (event) => {
