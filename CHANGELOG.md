@@ -2,6 +2,10 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.6
+
+- Fixed **Move to Project** intermittently missing in uncategorized Gemini chat menus by handling Base UI `click`-phase mounting (including long presses and high-refresh-rate displays), filtering closing/hidden-anchor and other-chat menus, supporting scrollable menus, and recognizing `[data-test-id="conversation"]` rows directly.
+
 ## v3.1.5
 
 - Restored Prompt Library injection, button clicks, `/` and `Alt+/` triggers, and multi-line prompt insertion for Gemini’s updated Lexical composer layout, aligning the Prompts button horizontally next to `+` and floating the picker cleanly above the composer pill.
