@@ -2,6 +2,10 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.8
+
+- Fixed **Share**, **Rename**, and **Delete** inside Project chat menus showing `Action unavailable right now. Please try again.` on Gemini's Base UI sidebar: temporarily restores an out-of-flow invisible layout box (`position: fixed; opacity: 0; pointer-events: none`) for hidden native chat rows during proxy clicks so Base UI menus no longer self-dismiss on `display: none` triggers, and prevents reused open portals from being rejected by stale closing attributes on rapid repeated actions.
+
 ## v3.1.7
 
 - Fixed clicking a destination project inside **Move to Project** on uncategorized Gemini chats by guarding Shadow DOM submenu presses against Base UI's `document`-capture outside-press dismissal and suppressing closing-portal flashes after moving a chat.
