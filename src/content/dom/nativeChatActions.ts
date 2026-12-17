@@ -5,6 +5,8 @@ export type NativeChatAction = 'share' | 'rename' | 'delete';
 
 const PROXY_ACTIVE_ATTR = 'data-gp-proxy-native-menu';
 const PROXY_CLOSING_ATTR = 'data-gp-proxy-closing-menu';
+const NATIVE_HIDDEN_ATTR = 'data-gp-native-hidden';
+const PROXY_REVEAL_ROW_ATTR = 'data-gp-proxy-reveal-row';
 const PROXY_STYLE_ID = 'gp-native-proxy-style';
 const MENU_OPEN_MAX_FRAMES = 24;
 const PROXY_HARD_TIMEOUT_MS = 850;
@@ -178,14 +180,7 @@ export function suppressClosingNativeMenu(menu: HTMLElement | null): void {
   markClosingMenuHidden(menu);
 }
 
-function ensureProxyStyle(): void {
-  if (document.getElementById(PROXY_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = PROXY_STYLE_ID;
-  // 仅隐藏临时打开与退场中的原生菜单及其透明遮罩，绝不隐藏随后弹出的官方对话框（Share / Rename / Delete）。
-  // Base UI 对隐藏锚点行会打上 data-anchor-hidden 并停留在左上角 (0,0)；只隐藏外层 portal 且不禁用内部 [role="menu"] 的 transition，
-  // 既杜绝左上角闪现，又避免打断 Base UI 自身的 transitionend 卸载周期。
-  style.textContent = `
+export const NATIVE_PROXY_STYLE_CSS = `
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .cdk-overlay-pane:has(.conversation-actions-menu, .mat-mdc-menu-panel),
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .conversation-actions-menu,
     :root[${PROXY_ACTIVE_ATTR}="true"] .cdk-overlay-container .mat-mdc-menu-panel,
@@ -207,8 +202,69 @@ function ensureProxyStyle(): void {
       opacity: 0 !important;
       pointer-events: none !important;
     }
+    [${NATIVE_HIDDEN_ATTR}="true"][${PROXY_REVEAL_ROW_ATTR}="true"] {
+      display: flex !important;
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: max-content !important;
+      height: auto !important;
+      margin: 0 !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      z-index: -1 !important;
+    }
   `;
+
+function ensureProxyStyle(): void {
+  if (document.getElementById(PROXY_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = PROXY_STYLE_ID;
+  // 仅隐藏临时打开与退场中的原生菜单及其透明遮罩，绝不隐藏随后弹出的官方对话框（Share / Rename / Delete）。
+  // Base UI 对隐藏锚点行会打上 data-anchor-hidden 并停留在左上角 (0,0)；只隐藏外层 portal 且不禁用内部 [role="menu"] 的 transition，
+  // 既杜绝左上角闪现，又避免打断 Base UI 自身的 transitionend 卸载周期。
+  // 代理点击隐藏行内的原生按钮期间，临时以脱离文档流且完全不可见的 fixed 盒恢复布局，避免 Base UI 对 display:none 触发器立刻自闭。
+  style.textContent = NATIVE_PROXY_STYLE_CSS;
   document.documentElement.appendChild(style);
+}
+
+export function revealHiddenNativeRowForProxy(
+  row: HTMLElement | null,
+  clickTarget: HTMLElement | null
+): () => void {
+  const body = typeof document !== 'undefined' ? document.body : null;
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+  const revealed = new Set<HTMLElement>();
+  const collect = (start: HTMLElement | null) => {
+    let current = start;
+    while (current && current !== body && current !== docEl) {
+      if (current.getAttribute(NATIVE_HIDDEN_ATTR) === 'true') {
+        revealed.add(current);
+      }
+      current = current.parentElement;
+    }
+  };
+  collect(clickTarget);
+  collect(row);
+
+  if (!revealed.size) {
+    return () => undefined;
+  }
+
+  for (const el of revealed) {
+    el.setAttribute(PROXY_REVEAL_ROW_ATTR, 'true');
+  }
+  // 同步刷新布局，确保 Base UI 在触发点击当帧即可读取到非零触发器矩形。
+  clickTarget?.getBoundingClientRect();
+
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    for (const el of revealed) {
+      el.removeAttribute(PROXY_REVEAL_ROW_ATTR);
+    }
+  };
 }
 
 function markClosingMenuHidden(menu: HTMLElement): void {
@@ -395,10 +451,15 @@ export function findNativeMenuActionButton(
 }
 
 function isClosingMenuElement(el: HTMLElement): boolean {
+  if (el.hasAttribute('data-closed') || el.hasAttribute('data-ending-style')) {
+    return true;
+  }
+  // Base UI 复用同一 portal 重新打开同会话菜单时会带上 data-open，避免被上一次退场残留的 portal 标记误拒。
+  if (el.hasAttribute('data-open')) {
+    return false;
+  }
   return (
     el.hasAttribute(PROXY_CLOSING_ATTR) ||
-    el.hasAttribute('data-closed') ||
-    el.hasAttribute('data-ending-style') ||
     Boolean(el.closest(`[${PROXY_CLOSING_ATTR}="true"]`))
   );
 }
@@ -536,6 +597,7 @@ export async function triggerNativeChatAction(
   const run = async (): Promise<boolean> => {
     proxyActiveCount += 1;
     setProxyVisualSuppression(true);
+    let restoreHiddenRow: (() => void) | null = null;
     let safetyTimer: number | null = window.setTimeout(() => {
       setProxyVisualSuppression(false);
     }, PROXY_HARD_TIMEOUT_MS + 150);
@@ -544,6 +606,9 @@ export async function triggerNativeChatAction(
       // 等到下一帧再触发原生按钮点击，确保外层 Shadow DOM 菜单的原始 click 冒泡已完全结束，
       // 不会撞上 Angular CDK 刚注册的 document outside-click 监听器导致原生菜单同帧自关。
       await nextFrame();
+
+      // Base UI 对 display:none 触发器会在打开当帧同步自闭；代理期间临时恢复隐藏行布局盒（fixed + opacity:0），避免跳动与闪现。
+      restoreHiddenRow = revealHiddenNativeRowForProxy(row, clickTarget);
 
       // 若当前触发器本身已处于展开态，先只关闭它自己的旧菜单。
       if (triggerHost.getAttribute('aria-expanded') === 'true') {
@@ -608,6 +673,7 @@ export async function triggerNativeChatAction(
       stopDeleteConfirmWatcher();
       return false;
     } finally {
+      restoreHiddenRow?.();
       if (safetyTimer !== null) {
         window.clearTimeout(safetyTimer);
         safetyTimer = null;

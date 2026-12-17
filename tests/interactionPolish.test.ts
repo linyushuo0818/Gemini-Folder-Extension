@@ -4,6 +4,8 @@ import { computeShortenedCloseDelay, isPointerMovingTowardSubmenu } from '../src
 import {
   isDeleteConfirmButtonDescriptor,
   matchNativeMenuAction,
+  NATIVE_PROXY_STYLE_CSS,
+  revealHiddenNativeRowForProxy,
   selectOwnedNativeMenu
 } from '../src/content/dom/nativeChatActions';
 import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
@@ -123,6 +125,58 @@ test('selectOwnedNativeMenu strictly excludes pre-existing and closing menus fro
   assert.equal(selectOwnedNativeMenu([baseUiClosingA], '_r_af_', basePreExisting, 'More options for Chat A'), null);
   assert.equal(selectOwnedNativeMenu([baseUiReopenedA], null, basePreExisting, 'More options for Chat B'), null);
   assert.equal(selectOwnedNativeMenu([baseUiReopenedA, baseUiMenuB], null, basePreExisting, 'More options for Chat B'), baseUiMenuB);
+});
+
+test('revealHiddenNativeRowForProxy reveals hidden native rows out-of-flow for Base UI proxy clicks and restores cleanly', () => {
+  assert.match(
+    NATIVE_PROXY_STYLE_CSS,
+    /\[data-gp-native-hidden="true"\]\[data-gp-proxy-reveal-row="true"\][\s\S]*display:\s*flex\s*!important;[\s\S]*position:\s*fixed\s*!important;[\s\S]*opacity:\s*0\s*!important;[\s\S]*pointer-events:\s*none\s*!important;/
+  );
+
+  const makeEl = (attrs: Record<string, string>, parentElement: unknown = null) => {
+    const map = new Map(Object.entries(attrs));
+    let rectCalls = 0;
+    return {
+      parentElement,
+      getAttribute: (name: string) => map.get(name) ?? null,
+      setAttribute: (name: string, value: string) => { map.set(name, value); },
+      removeAttribute: (name: string) => { map.delete(name); },
+      getBoundingClientRect: () => {
+        rectCalls += 1;
+        return { width: 24, height: 24 };
+      },
+      get rectCalls() { return rectCalls; }
+    };
+  };
+
+  const hiddenRow = makeEl({ 'data-gp-native-hidden': 'true' });
+  const kebabButton = makeEl({}, hiddenRow);
+  const restore = revealHiddenNativeRowForProxy(
+    hiddenRow as unknown as HTMLElement,
+    kebabButton as unknown as HTMLElement
+  );
+
+  // 代理期间保留 data-gp-native-hidden（避免可见性扫描失效）并叠加 data-gp-proxy-reveal-row 覆盖 display:none，同时同步刷新布局。
+  assert.equal(hiddenRow.getAttribute('data-gp-native-hidden'), 'true');
+  assert.equal(hiddenRow.getAttribute('data-gp-proxy-reveal-row'), 'true');
+  assert.equal(kebabButton.getAttribute('data-gp-proxy-reveal-row'), null);
+  assert.equal(kebabButton.rectCalls, 1);
+
+  restore();
+  restore(); // 幂等清理
+  assert.equal(hiddenRow.getAttribute('data-gp-native-hidden'), 'true');
+  assert.equal(hiddenRow.getAttribute('data-gp-proxy-reveal-row'), null);
+
+  // 非隐藏行无需注入临时属性。
+  const visibleRow = makeEl({});
+  const visibleKebab = makeEl({}, visibleRow);
+  const noopRestore = revealHiddenNativeRowForProxy(
+    visibleRow as unknown as HTMLElement,
+    visibleKebab as unknown as HTMLElement
+  );
+  assert.equal(visibleRow.getAttribute('data-gp-proxy-reveal-row'), null);
+  assert.equal(visibleKebab.rectCalls, 0);
+  noopRestore();
 });
 
 test('isDeleteConfirmButtonDescriptor accepts official delete confirm buttons and rejects Cancel/disabled buttons', () => {
