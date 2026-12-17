@@ -6,6 +6,7 @@ import {
   matchNativeMenuAction,
   selectOwnedNativeMenu
 } from '../src/content/dom/nativeChatActions';
+import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
@@ -290,4 +291,38 @@ test('shared UI typography tokens unify on Google Sans Flex and Google Sans', ()
   assert.ok(SURFACE_THEME_CSS.includes(`--gp-font-sans: ${UI_FONT_STACK};`));
   assert.doesNotMatch(SURFACE_THEME_CSS, /Anthropic Sans Text|--gp-font-serif/);
   assert.ok(PANEL_TITLE_TYPOGRAPHY.includes('var(--gp-font-sans'));
+});
+
+test('resolveUnscaledAnchorRect recovers final unscaled Base UI anchor during scale-in animation', () => {
+  // 原生菜单处于 scale(0.8) 入场动画时，itemRect 宽度被缩为 179.2px，直接定位会让二级子菜单左偏压在父菜单上。
+  const scaled = resolveUnscaledAnchorRect({
+    itemRect: { left: 258.4, top: 478, right: 437.6, bottom: 506.8, width: 179.2, height: 28.8 },
+    itemOffset: { left: 8, top: 260, width: 224, height: 36 },
+    positionerTranslate: { x: 252, y: 208 },
+    viewport: { width: 1462, height: 839 }
+  });
+  assert.deepEqual(scaled, { left: 260, top: 468, right: 484, bottom: 504, width: 224, height: 36 });
+
+  // 动画结束后 scale ≈ 1，直接保留 itemRect。
+  const settledInput = { left: 260, top: 468, right: 484, bottom: 504, width: 224, height: 36 };
+  assert.deepEqual(
+    resolveUnscaledAnchorRect({
+      itemRect: settledInput,
+      itemOffset: { left: 8, top: 260, width: 224, height: 36 },
+      positionerTranslate: { x: 252, y: 208 },
+      viewport: { width: 1462, height: 839 }
+    }),
+    settledInput
+  );
+
+  // 无 positioner 位移（如旧版 CDK 菜单）或还原坐标越出视口时，安全回退至 itemRect。
+  assert.deepEqual(
+    resolveUnscaledAnchorRect({
+      itemRect: { left: 258, top: 478, right: 437, bottom: 506, width: 179, height: 28 },
+      itemOffset: { left: 8, top: 260, width: 224, height: 36 },
+      positionerTranslate: null,
+      viewport: { width: 1462, height: 839 }
+    }),
+    { left: 258, top: 478, right: 437, bottom: 506, width: 179, height: 28 }
+  );
 });

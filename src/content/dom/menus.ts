@@ -1,6 +1,6 @@
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { createSubmenuIntent, PointerPoint } from '../ui/submenuIntent';
-import { isNativeActionProxyActive } from './nativeChatActions';
+import { isNativeActionProxyActive, suppressClosingNativeMenu } from './nativeChatActions';
 import { Project } from '../../shared/types';
 import {
   findChatsListContainer,
@@ -134,6 +134,115 @@ export function dismissNativeMenu(menu: HTMLElement | null, nativeButton: HTMLEl
   }
 }
 
+export interface RectBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+// Base UI 菜单入场带 scale(0.8 -> 1) 动画；若在动画尚未结束时展开二级子菜单，
+// 直接用 getBoundingClientRect() 会读到缩小的矩形导致子菜单压在父菜单上或错位。
+// 当外层 positioner 已有最终 translate 位移时，按未缩放的 offset 几何还原最终目标锚点。
+export function resolveUnscaledAnchorRect(params: {
+  itemRect: RectBox;
+  itemOffset: { left: number; top: number; width: number; height: number };
+  positionerTranslate: { x: number; y: number } | null;
+  viewport: { width: number; height: number };
+}): RectBox {
+  const { itemRect, itemOffset, positionerTranslate, viewport } = params;
+  if (
+    positionerTranslate &&
+    itemOffset.width > 0 &&
+    itemOffset.height > 0 &&
+    itemRect.width > 0
+  ) {
+    const scaleX = itemRect.width / itemOffset.width;
+    if (scaleX > 0.5 && scaleX < 0.99) {
+      const left = positionerTranslate.x + itemOffset.left;
+      const top = positionerTranslate.y + itemOffset.top;
+      const right = left + itemOffset.width;
+      const bottom = top + itemOffset.height;
+      if (right > 0 && bottom > 0 && left < viewport.width && top < viewport.height) {
+        return {
+          left,
+          top,
+          right,
+          bottom,
+          width: itemOffset.width,
+          height: itemOffset.height
+        };
+      }
+    }
+  }
+  return itemRect;
+}
+
+function parsePositionerTranslate(el: HTMLElement | null): { x: number; y: number } | null {
+  if (!el) return null;
+  const style = window.getComputedStyle(el);
+  if (style.position !== 'absolute' && style.position !== 'fixed') return null;
+  const transform = style.transform;
+  if (!transform || transform === 'none') return null;
+  const match2d = transform.match(/^matrix\(([^)]+)\)$/);
+  if (match2d) {
+    const parts = match2d[1].split(',').map((v) => Number(v.trim()));
+    if (parts.length === 6 && parts.every(Number.isFinite) && Math.abs(parts[0] - 1) < 0.01 && Math.abs(parts[3] - 1) < 0.01) {
+      return { x: parts[4], y: parts[5] };
+    }
+  }
+  const match3d = transform.match(/^matrix3d\(([^)]+)\)$/);
+  if (match3d) {
+    const parts = match3d[1].split(',').map((v) => Number(v.trim()));
+    if (parts.length === 16 && parts.every(Number.isFinite) && Math.abs(parts[0] - 1) < 0.01 && Math.abs(parts[5] - 1) < 0.01) {
+      return { x: parts[12], y: parts[13] };
+    }
+  }
+  return null;
+}
+
+function getOffsetWithinAncestor(el: HTMLElement, ancestor: HTMLElement): { left: number; top: number } {
+  let left = 0;
+  let top = 0;
+  let current: HTMLElement | null = el;
+  while (current && current !== ancestor) {
+    left += current.offsetLeft;
+    top += current.offsetTop;
+    current = current.offsetParent instanceof HTMLElement && ancestor.contains(current.offsetParent)
+      ? current.offsetParent
+      : null;
+  }
+  return { left, top };
+}
+
+function measureSubmenuAnchorRect(item: HTMLElement, nativeMenu: HTMLElement | null): DOMRect {
+  const itemRect = item.getBoundingClientRect();
+  const positioner = nativeMenu?.parentElement ?? null;
+  const positionerTranslate = parsePositionerTranslate(positioner);
+  const offset = nativeMenu && positioner ? getOffsetWithinAncestor(item, positioner) : { left: item.offsetLeft, top: item.offsetTop };
+  const resolved = resolveUnscaledAnchorRect({
+    itemRect: {
+      left: itemRect.left,
+      top: itemRect.top,
+      right: itemRect.right,
+      bottom: itemRect.bottom,
+      width: itemRect.width,
+      height: itemRect.height
+    },
+    itemOffset: {
+      left: offset.left,
+      top: offset.top,
+      width: item.offsetWidth,
+      height: item.offsetHeight
+    },
+    positionerTranslate,
+    viewport: { width: window.innerWidth, height: window.innerHeight }
+  });
+  return new DOMRect(resolved.left, resolved.top, resolved.width, resolved.height);
+}
+
 export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => void {
   const lifecycle = new AbortController();
   let session: AbortController | null = null;
@@ -141,6 +250,10 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
   let trigger: HTMLElement | null = null;
   let kebab: HTMLElement | null = null;
   let submenu: HTMLElement | null = null;
+  let submenuPositionObserver: MutationObserver | null = null;
+  let submenuPointerActive = false;
+  let closePendingAfterSubmenuPointer = false;
+  let submenuPointerReleaseTimer: number | null = null;
   const submenuIntent = createSubmenuIntent({
     getSubmenu: () => submenu,
     getTrigger: () => trigger,
@@ -149,8 +262,36 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     signal: lifecycle.signal
   });
 
+  function clearSubmenuPointerState() {
+    submenuPointerActive = false;
+    closePendingAfterSubmenuPointer = false;
+    if (submenuPointerReleaseTimer !== null) {
+      window.clearTimeout(submenuPointerReleaseTimer);
+      submenuPointerReleaseTimer = null;
+    }
+  }
+
+  function scheduleSubmenuPointerRelease() {
+    if (!submenuPointerActive) return;
+    if (submenuPointerReleaseTimer !== null) {
+      window.clearTimeout(submenuPointerReleaseTimer);
+    }
+    // 延迟至下一宏任务释放按压保护，确保紧随 mouseup/pointerup 的同步 click 先完成 button.onclick。
+    submenuPointerReleaseTimer = window.setTimeout(() => {
+      submenuPointerReleaseTimer = null;
+      const shouldClose = closePendingAfterSubmenuPointer;
+      submenuPointerActive = false;
+      closePendingAfterSubmenuPointer = false;
+      if (shouldClose && submenu) {
+        close();
+      }
+    }, 0);
+  }
+
   function closeSubmenu(restoreFocus = false, immediate = false) {
     submenuIntent.reset();
+    submenuPositionObserver?.disconnect();
+    submenuPositionObserver = null;
     const closing = submenu;
     submenu = null;
     if (closing) {
@@ -162,13 +303,37 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
   }
 
-  function close(restoreFocus = false) {
+  function retireTrigger(exitingTrigger: HTMLElement | null, exitingMenu: HTMLElement | null, immediateRemove: boolean) {
+    if (!exitingTrigger) return;
+    if (immediateRemove || !exitingMenu || !exitingMenu.isConnected) {
+      exitingTrigger.remove();
+      return;
+    }
+    // 退场中的 Base UI 菜单若被同步删掉注入项会瞬减 36px，触发 Floating UI 在 ending 动画期间从 top 翻回 bottom。
+    // 保持节点占位至门户退场卸载，仅禁用交互，避免退场跳边；若菜单未卸载则在 400ms 后兜底清理。
+    exitingTrigger.setAttribute('aria-expanded', 'false');
+    exitingTrigger.setAttribute('aria-disabled', 'true');
+    if (exitingTrigger instanceof HTMLButtonElement) {
+      exitingTrigger.disabled = true;
+    }
+    exitingTrigger.style.setProperty('pointer-events', 'none', 'important');
+    window.setTimeout(() => {
+      if (exitingTrigger.isConnected && (!exitingMenu.isConnected || !isMenuRootVisible(exitingMenu))) {
+        exitingTrigger.remove();
+      }
+    }, 400);
+  }
+
+  function close(restoreFocus = false, optionsClose?: { immediateRemoveTrigger?: boolean }) {
+    clearSubmenuPointerState();
     closeSubmenu(false, true);
     session?.abort();
     session = null;
-    trigger?.remove();
+    const prevTrigger = trigger;
+    const prevMenu = nativeMenu;
     trigger = null;
     nativeMenu = null;
+    retireTrigger(prevTrigger, prevMenu, Boolean(optionsClose?.immediateRemoveTrigger));
     if (restoreFocus && kebab?.isConnected) kebab.focus({ preventScroll: true });
     kebab = null;
   }
@@ -203,7 +368,11 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       button.onclick = () => {
         const currentNativeMenu = nativeMenu;
         const nativeButton = kebab;
+        clearSubmenuPointerState();
+        // 先派发 Escape 真正关闭原生菜单（dismissNativeMenu 会检查 visibility），再隐藏退场门户，
+        // 避免随后 action() 隐藏原生聊天行时 Base UI 将退场菜单瞬移至左上角 (0, 0)。
         dismissNativeMenu(currentNativeMenu, nativeButton);
+        suppressClosingNativeMenu(currentNativeMenu);
         close(false);
         action();
       };
@@ -219,6 +388,14 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     }
     if (current) addAction('Remove from Project', '', () => options.onMoveChat(conversationId, null));
 
+    menu.addEventListener('pointerdown', (event) => {
+      submenuPointerActive = true;
+      event.stopPropagation();
+    });
+    menu.addEventListener('mousedown', (event) => {
+      submenuPointerActive = true;
+      event.stopPropagation();
+    });
     menu.onmouseenter = () => submenuIntent.cancelClose();
     menu.onmouseleave = (event) => {
       if (event.relatedTarget instanceof Node && trigger?.contains(event.relatedTarget)) return;
@@ -235,8 +412,10 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
         moveMenuFocus(menu, event);
       }
     };
-    showSurface(menu, 'menu', 'block', () => {
-      const anchor = item.getBoundingClientRect();
+
+    const positionSubmenu = (updateOrigin: boolean) => {
+      if (!item.isConnected || !menu.isConnected) return;
+      const anchor = measureSubmenuAnchorRect(item, nativeMenu);
       const left = Math.max(8, Math.min(
         anchor.right + menu.offsetWidth <= window.innerWidth - 8 ? anchor.right : anchor.left - menu.offsetWidth,
         window.innerWidth - menu.offsetWidth - 8
@@ -244,8 +423,23 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       const top = Math.max(8, Math.min(anchor.top, window.innerHeight - menu.offsetHeight - 8));
       menu.style.left = `${left}px`;
       menu.style.top = `${top}px`;
-      setSurfaceOrigin(menu, anchor, left, top);
-    });
+      if (updateOrigin) {
+        setSurfaceOrigin(menu, anchor, left, top);
+      }
+    };
+
+    showSurface(menu, 'menu', 'block', () => positionSubmenu(true));
+
+    const positioner = nativeMenu?.parentElement;
+    if (positioner && positioner !== document.body) {
+      submenuPositionObserver = new MutationObserver(() => {
+        if (submenu === menu && nativeMenu && !nativeMenu.hasAttribute('data-closed') && !nativeMenu.hasAttribute('data-ending-style')) {
+          positionSubmenu(false);
+        }
+      });
+      submenuPositionObserver.observe(positioner, { attributes: true, attributeFilter: ['style', 'data-side'] });
+    }
+
     if (keyboard) menu.querySelector('button')?.focus();
   }
 
@@ -253,6 +447,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     if (isNativeActionProxyActive()) return;
     const button = target.closest<HTMLElement>('button, [role="button"], [aria-haspopup]');
     if (!button || !isChatKebabButton(button)) return;
+    // 再次点击当前已展开菜单对应的同一按钮（用于收起）时，不拆掉重注，避免收起前闪烁。
+    if (kebab === button && nativeMenu && isMenuRootVisible(nativeMenu)) return;
     close();
     const row = findChatRowFromTarget(button);
     const href = row?.querySelector<HTMLAnchorElement>('a[href*="/app/"]')?.href;
@@ -264,46 +460,100 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     session = controller;
     const { signal } = controller;
     let frame = 0;
+    let injected = false;
     // 用绝对时间上限替代固定帧数，避免 120Hz 屏幕下 30 帧仅 ~250ms 导致鼠标按下略久于 click 时漏注。
     const deadline = performance.now() + 1200;
-    const findAndInject = () => {
+
+    let mountObserver: MutationObserver | null = null;
+    const stopSearching = () => {
+      mountObserver?.disconnect();
+      mountObserver = null;
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
+
+    const tryInject = (): boolean => {
+      if (injected || signal.aborted) return true;
       const root = findBestMenuRoot(button);
-      if (root) {
-        nativeMenu = findActualMenuRoot(findMenuContainer(root));
-        trigger = injectMoveToProject(nativeMenu, {
-          hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
-          open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
-          leave: (origin) => submenuIntent.scheduleClose(origin),
-          close
-        });
-        if (trigger) {
-          const observer = new MutationObserver(() => {
-            // Gemini 的菜单容器可在可见时被设为 pointer-events: none。
-            if (!trigger?.isConnected || !nativeMenu?.getClientRects().length ||
-                getComputedStyle(nativeMenu).visibility === 'hidden' ||
-                nativeMenu.hasAttribute('data-closed') ||
-                nativeMenu.hasAttribute('data-ending-style')) close();
-          });
-          observer.observe(document.body, { childList: true, subtree: true });
-          observer.observe(nativeMenu, { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'data-closed', 'data-ending-style'] });
-          signal.addEventListener('abort', () => observer.disconnect(), { once: true });
-          return;
+      if (!root) return false;
+      const candidateMenu = findActualMenuRoot(findMenuContainer(root));
+      const candidateTrigger = injectMoveToProject(candidateMenu, {
+        hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
+        open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
+        leave: (origin) => submenuIntent.scheduleClose(origin),
+        close
+      });
+      if (!candidateTrigger) return false;
+
+      injected = true;
+      stopSearching();
+      nativeMenu = candidateMenu;
+      trigger = candidateTrigger;
+      const observer = new MutationObserver(() => {
+        // Gemini 的菜单容器可在可见时被设为 pointer-events: none。
+        if (!trigger?.isConnected || !nativeMenu?.getClientRects().length ||
+            getComputedStyle(nativeMenu).visibility === 'hidden' ||
+            nativeMenu.hasAttribute('data-closed') ||
+            nativeMenu.hasAttribute('data-ending-style')) {
+          if (submenuPointerActive && submenu?.isConnected) {
+            closePendingAfterSubmenuPointer = true;
+            return;
+          }
+          close();
         }
-      }
-      if (performance.now() < deadline) frame = requestAnimationFrame(findAndInject);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(nativeMenu, { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'data-closed', 'data-ending-style'] });
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+      return true;
+    };
+
+    if (tryInject()) return;
+
+    // 抢在 Base UI / Floating UI 首次 computePosition 前于菜单挂载的同一微任务同步注入，
+    // 防止后注入第 8 项撑高菜单导致弹出后从 bottom 翻转跳边到 top。
+    mountObserver = new MutationObserver(() => {
+      if (tryInject()) return;
+      if (performance.now() >= deadline) close();
+    });
+    mountObserver.observe(document.body, { childList: true, subtree: true });
+
+    const pollFrame = () => {
+      if (tryInject()) return;
+      if (performance.now() < deadline) frame = requestAnimationFrame(pollFrame);
       else close();
     };
-    frame = requestAnimationFrame(findAndInject);
-    signal.addEventListener('abort', () => cancelAnimationFrame(frame), { once: true });
+    frame = requestAnimationFrame(pollFrame);
+    signal.addEventListener('abort', stopSearching, { once: true });
   }
 
+  const guardSubmenuPointerDown = (event: Event): boolean => {
+    if (!submenu || !event.composedPath().includes(submenu)) return false;
+    submenuPointerActive = true;
+    if (submenuPointerReleaseTimer !== null) {
+      window.clearTimeout(submenuPointerReleaseTimer);
+      submenuPointerReleaseTimer = null;
+    }
+    // 阻断同在 document capture 阶段监听的 Base UI outside-press，防止按下瞬间卸载原生菜单和子菜单。
+    event.stopImmediatePropagation();
+    return true;
+  };
+
   document.addEventListener('pointerdown', (event) => {
+    if (guardSubmenuPointerDown(event)) return;
     if (event.target instanceof Element) begin(event.target);
   }, { signal: lifecycle.signal, capture: true });
+  document.addEventListener('mousedown', (event) => {
+    guardSubmenuPointerDown(event);
+  }, { signal: lifecycle.signal, capture: true });
+  window.addEventListener('pointerup', scheduleSubmenuPointerRelease, { signal: lifecycle.signal, capture: true });
+  window.addEventListener('pointercancel', scheduleSubmenuPointerRelease, { signal: lifecycle.signal, capture: true });
+  window.addEventListener('blur', scheduleSubmenuPointerRelease, { signal: lifecycle.signal });
   document.addEventListener('click', (event) => {
+    const path = event.composedPath();
+    if (submenu && path.includes(submenu)) return;
     // Base UI 菜单在 click 阶段挂载而非 pointerdown；鼠标按下超过轮询窗口或首次未命中时在 click 重新触发注入。
     if (!nativeMenu && event.target instanceof Element) begin(event.target);
-    const path = event.composedPath();
     if (!path.includes(kebab!) && !path.includes(nativeMenu!) && !path.includes(submenu!)) close();
   }, { signal: lifecycle.signal, capture: true });
   document.addEventListener('keydown', (event) => {
@@ -323,7 +573,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
   window.addEventListener('resize', () => close(), { signal: lifecycle.signal });
 
   return () => {
-    close();
+    close(false, { immediateRemoveTrigger: true });
     lifecycle.abort();
   };
 }
@@ -812,6 +1062,20 @@ function isMenuRootVisible(element: HTMLElement): boolean {
       return false;
     }
   }
+  const style = window.getComputedStyle(element);
+  if (style.display === 'none' || style.visibility === 'hidden') {
+    return false;
+  }
+  // Base UI 刚挂载的 data-starting-style 菜单尚未完成 Floating UI 首次定位，允许按未缩放布局尺寸放行以便同步注入。
+  if (element.hasAttribute('data-starting-style') && element.offsetWidth > 0 && element.offsetHeight > 0) {
+    const layoutArea = element.offsetWidth * element.offsetHeight;
+    const withinLayoutBounds =
+      element.offsetWidth < window.innerWidth * 0.9 &&
+      element.offsetHeight < window.innerHeight * 0.9;
+    if (withinLayoutBounds && layoutArea > 2000) {
+      return true;
+    }
+  }
   const rect = element.getBoundingClientRect();
   const inViewport =
     rect.width > 0 &&
@@ -822,14 +1086,7 @@ function isMenuRootVisible(element: HTMLElement): boolean {
     rect.top < window.innerHeight;
   const withinBounds = rect.width < window.innerWidth * 0.9 && rect.height < window.innerHeight * 0.9;
   const area = rect.width * rect.height;
-  const style = window.getComputedStyle(element);
-  return (
-    inViewport &&
-    withinBounds &&
-    area > 2000 &&
-    style.display !== 'none' &&
-    style.visibility !== 'hidden'
-  );
+  return inViewport && withinBounds && area > 2000;
 }
 
 function findMenuContainer(root: HTMLElement): HTMLElement {

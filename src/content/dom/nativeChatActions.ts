@@ -167,6 +167,13 @@ export function isNativeActionProxyActive(): boolean {
   return proxyActiveCount > 0;
 }
 
+// 在“移动到项目”随即隐藏原生聊天行前预先抑制 Base UI 退场门户，避免锚点消失后退场菜单闪现到左上角 (0, 0)。
+export function suppressClosingNativeMenu(menu: HTMLElement | null): void {
+  if (!menu || !menu.isConnected) return;
+  ensureProxyStyle();
+  markClosingMenuHidden(menu);
+}
+
 function ensureProxyStyle(): void {
   if (document.getElementById(PROXY_STYLE_ID)) return;
   const style = document.createElement('style');
