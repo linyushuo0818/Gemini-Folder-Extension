@@ -1,11 +1,13 @@
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId, scopedStorageKey } from '../../shared/accountScope';
 import { PROMPTS_KEY, Prompt, PromptsData } from '../../shared/prompts';
-import { BackgroundRequest, BackgroundResponse } from '../../shared/types';
+import { BackgroundRequestPayload, BackgroundResponse } from '../../shared/types';
 import { runtimeSendMessage, webext } from '../../shared/webext';
 
 export type { Prompt } from '../../shared/prompts';
 
 class PromptStore {
   public onUsage?: () => void;
+  private accountId: string = DEFAULT_ACCOUNT_ID;
   private cache: PromptsData | null = null;
   private listeners: Set<() => void> = new Set();
 
@@ -16,12 +18,26 @@ class PromptStore {
       changes: { [key: string]: chrome.storage.StorageChange },
       area: string
     ) => {
-      if (area === 'local' && changes[PROMPTS_KEY]) {
+      const key = scopedStorageKey(PROMPTS_KEY, this.accountId);
+      if (area === 'local' && changes[key]) {
         this.revision += 1;
-        this.cache = changes[PROMPTS_KEY].newValue as PromptsData | null;
+        this.cache = changes[key].newValue as PromptsData | null;
         this.notify();
       }
     });
+  }
+
+  public setAccountId(accountId: string): void {
+    const normalized = normalizeAccountId(accountId);
+    if (normalized === this.accountId) return;
+    this.accountId = normalized;
+    this.revision += 1;
+    this.cache = null;
+    this.notify();
+  }
+
+  public getAccountId(): string {
+    return this.accountId;
   }
 
   public async refresh(): Promise<void> {
@@ -33,8 +49,11 @@ class PromptStore {
     }
   }
 
-  private async send(message: BackgroundRequest) {
-    const response = await runtimeSendMessage<BackgroundResponse>(message);
+  private async send(message: BackgroundRequestPayload) {
+    const response = await runtimeSendMessage<BackgroundResponse>({
+      ...message,
+      accountId: this.accountId
+    });
     if (!response.ok) throw new Error(response.error);
     return response;
   }

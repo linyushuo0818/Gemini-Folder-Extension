@@ -17,6 +17,7 @@ import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projec
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
 import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
 import { createBackgroundService } from '../src/background/service';
+import { DEFAULT_ACCOUNT_ID, scopedStorageKey } from '../src/shared/accountScope';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
@@ -483,7 +484,8 @@ test('background mergeResponseFolds serializes concurrent deltas from two tabs w
     ]);
     assert.equal(resA.ok, true);
     assert.equal(resB.ok, true);
-    const saved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    const scopedFoldsKey = scopedStorageKey(RESPONSE_FOLDS_KEY, DEFAULT_ACCOUNT_ID);
+    const saved = local.store.get(scopedFoldsKey) as Record<string, 1>;
     assert.deepEqual(Object.keys(saved).sort(), ['resp-a', 'resp-b']);
 
     // Concurrent unfold of resp-a and fold of resp-c
@@ -493,7 +495,7 @@ test('background mergeResponseFolds serializes concurrent deltas from two tabs w
     ]);
     assert.equal(resC.ok, true);
     assert.equal(resD.ok, true);
-    const finalSaved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    const finalSaved = local.store.get(scopedFoldsKey) as Record<string, 1>;
     assert.deepEqual(Object.keys(finalSaved).sort(), ['resp-b', 'resp-c']);
   } finally {
     service.dispose();

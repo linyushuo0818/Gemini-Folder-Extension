@@ -1,7 +1,30 @@
-import { BackgroundRequest, BackgroundResponse, ChatRef, NativeChatMetadata, Project, RuntimeState, StoredState } from '../shared/types';
+import { BackgroundRequestPayload, BackgroundResponse, ChatRef, NativeChatMetadata, Project, RuntimeState, StoredState } from '../shared/types';
+import {
+  ACCOUNT_ISOLATION_ENABLED_KEY,
+  copyScopeDataIfEmpty,
+  DEFAULT_ACCOUNT_ID,
+  extractAccountFallbackFromUrl,
+  extractEmailFromDom,
+  getAccountIsolationEnabled,
+  getActiveGeminiAccountId,
+  getPromptsSharedAcrossAccounts,
+  hasScopeProjectsData,
+  ICON_MOTION_ENABLED_KEY,
+  isEmailAccountId,
+  migrateLegacyStorageIfNeeded,
+  promoteFallbackAccountIfNeeded,
+  PROMPTS_SHARED_ACROSS_ACCOUNTS_KEY,
+  resolveEffectiveAccountScope,
+  resolveEffectivePromptsScope,
+  scopedStorageKey,
+  setAccountIsolationEnabled,
+  setPromptsSharedAcrossAccounts,
+  SHARED_ACCOUNT_SCOPE_ID,
+  waitForActiveGeminiAccountId
+} from '../shared/accountScope';
 import { createEmptyState, isSafeId, normalizeChatUrl, STORAGE_KEY } from '../shared/storage';
 import { CloudSyncStatus, createDefaultSyncStatus, SYNC_LOCAL_META_KEY, SyncLocalMeta } from '../shared/sync';
-import { runtimeSendMessage, webext } from '../shared/webext';
+import { runtimeSendMessage, storageLocalGet, storageLocalSet, webext } from '../shared/webext';
 import {
   findChatRowElement,
   findChatsListContainer,
@@ -18,6 +41,7 @@ import {
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
   RESPONSE_FOLDING_ENABLED_KEY,
+  setResponseFoldingAccountId,
   setResponseFoldingEnabled
 } from './gemini/responseFolding';
 import {
@@ -41,9 +65,10 @@ const PANEL_READY_RETRY_LIMIT = 40;
 const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
 const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
 
-function loadExpandedProjectIds(): Set<string> {
+function loadExpandedProjectIds(accountId = activeAccountId): Set<string> {
   try {
-    const raw = window.sessionStorage?.getItem(EXPANDED_PROJECTS_SESSION_KEY);
+    const key = scopedStorageKey(EXPANDED_PROJECTS_SESSION_KEY, accountId);
+    const raw = window.sessionStorage?.getItem(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -53,18 +78,29 @@ function loadExpandedProjectIds(): Set<string> {
   }
 }
 
-function saveExpandedProjectIds(ids: Set<string>) {
+function saveExpandedProjectIds(ids: Set<string>, accountId = activeAccountId) {
   try {
-    window.sessionStorage?.setItem(EXPANDED_PROJECTS_SESSION_KEY, JSON.stringify(Array.from(ids)));
+    const key = scopedStorageKey(EXPANDED_PROJECTS_SESSION_KEY, accountId);
+    window.sessionStorage?.setItem(key, JSON.stringify(Array.from(ids)));
   } catch {
     // 隐私模式或禁用 storage 时静默降级为纯内存态。
   }
 }
 
+let detectedAccountId = DEFAULT_ACCOUNT_ID;
+let accountIsolationEnabled = true;
+let promptsSharedAcrossAccounts = false;
+let activeAccountId = DEFAULT_ACCOUNT_ID;
+let promptsAccountId = DEFAULT_ACCOUNT_ID;
+let globalIconMotionEnabled: boolean | null = null;
+let lastObservedUrlAccountFallback = extractAccountFallbackFromUrl(window.location.href);
+let accountSwitchInFlight = false;
+let accountCheckTimer: number | null = null;
+
 const state: RuntimeState = {
   projects: [],
   chatIndex: new Map(),
-  expandedProjectIds: loadExpandedProjectIds(),
+  expandedProjectIds: new Set(),
   nativeConversationIds: new Set(),
   nativeChatsReady: false,
   activeConversationId: getConversationId(window.location.href),
@@ -114,7 +150,10 @@ let responseFoldingEnabled = true;
 function applyCommittedState(next: StoredState) {
   committedProjects = next.projects;
   committedChatIndex = new Map(Object.entries(next.chatIndex));
-  state.uiPrefs = next.uiPrefs;
+  state.uiPrefs = {
+    ...next.uiPrefs,
+    ...(globalIconMotionEnabled !== null ? { iconMotionEnabled: globalIconMotionEnabled } : {})
+  };
   reprojectState();
 }
 
@@ -129,12 +168,36 @@ function reprojectState() {
   state.chatIndex = projected.chatIndex;
 }
 
-function sendMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
-  return runtimeSendMessage<BackgroundResponse>(message);
+function sendMessage(message: BackgroundRequestPayload): Promise<BackgroundResponse> {
+  return runtimeSendMessage<BackgroundResponse>({ ...message, accountId: activeAccountId });
 }
 
 async function bootstrap() {
   document.documentElement.setAttribute('data-gp-build', BUILD_MARKER);
+
+  const [resolvedDetected, isolationPref, promptsSharedPref, iconMotionStored] = await Promise.all([
+    waitForActiveGeminiAccountId(2000),
+    getAccountIsolationEnabled(),
+    getPromptsSharedAcrossAccounts(),
+    storageLocalGet<Record<string, unknown>>(ICON_MOTION_ENABLED_KEY).catch(() => ({} as Record<string, unknown>))
+  ]);
+  detectedAccountId = resolvedDetected;
+  accountIsolationEnabled = isolationPref;
+  promptsSharedAcrossAccounts = promptsSharedPref;
+  if (typeof iconMotionStored[ICON_MOTION_ENABLED_KEY] === 'boolean') {
+    globalIconMotionEnabled = iconMotionStored[ICON_MOTION_ENABLED_KEY] as boolean;
+    state.uiPrefs.iconMotionEnabled = globalIconMotionEnabled;
+  }
+  state.detectedAccountId = detectedAccountId;
+  activeAccountId = resolveEffectiveAccountScope(detectedAccountId, accountIsolationEnabled);
+  promptsAccountId = resolveEffectivePromptsScope(detectedAccountId, accountIsolationEnabled, promptsSharedAcrossAccounts);
+  lastObservedUrlAccountFallback = extractAccountFallbackFromUrl(window.location.href);
+  if (accountIsolationEnabled) {
+    await migrateLegacyStorageIfNeeded(activeAccountId);
+  }
+  promptStore.setAccountId(promptsAccountId);
+  await setResponseFoldingAccountId(activeAccountId);
+  state.expandedProjectIds = loadExpandedProjectIds(activeAccountId);
 
   installNativeHideStyle();
   installStorageSync();
@@ -230,11 +293,13 @@ function updateSyncStatus(next: CloudSyncStatus | undefined) {
 async function loadInitialState() {
   if (stateReady || stateLoading) return;
   stateLoading = true;
+  const requestAccountId = activeAccountId;
   try {
     const [stateResponse, syncResponse] = await Promise.all([
       withTimeout(sendMessage({ type: 'getState' }), 4000),
       withTimeout(sendMessage({ type: 'getSyncStatus' }), 4000).catch(() => null)
     ]);
+    if (activeAccountId !== requestAccountId) return;
     if (syncResponse?.syncStatus) {
       updateSyncStatus(syncResponse.syncStatus);
     }
@@ -247,17 +312,187 @@ async function loadInitialState() {
   } catch (error) {
     console.warn('[gemini-projects] getState failed', error);
   } finally {
-    stateLoading = false;
+    if (activeAccountId === requestAccountId) {
+      stateLoading = false;
+    }
   }
 }
 
 async function loadResponseFoldingPreference() {
+  const requestAccountId = activeAccountId;
   try {
-    responseFoldingEnabled = await isResponseFoldingEnabled();
+    const enabled = await isResponseFoldingEnabled();
+    if (activeAccountId !== requestAccountId) return;
+    responseFoldingEnabled = enabled;
     panel?.syncResponseFolding(responseFoldingEnabled);
   } catch {
-    responseFoldingEnabled = true;
+    if (activeAccountId === requestAccountId) {
+      responseFoldingEnabled = true;
+    }
   }
+}
+
+function scheduleAccountSwitchCheck(delayMs = 200, allowWaitForEmail = false) {
+  if (accountCheckTimer !== null) {
+    if (delayMs > 0) return;
+    window.clearTimeout(accountCheckTimer);
+  }
+  accountCheckTimer = window.setTimeout(() => {
+    accountCheckTimer = null;
+    void checkForAccountSwitch(allowWaitForEmail);
+  }, delayMs);
+}
+
+function syncPromptsScope() {
+  const nextPromptsScope = resolveEffectivePromptsScope(
+    detectedAccountId,
+    accountIsolationEnabled,
+    promptsSharedAcrossAccounts
+  );
+  if (nextPromptsScope === promptsAccountId) return;
+  promptsAccountId = nextPromptsScope;
+  promptStore.setAccountId(promptsAccountId);
+  void promptStore.refresh().catch(() => undefined);
+}
+
+async function checkForAccountSwitch(allowWaitForEmail = false) {
+  if (accountSwitchInFlight) return;
+  const prevDetected = detectedAccountId;
+  const urlFallback = extractAccountFallbackFromUrl(window.location.href);
+  const urlAccountChanged = urlFallback !== lastObservedUrlAccountFallback;
+  const domEmail = extractEmailFromDom();
+
+  if (domEmail && domEmail !== detectedAccountId) {
+    detectedAccountId = domEmail;
+  } else if (urlAccountChanged) {
+    lastObservedUrlAccountFallback = urlFallback;
+    detectedAccountId = allowWaitForEmail
+      ? await waitForActiveGeminiAccountId(1500)
+      : getActiveGeminiAccountId();
+  } else if (!isEmailAccountId(detectedAccountId)) {
+    detectedAccountId = getActiveGeminiAccountId();
+  }
+
+  state.detectedAccountId = detectedAccountId;
+  if (accountIsolationEnabled && prevDetected !== detectedAccountId && isEmailAccountId(detectedAccountId)) {
+    await promoteFallbackAccountIfNeeded(prevDetected, detectedAccountId).catch(() => false);
+  }
+
+  const nextScopeId = resolveEffectiveAccountScope(detectedAccountId, accountIsolationEnabled);
+  if (nextScopeId !== activeAccountId) {
+    await switchActiveAccount(nextScopeId);
+    return;
+  }
+  syncPromptsScope();
+  if (prevDetected !== detectedAccountId) {
+    panel?.render(state);
+  }
+}
+
+async function switchActiveAccount(nextAccountId: string) {
+  if (accountSwitchInFlight || nextAccountId === activeAccountId) return;
+  accountSwitchInFlight = true;
+  try {
+    activeAccountId = nextAccountId;
+    promptsAccountId = resolveEffectivePromptsScope(
+      detectedAccountId,
+      accountIsolationEnabled,
+      promptsSharedAcrossAccounts
+    );
+    lastObservedUrlAccountFallback = extractAccountFallbackFromUrl(window.location.href);
+    storageSyncSeq += 1;
+    stateReady = false;
+    stateLoading = false;
+    committedProjects = [];
+    committedChatIndex = new Map();
+    pendingProjectPins.clear();
+    pendingChatMoves.clear();
+    confirmedNativeDeletes.clear();
+    state.projects = [];
+    state.chatIndex = new Map();
+    state.uiPrefs = {
+      ...createEmptyState().uiPrefs,
+      ...(globalIconMotionEnabled !== null ? { iconMotionEnabled: globalIconMotionEnabled } : {})
+    };
+    state.detectedAccountId = detectedAccountId;
+    state.expandedProjectIds = loadExpandedProjectIds(activeAccountId);
+    syncStatus = createDefaultSyncStatus(true, false);
+    panel?.setSyncStatus(syncStatus);
+    updateDrivePolling();
+
+    if (accountIsolationEnabled) {
+      await migrateLegacyStorageIfNeeded(activeAccountId);
+    }
+    promptStore.setAccountId(promptsAccountId);
+    void promptStore.refresh().catch(() => undefined);
+    await setResponseFoldingAccountId(activeAccountId);
+    await Promise.all([loadInitialState(), loadResponseFoldingPreference()]);
+    applyNativeChatVisibility();
+    panel?.render(state);
+    scheduleRescan(0);
+  } finally {
+    accountSwitchInFlight = false;
+  }
+}
+
+async function handleToggleAccountIsolation(enabled: boolean) {
+  const nextEnabled = Boolean(enabled);
+  if (nextEnabled === accountIsolationEnabled) return;
+  const previousScopeId = activeAccountId;
+  if (!nextEnabled && state.projects.length > 0) {
+    const sharedHasProjects = await hasScopeProjectsData(SHARED_ACCOUNT_SCOPE_ID).catch(() => false);
+    if (!sharedHasProjects) {
+      const shouldCopy = window.confirm(
+        'Shared profile mode is currently empty.\n\nCopy your current account\'s folders and prompts into Shared mode?\n(Your per-account data will stay safely preserved.)'
+      );
+      if (shouldCopy) {
+        await copyScopeDataIfEmpty(
+          previousScopeId,
+          SHARED_ACCOUNT_SCOPE_ID,
+          { includeProjects: true, includePrompts: true }
+        ).catch(() => false);
+      }
+    }
+  }
+  accountIsolationEnabled = nextEnabled;
+  panel?.syncAccountIsolation(accountIsolationEnabled);
+  await setAccountIsolationEnabled(accountIsolationEnabled).catch((error) => {
+    console.warn('[gemini-projects] could not save account isolation preference', error);
+  });
+  const nextScopeId = resolveEffectiveAccountScope(detectedAccountId, accountIsolationEnabled);
+  if (nextScopeId !== activeAccountId) {
+    await switchActiveAccount(nextScopeId);
+  } else {
+    syncPromptsScope();
+  }
+  panel?.showToast(
+    accountIsolationEnabled
+      ? 'Switched to per-account folders'
+      : 'Switched to shared profile folders'
+  );
+}
+
+async function handleTogglePromptsShared(shared: boolean) {
+  const nextShared = Boolean(shared);
+  if (nextShared === promptsSharedAcrossAccounts) return;
+  if (nextShared) {
+    await copyScopeDataIfEmpty(
+      promptsAccountId,
+      SHARED_ACCOUNT_SCOPE_ID,
+      { includeProjects: false, includePrompts: true }
+    ).catch(() => false);
+  }
+  promptsSharedAcrossAccounts = nextShared;
+  panel?.syncPromptsShared(promptsSharedAcrossAccounts);
+  await setPromptsSharedAcrossAccounts(promptsSharedAcrossAccounts).catch((error) => {
+    console.warn('[gemini-projects] could not save shared prompts preference', error);
+  });
+  syncPromptsScope();
+  panel?.showToast(
+    promptsSharedAcrossAccounts
+      ? 'Prompts shared across accounts'
+      : 'Prompts isolated per account'
+  );
 }
 
 // 监听 storage 变更，保证多标签页、云同步与备份恢复后状态实时同步。
@@ -267,10 +502,40 @@ function installStorageSync() {
     area: string
   ) => {
     if (area !== 'local') return;
+    if (changes[ACCOUNT_ISOLATION_ENABLED_KEY]) {
+      const nextEnabled = changes[ACCOUNT_ISOLATION_ENABLED_KEY].newValue !== false;
+      if (nextEnabled !== accountIsolationEnabled) {
+        accountIsolationEnabled = nextEnabled;
+        panel?.syncAccountIsolation(accountIsolationEnabled);
+        const nextScopeId = resolveEffectiveAccountScope(detectedAccountId, accountIsolationEnabled);
+        if (nextScopeId !== activeAccountId) {
+          void switchActiveAccount(nextScopeId);
+          return;
+        }
+        syncPromptsScope();
+      }
+    }
+    if (changes[PROMPTS_SHARED_ACROSS_ACCOUNTS_KEY]) {
+      const nextShared = changes[PROMPTS_SHARED_ACROSS_ACCOUNTS_KEY].newValue === true;
+      if (nextShared !== promptsSharedAcrossAccounts) {
+        promptsSharedAcrossAccounts = nextShared;
+        panel?.syncPromptsShared(promptsSharedAcrossAccounts);
+        syncPromptsScope();
+      }
+    }
+    if (changes[ICON_MOTION_ENABLED_KEY]) {
+      const nextMotion = changes[ICON_MOTION_ENABLED_KEY].newValue !== false;
+      globalIconMotionEnabled = nextMotion;
+      state.uiPrefs.iconMotionEnabled = nextMotion;
+      panel?.syncIconMotion(nextMotion);
+      panel?.render(state);
+    }
     if (changes[RESPONSE_FOLDING_ENABLED_KEY]) {
       responseFoldingEnabled = changes[RESPONSE_FOLDING_ENABLED_KEY].newValue !== false;
       panel?.syncResponseFolding(responseFoldingEnabled);
     }
+    const syncMetaKey = scopedStorageKey(SYNC_LOCAL_META_KEY, activeAccountId);
+    const projectsKey = scopedStorageKey(STORAGE_KEY, activeAccountId);
     if (changes[REVIEW_PROMPT_STORAGE_KEY] && closeReviewPromptCard) {
       const next = changes[REVIEW_PROMPT_STORAGE_KEY].newValue;
       if (next?.dismissedPermanently === true || next?.outcome != null) {
@@ -278,12 +543,12 @@ function installStorageSync() {
         closeReviewPromptCard = null;
       }
     }
-    if (changes[SYNC_LOCAL_META_KEY]) {
-      const meta = changes[SYNC_LOCAL_META_KEY].newValue as SyncLocalMeta | undefined;
+    if (changes[syncMetaKey]) {
+      const meta = changes[syncMetaKey].newValue as SyncLocalMeta | undefined;
       if (meta?.status) updateSyncStatus(meta.status);
     }
-    if (!changes[STORAGE_KEY]) return;
-    const next = changes[STORAGE_KEY].newValue as StoredState | undefined;
+    if (!changes[projectsKey]) return;
+    const next = changes[projectsKey].newValue as StoredState | undefined;
     if (!next) return;
     stateReady = true;
     storageSyncSeq += 1;
@@ -310,6 +575,7 @@ function observeDocumentForSidebar() {
       return mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0;
     });
     if (hasRelevantChange) {
+      scheduleAccountSwitchCheck(200, false);
       scheduleRescan();
     }
   });
@@ -423,19 +689,25 @@ function syncActiveConversationFromUrl() {
 }
 
 function installLifecycleRescans() {
-  window.addEventListener('pageshow', () => scheduleRescan(0));
+  window.addEventListener('pageshow', () => {
+    scheduleAccountSwitchCheck(0, true);
+    scheduleRescan(0);
+  });
   window.addEventListener('focus', () => {
+    scheduleAccountSwitchCheck(0, false);
     scheduleRescan(0);
     requestSyncIfStale();
   });
   window.addEventListener('online', () => requestSyncIfStale(true));
   window.addEventListener('popstate', () => {
+    scheduleAccountSwitchCheck(0, true);
     syncActiveConversationFromUrl();
     scheduleRescan(0);
   });
   // Gemini 切换对话走 SPA history.pushState（不触发 popstate），使用原生 Navigation API 实时同步活跃对话。
   const nav = (window as Window & { navigation?: EventTarget }).navigation;
   nav?.addEventListener?.('currententrychange', () => {
+    scheduleAccountSwitchCheck(0, true);
     syncActiveConversationFromUrl();
     scheduleRescan(0);
   });
@@ -443,6 +715,7 @@ function installLifecycleRescans() {
     updateDrivePolling();
     if (document.visibilityState === 'visible') {
       if (!reviewPromptCheckedInSession) scheduleReviewPromptCheck(2500);
+      scheduleAccountSwitchCheck(0, false);
       scheduleRescan(0);
       requestSyncIfStale();
     }
@@ -460,6 +733,9 @@ function ensurePanel() {
     panel = createProjectsPanel({
       shadow,
       overlayShadow,
+      getAccountId: () => activeAccountId,
+      getPromptsAccountId: () => promptsAccountId,
+      getDetectedAccountId: () => detectedAccountId,
       getSyncStatus: () => syncStatus,
       onSyncNow: handleSyncNow,
       onConnectGoogleDrive: handleConnectGoogleDrive,
@@ -472,6 +748,10 @@ function ensurePanel() {
       onToggleIconMotion: handleToggleIconMotion,
       getResponseFoldingEnabled: () => responseFoldingEnabled,
       onToggleResponseFolding: handleToggleResponseFolding,
+      getAccountIsolationEnabled: () => accountIsolationEnabled,
+      onToggleAccountIsolation: (enabled) => { void handleToggleAccountIsolation(enabled); },
+      getPromptsSharedAcrossAccounts: () => promptsSharedAcrossAccounts,
+      onTogglePromptsShared: (shared) => { void handleTogglePromptsShared(shared); },
       onRemoveChatFromProject: async (conversationId) => { await handleMoveChat(conversationId, null); },
       onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
@@ -479,6 +759,8 @@ function ensurePanel() {
       onNativeChatAction: handleNativeChatAction
     });
     panel.setSyncStatus(syncStatus);
+    panel.syncAccountIsolation(accountIsolationEnabled);
+    panel.syncPromptsShared(promptsSharedAcrossAccounts);
     panelHost = host;
   }
 
@@ -751,7 +1033,9 @@ function handleToggleCollapse(collapsed: boolean) {
 }
 
 function handleToggleIconMotion(enabled: boolean) {
+  globalIconMotionEnabled = enabled;
   state.uiPrefs.iconMotionEnabled = enabled;
+  void storageLocalSet({ [ICON_MOTION_ENABLED_KEY]: enabled }).catch(() => undefined);
   sendMessage({ type: 'updateUiPrefs', prefs: { iconMotionEnabled: enabled } }).catch(() => undefined);
   panel?.render(state);
 }

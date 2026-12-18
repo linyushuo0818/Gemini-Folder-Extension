@@ -1,3 +1,4 @@
+import { DEFAULT_ACCOUNT_ID, scopedStorageKey } from './accountScope';
 import { ChatRef, DEFAULT_PROJECT_ICON_STYLE, Project, ProjectIcon, ProjectIconStyle, PROJECT_ICONS, PROJECT_ICON_STYLES, StoredState } from './types';
 import { storageLocalGet, storageLocalSet } from './webext';
 
@@ -147,7 +148,10 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
           : typeof value.lastSeenAt === 'number' && Number.isFinite(value.lastSeenAt)
             ? value.lastSeenAt
             : Date.now(),
-      lastUrl
+      lastUrl,
+      ...(typeof value.ownerAccount === 'string' && value.ownerAccount.trim()
+        ? { ownerAccount: value.ownerAccount.trim().toLowerCase() }
+        : {})
     };
   }
 
@@ -162,15 +166,17 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
   };
 }
 
-export async function loadState(): Promise<StoredState> {
-  const result = await storageLocalGet<Record<string, unknown>>(STORAGE_KEY);
-  const raw = result[STORAGE_KEY];
+export async function loadState(accountId = DEFAULT_ACCOUNT_ID): Promise<StoredState> {
+  const key = scopedStorageKey(STORAGE_KEY, accountId);
+  const result = await storageLocalGet<Record<string, unknown>>(key);
+  const raw = result[key];
   if (raw === undefined) return createEmptyState();
   const state = normalizeProjectsState(raw);
   if (!state) throw new Error('Could not read projects data.');
   return state;
 }
 
-export async function saveState(state: StoredState): Promise<void> {
-  await storageLocalSet({ [STORAGE_KEY]: state });
+export async function saveState(state: StoredState, accountId = DEFAULT_ACCOUNT_ID): Promise<void> {
+  const key = scopedStorageKey(STORAGE_KEY, accountId);
+  await storageLocalSet({ [key]: state });
 }
