@@ -249,6 +249,19 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         rendered.set(row.project.id, snapshotProject(row, element));
       }
     }
+    const sectionTitle = state.uiPrefs.sectionTitle?.trim() || 'Projects';
+    const titleToggle = panelRoot.querySelector<HTMLElement>('[data-gp-action="toggle-section"]');
+    if (titleToggle) {
+      titleToggle.title = sectionTitle;
+      const titleText = titleToggle.querySelector<HTMLElement>('span:first-child');
+      if (titleText && titleText.textContent !== sectionTitle) {
+        titleText.textContent = sectionTitle;
+      }
+    }
+    const sectionMenuBtn = panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]');
+    if (sectionMenuBtn) {
+      sectionMenuBtn.setAttribute('aria-label', `${sectionTitle} options`);
+    }
     if (collapsed !== state.uiPrefs.projectsCollapsed) {
       collapsed = state.uiPrefs.projectsCollapsed;
       setPanelCollapsed(collapsed);
