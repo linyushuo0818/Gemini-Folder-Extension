@@ -1,3 +1,4 @@
+import { DEFAULT_ACCOUNT_ID, isEmailAccountId, normalizeAccountId, scopedStorageKey } from '../shared/accountScope';
 import { PromptsData } from '../shared/prompts';
 import { StoredState } from '../shared/types';
 import {
@@ -51,6 +52,7 @@ export interface CloudSyncStoreHooks {
 export interface CloudSyncOptions {
   local: StorageAreaLike;
   drive?: GoogleDriveSyncClient | null;
+  accountId?: string;
   hooks: CloudSyncStoreHooks;
   now?: () => number;
   randomUUID?: () => string;
@@ -82,6 +84,8 @@ function classifyDriveError(error: unknown): { state: 'auth_expired' | 'error'; 
 export class CloudSyncManager {
   private readonly local: StorageAreaLike;
   private readonly drive: GoogleDriveSyncClient | null;
+  private readonly accountId: string;
+  private readonly syncMetaKey: string;
   private readonly hooks: CloudSyncStoreHooks;
   private readonly clockNow: () => number;
   private readonly generateId: () => string;
@@ -103,7 +107,9 @@ export class CloudSyncManager {
 
   constructor(options: CloudSyncOptions) {
     this.local = options.local;
-    this.drive = options.drive ?? null;
+    this.accountId = normalizeAccountId(options.accountId ?? DEFAULT_ACCOUNT_ID);
+    this.syncMetaKey = scopedStorageKey(SYNC_LOCAL_META_KEY, this.accountId);
+    this.drive = options.drive ? options.drive.forAccount(this.accountId) : null;
     this.hooks = options.hooks;
     this.clockNow = options.now ?? (() => Date.now());
     this.generateId = options.randomUUID ?? (() => crypto.randomUUID());
@@ -133,10 +139,10 @@ export class CloudSyncManager {
 
   private async ensureMetaLoaded(): Promise<SyncLocalMeta> {
     if (this.localMeta) return this.localMeta;
-    const raw = (await this.local.get(SYNC_LOCAL_META_KEY))[SYNC_LOCAL_META_KEY];
+    const raw = (await this.local.get(this.syncMetaKey))[this.syncMetaKey];
     if (raw === undefined) {
       const fresh = createDefaultLocalMeta(this.generateId(), this.available, false);
-      await this.local.set({ [SYNC_LOCAL_META_KEY]: fresh });
+      await this.local.set({ [this.syncMetaKey]: fresh });
       this.localMeta = fresh;
       return fresh;
     }
@@ -147,7 +153,7 @@ export class CloudSyncManager {
 
   private async persistMeta(meta: SyncLocalMeta): Promise<void> {
     this.localMeta = meta;
-    await this.local.set({ [SYNC_LOCAL_META_KEY]: meta });
+    await this.local.set({ [this.syncMetaKey]: meta });
   }
 
   public isInitialized(): boolean {
@@ -616,7 +622,8 @@ export class CloudSyncManager {
 
         try {
           // 先完成用户交互授权再启用同步，取消或失败时保持当前状态不变。
-          await this.drive!.authenticate(true);
+          const expectedAccountEmail = isEmailAccountId(this.accountId) ? this.accountId : undefined;
+          await this.drive!.authenticate(true, undefined, expectedAccountEmail);
         } catch (error) {
           const message = error instanceof Error && error.message
             ? error.message

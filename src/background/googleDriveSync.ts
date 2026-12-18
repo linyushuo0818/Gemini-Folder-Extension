@@ -1,3 +1,4 @@
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId, scopedStorageKey } from '../shared/accountScope';
 import { isRecord } from '../shared/storage';
 import { DRIVE_AUTH_STORAGE_KEY, DRIVE_SYNC_FILENAME } from '../shared/sync';
 import type { StorageAreaLike } from './cloudSync';
@@ -21,7 +22,7 @@ const DEFAULT_RETRY_DELAY_MS = 600;
 
 export const DRIVE_SESSION_EXPIRED_MESSAGE = 'Google Drive session expired. Please reconnect.';
 
-export type DriveAuthErrorCode = 'auth_expired' | 'auth_cancelled' | 'auth_failed' | 'unavailable';
+export type DriveAuthErrorCode = 'auth_expired' | 'auth_cancelled' | 'auth_failed' | 'account_mismatch' | 'unavailable';
 
 export class DriveAuthError extends Error {
   public readonly code: DriveAuthErrorCode;
@@ -68,6 +69,7 @@ export type DriveFileReadResult =
 export interface GoogleDriveClientOptions {
   local: StorageAreaLike;
   identity: IdentityAuthLike | null;
+  accountId?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
   generateState?: () => string;
@@ -209,6 +211,8 @@ function parseDriveVersion(raw: unknown): string | undefined {
 export class GoogleDriveSyncClient {
   private readonly local: StorageAreaLike;
   private readonly identity: IdentityAuthLike | null;
+  private readonly accountId: string;
+  private readonly authStorageKey: string;
   private readonly fetchFn: typeof fetch;
   private readonly clockNow: () => number;
   private readonly generateState: () => string;
@@ -219,6 +223,8 @@ export class GoogleDriveSyncClient {
   constructor(options: GoogleDriveClientOptions) {
     this.local = options.local;
     this.identity = options.identity;
+    this.accountId = normalizeAccountId(options.accountId ?? DEFAULT_ACCOUNT_ID);
+    this.authStorageKey = scopedStorageKey(DRIVE_AUTH_STORAGE_KEY, this.accountId);
     this.fetchFn = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.clockNow = options.now ?? (() => Date.now());
     this.generateState = options.generateState ?? (() => crypto.randomUUID());
@@ -227,17 +233,33 @@ export class GoogleDriveSyncClient {
     this.retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   }
 
+  public forAccount(accountId: string): GoogleDriveSyncClient {
+    const normalized = normalizeAccountId(accountId);
+    if (normalized === this.accountId) return this;
+    return new GoogleDriveSyncClient({
+      local: this.local,
+      identity: this.identity,
+      accountId: normalized,
+      fetchImpl: this.fetchFn,
+      now: this.clockNow,
+      generateState: this.generateState,
+      requestTimeoutMs: this.requestTimeoutMs,
+      uploadTimeoutMs: this.uploadTimeoutMs,
+      retryDelayMs: this.retryDelayMs
+    });
+  }
+
   public get available(): boolean {
     return this.identity !== null;
   }
 
   public async readCachedToken(): Promise<DriveAuthToken | null> {
-    const stored = await this.local.get(DRIVE_AUTH_STORAGE_KEY);
-    return sanitizeStoredToken(stored[DRIVE_AUTH_STORAGE_KEY]);
+    const stored = await this.local.get(this.authStorageKey);
+    return sanitizeStoredToken(stored[this.authStorageKey]);
   }
 
   public async clearToken(): Promise<void> {
-    await this.local.remove(DRIVE_AUTH_STORAGE_KEY);
+    await this.local.remove(this.authStorageKey);
   }
 
   private async fetchAccountEmail(accessToken: string): Promise<string | undefined> {
@@ -260,7 +282,7 @@ export class GoogleDriveSyncClient {
     }
   }
 
-  public async authenticate(interactive: boolean, loginHint?: string): Promise<DriveAuthToken> {
+  public async authenticate(interactive: boolean, loginHint?: string, expectedAccountEmail?: string): Promise<DriveAuthToken> {
     if (!this.identity) {
       throw new DriveAuthError('unavailable', 'Google Drive sync is unavailable in this browser.');
     }
@@ -311,15 +333,22 @@ export class GoogleDriveSyncClient {
         throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
       }
       const token: DriveAuthToken = { ...parsedToken, loginHint: actualEmail };
-      await this.local.set({ [DRIVE_AUTH_STORAGE_KEY]: token });
+      await this.local.set({ [this.authStorageKey]: token });
       return token;
     }
 
     const resolvedHint = await this.fetchAccountEmail(parsedToken.accessToken);
+    const expectedEmail = sanitizeLoginHint(expectedAccountEmail);
+    if (expectedEmail && resolvedHint && resolvedHint.toLowerCase() !== expectedEmail.toLowerCase()) {
+      throw new DriveAuthError(
+        'account_mismatch',
+        `Google Drive account mismatch: signed into ${resolvedHint}, but this Gemini tab is using ${expectedEmail}. Please sign in with ${expectedEmail}.`
+      );
+    }
     const token: DriveAuthToken = resolvedHint
       ? { ...parsedToken, loginHint: resolvedHint }
       : parsedToken;
-    await this.local.set({ [DRIVE_AUTH_STORAGE_KEY]: token });
+    await this.local.set({ [this.authStorageKey]: token });
     return token;
   }
 

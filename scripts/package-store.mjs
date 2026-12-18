@@ -140,7 +140,7 @@ const sortedFiles = [...files].sort();
 if (process.platform === 'win32') {
   const quote = (value) => `'${value.replace(/'/g, "''")}'`;
   run('powershell', ['-NoProfile', '-Command',
-    `$ErrorActionPreference = 'Stop'; Compress-Archive -Path ${quote(resolve(unpacked, '*'))} -DestinationPath ${quote(archive)}`]);
+    `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Compress-Archive -Path ${quote(resolve(unpacked, '*'))} -DestinationPath ${quote(archive)}`]);
 } else {
   run('zip', ['-X', '-q', archive, ...sortedFiles], unpacked);
 }

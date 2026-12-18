@@ -56,6 +56,7 @@ export interface ChatRef {
   projectId?: string | null;
   updatedAt: number;
   lastUrl?: string;
+  ownerAccount?: string;
 }
 
 export type NativeChatMetadata = Pick<ChatRef, 'conversationId' | 'title' | 'lastUrl'>;
@@ -89,11 +90,12 @@ export interface RuntimeState {
   nativeConversationIds: Set<string>;
   nativeChatsReady: boolean;
   activeConversationId: string | null;
+  detectedAccountId?: string;
   ui: UiState;
   uiPrefs: UiPrefs;
 }
 
-export type BackgroundRequest =
+export type BackgroundRequestPayload =
   | { type: 'claimReviewPrompt' }
   | { type: 'updateReviewPrompt'; action: 'rated' | 'feedback' | 'dismiss'; permanent?: boolean }
   | { type: 'getState' }
@@ -119,6 +121,8 @@ export type BackgroundRequest =
   | { type: 'disconnectGoogleDrive' }
   | { type: 'mergeResponseFolds'; adds: string[]; deletes: string[]; maxRemembered: number }
   | { type: 'syncIfStale'; bypassBackoff?: boolean };
+
+export type BackgroundRequest = BackgroundRequestPayload & { accountId?: string };
 
 export type BackgroundResponse =
   | {

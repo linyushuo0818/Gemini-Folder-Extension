@@ -23,6 +23,9 @@ import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } fr
 interface ProjectsPanelOptions {
   shadow: ShadowRoot;
   overlayShadow: ShadowRoot;
+  getAccountId?: () => string;
+  getPromptsAccountId?: () => string;
+  getDetectedAccountId?: () => string;
   getSyncStatus: () => CloudSyncStatus;
   onSyncNow: () => Promise<CloudSyncStatus>;
   onConnectGoogleDrive: () => Promise<CloudSyncStatus>;
@@ -35,6 +38,10 @@ interface ProjectsPanelOptions {
   onToggleIconMotion: (enabled: boolean) => void;
   getResponseFoldingEnabled: () => boolean;
   onToggleResponseFolding: (enabled: boolean) => void;
+  getAccountIsolationEnabled?: () => boolean;
+  onToggleAccountIsolation?: (enabled: boolean) => void;
+  getPromptsSharedAcrossAccounts?: () => boolean;
+  onTogglePromptsShared?: (shared: boolean) => void;
   onRemoveChatFromProject: (conversationId: string) => Promise<void>;
   onMoveChatToProject: (conversationId: string, projectId: string) => Promise<void>;
   onUndoMoveChat: (
@@ -751,7 +758,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   async function handleBackupClick() {
     try {
-      await exportAllData();
+      await exportAllData(options.getAccountId?.(), options.getPromptsAccountId?.());
     } catch (error) {
       console.error('[Gemini Projects] Backup failed', error);
       showToast('Backup failed. Please try again.');
@@ -759,7 +766,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   }
 
   function handleRestoreClick() {
-    triggerImport((result) => showToast(result.message));
+    triggerImport((result) => showToast(result.message), options.getAccountId?.());
   }
 
   function syncHeaderIndicator() {
@@ -821,7 +828,12 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         options.onToggleIconMotion(enabled);
       },
       getResponseFoldingEnabled: isResponseFoldingEnabled,
-      onToggleResponseFolding: (enabled) => options.onToggleResponseFolding(enabled)
+      onToggleResponseFolding: (enabled) => options.onToggleResponseFolding(enabled),
+      getDetectedAccountId: () => options.getDetectedAccountId?.() ?? 'default',
+      getAccountIsolationEnabled: () => options.getAccountIsolationEnabled?.() ?? true,
+      onToggleAccountIsolation: (enabled) => options.onToggleAccountIsolation?.(enabled),
+      getPromptsSharedAcrossAccounts: () => options.getPromptsSharedAcrossAccounts?.() ?? false,
+      onTogglePromptsShared: (shared) => options.onTogglePromptsShared?.(shared)
     });
   }
 
@@ -844,7 +856,10 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   return {
     render,
     setSyncStatus,
+    syncIconMotion: (enabled: boolean) => sectionMenu.syncIconMotion(enabled),
     syncResponseFolding: (enabled: boolean) => sectionMenu.syncResponseFolding(enabled),
+    syncAccountIsolation: (enabled: boolean) => sectionMenu.syncAccountIsolation(enabled),
+    syncPromptsShared: (shared: boolean) => sectionMenu.syncPromptsShared(shared),
     hasActiveOverlay: () => modal.isOpen() || projectMenu.isOpen() || sectionMenu.isOpen() || chatMenu.isOpen() || toast.isOpen(),
     closeAllOverlays,
     showToast,
@@ -871,7 +886,11 @@ function prepareProjectRows(state: RuntimeState) {
     const chats = state.expandedProjectIds.has(project.id)
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
           const absent = state.nativeChatsReady && !state.nativeConversationIds.has(chat.conversationId);
-          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent };
+          const otherAccount =
+            absent && chat.ownerAccount && state.detectedAccountId && chat.ownerAccount !== state.detectedAccountId
+              ? chat.ownerAccount
+              : undefined;
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent, otherAccount };
         })
       : null;
     const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
@@ -889,6 +908,15 @@ function snapshotProject({ pinned, headerKey, chatKey, activeIndex }: ProjectRow
 
 const MISSING_CHAT_TITLE = 'Not in currently loaded history — click to open';
 const MISSING_CHAT_BADGE = '<span class="gp-chat-missing">Missing</span>';
+const OTHER_ACCOUNT_CHAT_BADGE = '<span class="gp-chat-missing">Other account</span>';
+
+function getAbsentChatTitle(otherAccount?: string): string {
+  return otherAccount ? `Belongs to ${otherAccount} — click to open` : MISSING_CHAT_TITLE;
+}
+
+function getAbsentChatBadge(otherAccount?: string): string {
+  return otherAccount ? OTHER_ACCOUNT_CHAT_BADGE : MISSING_CHAT_BADGE;
+}
 
 function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
   const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
@@ -897,15 +925,16 @@ function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: 
     const item = items[index];
     const active = index === row.activeIndex;
     item.classList.toggle('active', active);
-    if (!row.chats?.[index].absent) continue;
+    const chat = row.chats?.[index];
+    if (!chat?.absent) continue;
     const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link')!;
     item.classList.toggle('missing', !active);
     if (active) {
       link.removeAttribute('title');
       link.querySelector('.gp-chat-missing')?.remove();
     } else {
-      link.title = MISSING_CHAT_TITLE;
-      link.insertAdjacentHTML('beforeend', MISSING_CHAT_BADGE);
+      link.title = getAbsentChatTitle(chat.otherAccount);
+      link.insertAdjacentHTML('beforeend', getAbsentChatBadge(chat.otherAccount));
     }
   }
 }
@@ -918,10 +947,10 @@ function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
     const isMissing = !isActive && chat.absent;
     return `
       <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? `title="${MISSING_CHAT_TITLE}"` : ''}>
+        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? `title="${escapeAttr(getAbsentChatTitle(chat.otherAccount))}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
           <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
-          ${isMissing ? MISSING_CHAT_BADGE : ''}
+          ${isMissing ? getAbsentChatBadge(chat.otherAccount) : ''}
         </a>
         <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
       </div>
@@ -2158,6 +2187,21 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         flex: 1 1 auto;
         min-width: 0;
       }
+      .gp-menu-toggle-copy {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .gp-menu-scope-meta {
+        font-size: 11px;
+        line-height: 1.25;
+        color: var(--gp-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       .gp-menu-switch {
         flex: 0 0 auto;
         width: 30px;
@@ -2704,6 +2748,11 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onToggleIconMotion: (enabled: boolean) => void;
     getResponseFoldingEnabled: () => boolean;
     onToggleResponseFolding: (enabled: boolean) => void;
+    getDetectedAccountId: () => string;
+    getAccountIsolationEnabled: () => boolean;
+    onToggleAccountIsolation: (enabled: boolean) => void;
+    getPromptsSharedAcrossAccounts: () => boolean;
+    onTogglePromptsShared: (shared: boolean) => void;
   };
 
   let callbacks: SectionMenuCallbacks | null = null;
@@ -2711,6 +2760,9 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   let status: CloudSyncStatus = createDefaultSyncStatus();
   let iconMotionEnabled = true;
   let responseFoldingEnabled = true;
+  let accountIsolationEnabled = true;
+  let promptsSharedAcrossAccounts = false;
+  let detectedAccountId = 'default';
   let busy = false;
   let connectingDrive = false;
   let helpExpanded = false;
@@ -2741,6 +2793,32 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
   }
 
+  function getActiveScopeMetaText(): string {
+    if (!accountIsolationEnabled) return 'Shared profile';
+    if (detectedAccountId && detectedAccountId !== 'default') return detectedAccountId;
+    return 'Current account';
+  }
+
+  function syncAccountIsolation(enabled: boolean) {
+    accountIsolationEnabled = enabled;
+    if (!isOpen()) return;
+    const button = menu.querySelector('[data-gp-section-action="toggle-account-isolation"]');
+    button?.setAttribute('aria-checked', String(enabled));
+    button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', enabled);
+    const meta = button?.querySelector<HTMLElement>('.gp-menu-scope-meta');
+    if (meta) meta.textContent = getActiveScopeMetaText();
+    const promptsBtn = menu.querySelector<HTMLButtonElement>('[data-gp-section-action="toggle-prompts-shared"]');
+    if (promptsBtn) promptsBtn.hidden = !enabled;
+  }
+
+  function syncPromptsShared(shared: boolean) {
+    promptsSharedAcrossAccounts = shared;
+    if (!isOpen()) return;
+    const button = menu.querySelector('[data-gp-section-action="toggle-prompts-shared"]');
+    button?.setAttribute('aria-checked', String(shared));
+    button?.querySelector('.gp-menu-switch')?.classList.toggle('checked', shared);
+  }
+
   function renderItems() {
     menu.innerHTML = `
       <div class="gp-section-menu-list">
@@ -2761,6 +2839,23 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="disconnect-drive">
           ${renderUiIcon('logOut', 18)}
           <span>Disconnect</span>
+        </button>
+        <button type="button" role="menuitemcheckbox" aria-checked="${accountIsolationEnabled ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-account-isolation" title="On keeps folders, chats, and Drive sync separate for each Google account. Off shares one folder list and Drive sync across all accounts in this browser profile.">
+          ${renderUiIcon('users', 18)}
+          <span class="gp-menu-toggle-copy">
+            <span class="gp-menu-toggle-label">Isolate by Google account</span>
+            <span class="gp-menu-scope-meta">${escapeHtml(getActiveScopeMetaText())}</span>
+          </span>
+          <span class="gp-menu-switch${accountIsolationEnabled ? ' checked' : ''}" aria-hidden="true">
+            <span class="gp-menu-switch-knob"></span>
+          </span>
+        </button>
+        <button type="button" role="menuitemcheckbox" aria-checked="${promptsSharedAcrossAccounts ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-prompts-shared"${accountIsolationEnabled ? '' : ' hidden'} title="Reuse the same Prompt Library across all Google accounts while keeping folders and chats isolated.">
+          ${renderUiIcon('sparkles', 18)}
+          <span class="gp-menu-toggle-label">Share prompts across accounts</span>
+          <span class="gp-menu-switch${promptsSharedAcrossAccounts ? ' checked' : ''}" aria-hidden="true">
+            <span class="gp-menu-switch-knob"></span>
+          </span>
         </button>
         <div class="gp-menu-divider" role="separator"></div>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="backup">
@@ -2892,6 +2987,9 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     status = nextStatus;
     iconMotionEnabled = nextCallbacks.getIconMotionEnabled();
     responseFoldingEnabled = nextCallbacks.getResponseFoldingEnabled();
+    accountIsolationEnabled = nextCallbacks.getAccountIsolationEnabled();
+    promptsSharedAcrossAccounts = nextCallbacks.getPromptsSharedAcrossAccounts();
+    detectedAccountId = nextCallbacks.getDetectedAccountId();
     anchor.setAttribute('aria-expanded', 'true');
     const anchorRect = anchor.getBoundingClientRect();
     renderItems();
@@ -3018,6 +3116,18 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       syncResponseFolding(enabled);
       callbacks.onToggleResponseFolding(enabled);
     }
+
+    if (action === 'toggle-account-isolation') {
+      const enabled = !callbacks.getAccountIsolationEnabled();
+      syncAccountIsolation(enabled);
+      callbacks.onToggleAccountIsolation(enabled);
+    }
+
+    if (action === 'toggle-prompts-shared') {
+      const shared = !callbacks.getPromptsSharedAcrossAccounts();
+      syncPromptsShared(shared);
+      callbacks.onTogglePromptsShared(shared);
+    }
   });
 
   menu.addEventListener('keydown', (event) => {
@@ -3039,7 +3149,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   }, { signal, capture: true });
   window.addEventListener('resize', () => { if (isOpen()) close(); }, { signal });
 
-  return { open, update, close, isOpen, syncIconMotion, syncResponseFolding };
+  return { open, update, close, isOpen, syncIconMotion, syncResponseFolding, syncAccountIsolation, syncPromptsShared };
 }
 
 // 聊天项右键菜单 (Chat row context menu)

@@ -1,3 +1,4 @@
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId, RESPONSE_FOLDING_ENABLED_BASE_KEY, scopedStorageKey } from '../../shared/accountScope';
 import { mergeFoldDelta, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
 import type { BackgroundResponse } from '../../shared/types';
 import { runtimeSendMessage, storageLocalGet, storageLocalSet, webext } from '../../shared/webext';
@@ -9,7 +10,7 @@ import { UI_FONT_STACK } from '../ui/typography';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const STYLE_ID = 'gp-response-fold-style';
-const FEATURE_ENABLED_KEY = 'gp_feature_response_folding_enabled';
+const FEATURE_ENABLED_KEY = RESPONSE_FOLDING_ENABLED_BASE_KEY;
 const FOLDS_KEY = RESPONSE_FOLDS_KEY;
 export const RESPONSE_FOLDING_ENABLED_KEY = FEATURE_ENABLED_KEY;
 export { mergeFoldDelta };
@@ -77,6 +78,7 @@ interface ResponseCandidate {
 }
 
 interface RuntimeState {
+  accountId: string;
   minTextLength: number;
   collapsedHeight: number;
   maxRemembered: number;
@@ -104,6 +106,7 @@ interface RuntimeState {
 }
 
 const runtime: RuntimeState = {
+  accountId: DEFAULT_ACCOUNT_ID,
   minTextLength: DEFAULT_MIN_TEXT,
   collapsedHeight: DEFAULT_COLLAPSED_HEIGHT,
   maxRemembered: DEFAULT_MAX_REMEMBERED,
@@ -132,13 +135,45 @@ const runtime: RuntimeState = {
 
 // 保留纯函数导出以便测试与复用，具体实现位于 shared/responseFolding.ts。
 
+function getFeatureEnabledKey(): string {
+  return FEATURE_ENABLED_KEY;
+}
+
+function getFoldsKey(accountId = runtime.accountId): string {
+  return scopedStorageKey(FOLDS_KEY, accountId);
+}
+
+export async function setResponseFoldingAccountId(accountId: string): Promise<void> {
+  const normalized = normalizeAccountId(accountId);
+  if (normalized === runtime.accountId) return;
+  flushPendingPersist();
+  await runtime.persistTail;
+  runtime.accountId = normalized;
+  runtime.foldState = new Set<string>();
+  runtime.pendingAdds.clear();
+  runtime.pendingDeletes.clear();
+  runtime.desiredEnabled = null;
+  if (runtime.initialized && !runtime.tripped) {
+    const enabled = await readFeatureEnabled();
+    runtime.desiredEnabled = enabled;
+    if (!enabled) {
+      await guardedAsync('switchAccount', () => applyFeatureEnabledState(false));
+    } else if (runtime.active) {
+      await loadFoldState();
+      scheduleScan(0);
+    } else {
+      await guardedAsync('switchAccount', () => applyFeatureEnabledState(true));
+    }
+  }
+}
+
 export function isResponseFoldingEnabled(): Promise<boolean> {
   return readFeatureEnabled();
 }
 
 export async function setResponseFoldingEnabled(enabled: boolean): Promise<void> {
   runtime.desiredEnabled = enabled;
-  await storageLocalSet({ [FEATURE_ENABLED_KEY]: enabled });
+  await storageLocalSet({ [getFeatureEnabledKey()]: enabled });
   if (runtime.initialized) {
     await guardedAsync('setEnabled', () => applyFeatureEnabledState(enabled));
   }
@@ -170,8 +205,9 @@ function ensureFeatureToggleListener(): void {
     return;
   }
   runtime.featureToggleListener = (changes, area) => {
-    if (area !== 'local' || !changes[FEATURE_ENABLED_KEY]) return;
-    const nextEnabled = changes[FEATURE_ENABLED_KEY].newValue !== false;
+    const key = getFeatureEnabledKey();
+    if (area !== 'local' || !changes[key]) return;
+    const nextEnabled = changes[key].newValue !== false;
     runtime.desiredEnabled = nextEnabled;
     void guardedAsync('featureToggle', () => applyFeatureEnabledState(nextEnabled));
   };
@@ -209,8 +245,9 @@ async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
 
 async function readFeatureEnabled(): Promise<boolean> {
   try {
-    const result = await storageLocalGet<Record<string, unknown>>([FEATURE_ENABLED_KEY]);
-    return result?.[FEATURE_ENABLED_KEY] !== false;
+    const key = getFeatureEnabledKey();
+    const result = await storageLocalGet<Record<string, unknown>>([key]);
+    return result?.[key] !== false;
   } catch {
     return true;
   }
@@ -257,8 +294,9 @@ function startObservers(): void {
 
   if (!runtime.storageChangeListener && webext.storage?.onChanged?.addListener) {
     runtime.storageChangeListener = (changes, area) => {
-      if (area !== 'local' || !changes[FOLDS_KEY]) return;
-      const raw = changes[FOLDS_KEY].newValue;
+      const key = getFoldsKey();
+      if (area !== 'local' || !changes[key]) return;
+      const raw = changes[key].newValue;
       const nextKeys = raw && typeof raw === 'object' ? Object.keys(raw as Record<string, unknown>).filter(Boolean) : [];
       const afterInFlight = mergeFoldDelta(nextKeys, runtime.inFlightAdds, runtime.inFlightDeletes, runtime.maxRemembered);
       runtime.foldState = new Set(
@@ -692,8 +730,9 @@ function rememberFoldedKey(key: string): void {
 
 async function loadFoldState(): Promise<void> {
   try {
-    const result = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-    const raw = result?.[FOLDS_KEY];
+    const key = getFoldsKey();
+    const result = await storageLocalGet<Record<string, unknown>>(key);
+    const raw = result?.[key];
     if (!raw || typeof raw !== 'object') {
       runtime.foldState = new Set<string>();
       return;
@@ -723,6 +762,8 @@ function flushPendingPersist(): void {
   runtime.pendingDeletes.clear();
   if (!batchAdds.length && !batchDeletes.length) return;
 
+  const targetAccountId = runtime.accountId;
+  const targetFoldsKey = getFoldsKey(targetAccountId);
   // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
   const task = async () => {
     batchAdds.forEach((key) => {
@@ -741,6 +782,7 @@ function flushPendingPersist(): void {
           try {
             const response = await runtimeSendMessage<BackgroundResponse>({
               type: 'mergeResponseFolds',
+              accountId: targetAccountId,
               adds: batchAdds,
               deletes: batchDeletes,
               maxRemembered: runtime.maxRemembered
@@ -753,8 +795,8 @@ function flushPendingPersist(): void {
           }
         }
         if (mergedKeys === null) {
-          const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-          const raw = current?.[FOLDS_KEY];
+          const current = await storageLocalGet<Record<string, unknown>>(targetFoldsKey);
+          const raw = current?.[targetFoldsKey];
           const persistedKeys = raw && typeof raw === 'object'
             ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
             : [];
@@ -763,11 +805,13 @@ function flushPendingPersist(): void {
           for (const key of mergedKeys) {
             payload[key] = 1;
           }
-          await storageLocalSet({ [FOLDS_KEY]: payload });
+          await storageLocalSet({ [targetFoldsKey]: payload });
         }
-        runtime.foldState = new Set(
-          mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
-        );
+        if (runtime.accountId === targetAccountId) {
+          runtime.foldState = new Set(
+            mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+          );
+        }
       });
     } finally {
       batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
