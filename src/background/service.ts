@@ -15,7 +15,15 @@ import {
   normalizeProjectsState,
   STORAGE_KEY
 } from '../shared/storage';
-import { createSeedData, normalizePromptsData, PROMPTS_KEY, PromptsData } from '../shared/prompts';
+import {
+  createSeedData,
+  normalizePromptsData,
+  PROMPTS_KEY,
+  PromptsData,
+  sanitizePromptCategory,
+  sanitizePromptShortcut,
+  sanitizePromptTags
+} from '../shared/prompts';
 import {
   applyReviewPromptAction,
   isReviewPromptEligible,
@@ -374,6 +382,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         if (
           message.type === 'getPrompts' ||
           message.type === 'savePrompt' ||
+          message.type === 'importPrompts' ||
           message.type === 'deletePrompt' ||
           message.type === 'trackPromptUsage'
         ) {
@@ -460,6 +469,49 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         }
         case 'getPrompts':
           return { ok: true, prompts: await getPrompts() };
+        case 'importPrompts': {
+          const current = await getPrompts();
+          const prompts = { ...current.prompts };
+          const existingKeys = new Set(
+            Object.values(prompts).map((p) => `${p.title.trim().toLowerCase()} ${p.content.trim()}`)
+          );
+          let importedCount = 0;
+          const baseNow = clockNow();
+          for (const item of message.prompts || []) {
+            const title = (item.title || '').trim();
+            const content = (item.content || '').trim();
+            if (!title || !content) continue;
+            const dedupeKey = `${title.toLowerCase()} ${content}`;
+            if (existingKeys.has(dedupeKey)) continue;
+            existingKeys.add(dedupeKey);
+            const id = generateId();
+            const updatedAt = await cloudSync.recordPromptAlive(id, baseNow + importedCount);
+            const category = sanitizePromptCategory(item.category);
+            const tags = sanitizePromptTags(item.tags);
+            const shortcut = sanitizePromptShortcut(item.shortcut);
+            prompts[id] = {
+              id,
+              title,
+              content,
+              ...(category ? { category } : {}),
+              ...(tags ? { tags } : {}),
+              ...(item.isFavorite ? { isFavorite: true } : {}),
+              ...(shortcut ? { shortcut } : {}),
+              createdAt: updatedAt,
+              updatedAt,
+              usageCount: 0,
+              lastUsedAt: 0
+            };
+            importedCount += 1;
+          }
+          if (importedCount > 0) {
+            const next = { ...current, prompts };
+            await deps.local.set({ [PROMPTS_KEY]: next });
+            cachedPrompts = next;
+            cloudSync.scheduleImmediatePush();
+          }
+          return { ok: true, importedCount };
+        }
         case 'savePrompt':
         case 'deletePrompt':
         case 'trackPromptUsage': {
@@ -477,10 +529,26 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
             if (message.prompt.id && !existing) return { ok: false, error: 'This prompt was removed in another tab.' };
             const baseNow = existing ? Math.max(now, existing.updatedAt + 1) : now;
             const updatedAt = await cloudSync.recordPromptAlive(id, baseNow);
+            const category = message.prompt.category !== undefined
+              ? sanitizePromptCategory(message.prompt.category)
+              : existing?.category;
+            const tags = message.prompt.tags !== undefined
+              ? sanitizePromptTags(message.prompt.tags)
+              : existing?.tags;
+            const shortcut = message.prompt.shortcut !== undefined
+              ? sanitizePromptShortcut(message.prompt.shortcut)
+              : existing?.shortcut;
+            const isFavorite = message.prompt.isFavorite !== undefined
+              ? (message.prompt.isFavorite ? true : undefined)
+              : existing?.isFavorite;
             prompts[id] = {
               id,
               title,
               content,
+              ...(category ? { category } : {}),
+              ...(tags ? { tags } : {}),
+              ...(isFavorite ? { isFavorite } : {}),
+              ...(shortcut ? { shortcut } : {}),
               updatedAt,
               createdAt: existing?.createdAt ?? updatedAt,
               usageCount: existing?.usageCount ?? 0,

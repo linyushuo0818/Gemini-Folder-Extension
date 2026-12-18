@@ -25,6 +25,8 @@ import {
   copyCurrentConversationMarkdown,
   downloadCurrentConversationMarkdown
 } from './gemini/exportMarkdown';
+import { exportCurrentConversationPdf } from './gemini/exportPdf';
+import { BatchExportFormat, runBatchExport } from './gemini/batchExport';
 import {
   initConversationOutline,
   isConversationOutlineOpen,
@@ -39,6 +41,7 @@ import * as prompts from './prompts';
 import { promptStore } from './prompts/store';
 import { initCommandPalette, isCommandPaletteOpen, openCommandPalette } from './ui/commandPalette';
 import { createProjectsPanel } from './ui/projectsPanel';
+import { openKeyboardShortcutsModal } from './ui/shortcutsModal';
 import { showReviewPromptCard } from './ui/reviewPromptCard';
 import { FEEDBACK_URL, resolveReviewUrl, REVIEW_PROMPT_STORAGE_KEY } from '../shared/reviewPrompt';
 
@@ -182,7 +185,8 @@ async function bootstrap() {
       if (!prompts.triggerPrompt(prompt)) panel?.showToast('Focus the Gemini input box to insert a prompt');
     },
     onCreateProject: () => panel?.openCreateModal(),
-    onExportMarkdown: () => handleExportMarkdown(),
+    onExportMarkdown: () => { void handleExportMarkdown(); },
+    onExportPdf: () => { void handleExportPdf(); },
     onCopyMarkdown: () => { void handleCopyMarkdown(); },
     onFoldAll: () => {
       void setAllResponsesFolded(true).then((count) => {
@@ -196,6 +200,7 @@ async function bootstrap() {
     },
     onToggleOutline: () => toggleConversationOutline(),
     onOpenPromptLibrary: () => prompts.openPromptLibrary(),
+    onOpenShortcuts: () => openKeyboardShortcutsModal(),
     isBlocked: () => Boolean(panel?.hasActiveOverlay())
   }));
   promptStore.onUsage = () => scheduleReviewPromptCheck(2000);
@@ -563,10 +568,14 @@ function ensurePanel() {
       onNewChatInProject: handleNewChatInProject,
       onReorderProjects: handleReorderProjects,
       onBatchMoveChats: handleBatchMoveChats,
+      onBatchExportChats: handleBatchExportChats,
+      onExportFolderChats: handleExportFolderChats,
       getAvailablePrompts: () => promptStore.getAll().map((p) => ({ id: p.id, title: p.title })),
       onRunPinnedPrompt: handleRunPinnedPrompt,
       onOpenCommandPalette: () => openCommandPalette(),
-      onExportMarkdown: handleExportMarkdown
+      onExportMarkdown: () => { void handleExportMarkdown(); },
+      onExportPdf: () => { void handleExportPdf(); },
+      onOpenShortcuts: () => openKeyboardShortcutsModal()
     });
     panel.setSyncStatus(syncStatus);
     panelHost = host;
@@ -905,11 +914,64 @@ function handleRunPinnedPrompt(promptId: string) {
   }
 }
 
-function handleExportMarkdown() {
+async function handleExportMarkdown() {
   const id = getConversationId(window.location.href);
   const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
-  const result = downloadCurrentConversationMarkdown(titleHint);
-  panel?.showToast(result.ok ? `Exported ${result.filename}` : (result.error || 'Export failed'));
+  const result = await downloadCurrentConversationMarkdown(titleHint);
+  if (result.ok) {
+    const imgNote = result.packagedAsZip && result.imageCount > 0
+      ? ` (${result.imageCount} image${result.imageCount === 1 ? '' : 's'})`
+      : '';
+    panel?.showToast(`Exported ${result.filename}${imgNote}`);
+  } else {
+    panel?.showToast(result.error || 'Export failed');
+  }
+}
+
+async function handleExportPdf() {
+  const id = getConversationId(window.location.href);
+  const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
+  const result = await exportCurrentConversationPdf(titleHint);
+  panel?.showToast(result.ok ? 'Opened PDF print dialog' : (result.error || 'PDF export failed'));
+}
+
+async function handleBatchExportChats(conversationIds: string[], format: BatchExportFormat) {
+  const targets = conversationIds.map((id) => {
+    const chat = state.chatIndex.get(id);
+    return {
+      conversationId: id,
+      title: chat?.title || `Gemini Chat ${id.slice(0, 8)}`,
+      lastUrl: chat?.lastUrl
+    };
+  });
+  const result = await runBatchExport(targets, format, findNativeLinkByConversationId);
+  if (result.cancelled) {
+    panel?.showToast('Batch export cancelled');
+    return;
+  }
+  if (!result.ok) {
+    panel?.showToast(result.error || 'Batch export failed');
+    return;
+  }
+  const skippedNote = result.skippedCount > 0 ? ` (${result.skippedCount} skipped)` : '';
+  if (format === 'pdf') {
+    panel?.showToast(`Opened PDF export for ${result.exportedCount} chat${result.exportedCount === 1 ? '' : 's'}${skippedNote}`);
+  } else {
+    const imgNote = result.imageCount > 0 ? `, ${result.imageCount} image${result.imageCount === 1 ? '' : 's'}` : '';
+    panel?.showToast(`Exported ${result.exportedCount} chat${result.exportedCount === 1 ? '' : 's'}${imgNote}${skippedNote}`);
+  }
+}
+
+async function handleExportFolderChats(projectId: string, format: BatchExportFormat) {
+  const ids = Array.from(state.chatIndex.values())
+    .filter((c) => c.projectId === projectId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((c) => c.conversationId);
+  if (!ids.length) {
+    panel?.showToast('No chats in this folder to export');
+    return;
+  }
+  await handleBatchExportChats(ids, format);
 }
 
 async function handleCopyMarkdown() {

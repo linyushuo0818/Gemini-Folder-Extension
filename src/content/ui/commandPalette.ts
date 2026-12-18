@@ -73,11 +73,13 @@ export interface CommandPaletteDeps {
   onInsertPrompt: (prompt: Prompt) => void;
   onCreateProject: () => void;
   onExportMarkdown: () => void;
+  onExportPdf: () => void;
   onCopyMarkdown: () => void;
   onFoldAll: () => void;
   onExpandAll: () => void;
   onToggleOutline: () => void;
   onOpenPromptLibrary: () => void;
+  onOpenShortcuts?: () => void;
   isBlocked?: () => boolean;
 }
 
@@ -396,11 +398,20 @@ class CommandPaletteController {
       {
         id: 'action:export-md',
         kind: 'action',
-        title: 'Export conversation to Markdown (.md)',
-        subtitle: 'Download current Gemini conversation as a .md file',
-        keywords: 'download save markdown export md',
+        title: 'Export conversation to Markdown (.md / .zip)',
+        subtitle: 'Download as .md, or .zip with embedded images',
+        keywords: 'download save markdown export md zip images',
         icon: 'fileDown',
         onSelect: () => deps.onExportMarkdown()
+      },
+      {
+        id: 'action:export-pdf',
+        kind: 'action',
+        title: 'Export conversation to PDF (.pdf)',
+        subtitle: 'Open polished printable PDF with embedded images',
+        keywords: 'download save pdf print export document',
+        icon: 'download',
+        onSelect: () => deps.onExportPdf()
       },
       {
         id: 'action:copy-md',
@@ -446,6 +457,15 @@ class CommandPaletteController {
         keywords: 'prompts templates slash library',
         icon: 'messageSquareText',
         onSelect: () => deps.onOpenPromptLibrary()
+      },
+      {
+        id: 'action:shortcuts',
+        kind: 'action',
+        title: 'Keyboard shortcuts & tips',
+        subtitle: 'View all productivity shortcuts and gestures',
+        keywords: 'help keys hotkeys shortcuts cheat sheet',
+        icon: 'helpCircle',
+        onSelect: () => deps.onOpenShortcuts?.()
       }
     ];
 

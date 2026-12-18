@@ -47,10 +47,14 @@ interface ProjectsPanelOptions {
   onNewChatInProject?: (projectId: string) => void;
   onReorderProjects?: (orderedIds: string[]) => Promise<void>;
   onBatchMoveChats?: (conversationIds: string[], projectId: string | null) => Promise<void>;
+  onBatchExportChats?: (conversationIds: string[], format: 'markdown' | 'pdf') => Promise<void>;
+  onExportFolderChats?: (projectId: string, format: 'markdown' | 'pdf') => Promise<void>;
   getAvailablePrompts?: () => Array<{ id: string; title: string }>;
   onRunPinnedPrompt?: (promptId: string) => void;
   onOpenCommandPalette?: () => void;
   onExportMarkdown?: () => void;
+  onExportPdf?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 type ModalMode = 'create' | 'edit';
@@ -276,6 +280,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       const projects = sortedProjects(currentState.projects);
       select.innerHTML = `<option value="">Move to…</option>${projects.map((p) => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('')}`;
     }
+    const exportSelect = bar.querySelector<HTMLSelectElement>('.gp-batch-export-select');
+    if (exportSelect) exportSelect.value = '';
   }
 
   function clearDragExpandTimer() {
@@ -533,6 +539,17 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     }, { signal });
 
     panelRoot.addEventListener('change', (event) => {
+      const exportSelect = (event.target as HTMLElement | null)?.closest<HTMLSelectElement>('.gp-batch-export-select');
+      if (exportSelect && exportSelect.value && selectedChatIds.size > 0) {
+        const format = exportSelect.value === 'pdf' ? 'pdf' : 'markdown';
+        const ids = Array.from(selectedChatIds);
+        exportSelect.value = '';
+        selectedChatIds.clear();
+        lastSelectedChatId = null;
+        if (currentState) render(currentState);
+        void options.onBatchExportChats?.(ids, format);
+        return;
+      }
       const select = (event.target as HTMLElement | null)?.closest<HTMLSelectElement>('.gp-batch-move-select');
       if (!select || !select.value || !currentState || selectedChatIds.size === 0) return;
       const targetProjectId = select.value;
@@ -967,6 +984,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         showToast('Could not update project pin. Please try again.');
       },
       onEdit: () => openEditModal(project),
+      onExportMarkdown: () => { void options.onExportFolderChats?.(project.id, 'markdown'); },
+      onExportPdf: () => { void options.onExportFolderChats?.(project.id, 'pdf'); },
       onDelete: () => options.onDeleteProject(project.id)
     });
   }
@@ -1035,6 +1054,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         showToast(message);
       },
       onExportMarkdown: () => options.onExportMarkdown?.(),
+      onExportPdf: () => options.onExportPdf?.(),
+      onOpenShortcuts: () => options.onOpenShortcuts?.(),
       onBackup: () => {
         void handleBackupClick();
       },
@@ -1828,8 +1849,9 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       }
       .gp-batch-bar[hidden] { display: none; }
       .gp-batch-count { font-weight: 600; margin-right: auto; }
-      .gp-batch-move-select {
-        max-width: 110px;
+      .gp-batch-move-select,
+      .gp-batch-export-select {
+        max-width: 96px;
         height: 24px;
         border-radius: 6px;
         border: 1px solid color-mix(in srgb, var(--gp-fg-muted) 30%, transparent);
@@ -1906,6 +1928,11 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
       <div class="gp-batch-bar" hidden>
         <span class="gp-batch-count">0 selected</span>
         <select class="gp-batch-move-select" aria-label="Move selected chats to folder"></select>
+        <select class="gp-batch-export-select" aria-label="Export selected chats">
+          <option value="">Export…</option>
+          <option value="markdown">Markdown (.zip)</option>
+          <option value="pdf">PDF (.pdf)</option>
+        </select>
         <button type="button" class="gp-batch-btn" data-gp-batch-action="remove">Remove</button>
         <button type="button" class="gp-batch-btn" data-gp-batch-action="clear" aria-label="Clear selection">×</button>
       </div>
@@ -2930,6 +2957,8 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     onTogglePin: () => Promise<void>;
     onPinError: (error: unknown) => void;
     onEdit: () => void;
+    onExportMarkdown?: () => void;
+    onExportPdf?: () => void;
     onDelete: () => void;
     onReturnFocus: () => void;
   };
@@ -2960,6 +2989,10 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     menu.innerHTML = `
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="pin">${renderProjectActionIcon(project.isPinned ? 'unpin' : 'pin')}<span>${project.isPinned ? 'Unpin' : 'Pin'}</span></button>
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="edit">${renderProjectActionIcon('edit')}<span>Edit</span></button>
+      <div class="gp-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="export-md">${renderUiIcon('fileDown', 18)}<span>Export folder (.zip)</span></button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="export-pdf">${renderUiIcon('download', 18)}<span>Export folder (.pdf)</span></button>
+      <div class="gp-menu-divider" role="separator"></div>
       <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-menu="delete">${renderProjectActionIcon('delete')}<span>Delete</span></button>
       <div class="gp-menu-confirm-hint" data-gp-menu-confirm-hint hidden>Chats stay in Gemini</div>
     `;
@@ -3031,6 +3064,8 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       return;
     }
     if (action === 'edit') callbacks.onEdit();
+    else if (action === 'export-md') callbacks.onExportMarkdown?.();
+    else if (action === 'export-pdf') callbacks.onExportPdf?.();
     close();
   });
 
@@ -3081,6 +3116,8 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onDisconnectGoogleDrive: () => Promise<void>;
     onSyncError: (error: unknown) => void;
     onExportMarkdown: () => void;
+    onExportPdf: () => void;
+    onOpenShortcuts: () => void;
     onBackup: () => void;
     onRestore: () => void;
     getIconMotionEnabled: () => boolean;
@@ -3148,7 +3185,15 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         <div class="gp-menu-divider" role="separator"></div>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="export-markdown">
           ${renderUiIcon('fileDown', 18)}
-          <span>Export chat (.md)</span>
+          <span>Export chat (.md / .zip)</span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="export-pdf">
+          ${renderUiIcon('download', 18)}
+          <span>Export chat (.pdf)</span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="shortcuts">
+          ${renderUiIcon('helpCircle', 18)}
+          <span>Keyboard shortcuts</span>
         </button>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="backup">
           ${renderUiIcon('download', 18)}
@@ -3382,6 +3427,20 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
 
     if (action === 'export-markdown') {
       const cb = callbacks.onExportMarkdown;
+      close(true);
+      cb();
+      return;
+    }
+
+    if (action === 'export-pdf') {
+      const cb = callbacks.onExportPdf;
+      close(true);
+      cb();
+      return;
+    }
+
+    if (action === 'shortcuts') {
+      const cb = callbacks.onOpenShortcuts;
       close(true);
       cb();
       return;

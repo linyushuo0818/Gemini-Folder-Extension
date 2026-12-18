@@ -1,4 +1,4 @@
-import type { Prompt, PromptsData } from './prompts';
+import type { Prompt, PromptDraftInput, PromptsData } from './prompts';
 import type { CloudSyncStatus } from './sync';
 
 export const PROJECT_ICONS = [
@@ -113,7 +113,8 @@ export type BackgroundRequest =
   | { type: 'upsertChatRefs'; chats: NativeChatMetadata[] }
   | { type: 'updateUiPrefs'; prefs: Partial<UiPrefs> }
   | { type: 'getPrompts' }
-  | { type: 'savePrompt'; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
+  | { type: 'savePrompt'; prompt: PromptDraftInput }
+  | { type: 'importPrompts'; prompts: PromptDraftInput[] }
   | { type: 'deletePrompt' | 'trackPromptUsage'; id: string }
   | { type: 'restoreBackup'; data: unknown }
   | { type: 'getSyncStatus' }
@@ -133,5 +134,6 @@ export type BackgroundResponse =
       warning?: string;
       conflict?: boolean;
       foldedKeys?: string[];
+      importedCount?: number;
     }
   | { ok: false; error: string; syncStatus?: CloudSyncStatus };

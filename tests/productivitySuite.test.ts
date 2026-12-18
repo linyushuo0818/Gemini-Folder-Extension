@@ -5,9 +5,21 @@ import type { StorageAreaLike } from '../src/background/cloudSync';
 import { normalizeProjectsState } from '../src/shared/storage';
 import { extractSlashCommandQuery, filterSlashPrompts } from '../src/content/prompts/slashCommands';
 import { filterCommandItems, scoreCommandMatch } from '../src/content/ui/commandPalette';
-import { buildMarkdownFilename, formatConversationMarkdown } from '../src/content/gemini/exportMarkdown';
+import { buildConversationMarkdownPackage, buildMarkdownFilename, formatConversationMarkdown, type ConversationSnapshot } from '../src/content/gemini/exportMarkdown';
+import { buildBatchMarkdownZipEntries } from '../src/content/gemini/batchExport';
+import { buildPrintablePdfDocument, renderMarkdownToPrintHtml } from '../src/content/gemini/exportPdf';
+import { buildZipArchive, crc32 } from '../src/content/gemini/zipBuilder';
 import { filterOutlineTurns, summarizeTurnLabel } from '../src/content/gemini/conversationOutline';
-import type { Prompt } from '../src/shared/prompts';
+import { computeComposerStats } from '../src/content/prompts/composerMeter';
+import {
+  exportPromptsToJson,
+  extractPromptVariables,
+  fillPromptVariables,
+  filterPrompts,
+  parseImportedPromptsJson,
+  sortPrompts,
+  type Prompt
+} from '../src/shared/prompts';
 
 function createMemoryStorage(): StorageAreaLike {
   const data: Record<string, unknown> = {};
@@ -196,4 +208,138 @@ test('conversation outline summarizes and filters turns', () => {
   ];
   assert.equal(filterOutlineTurns(turns, 'chrome').length, 1);
   assert.equal(filterOutlineTurns(turns, 'node:test')[0].label, 'Write unit tests');
+});
+
+test('zipBuilder creates valid PKZIP archive with CRC-32 and UTF-8 entries', () => {
+  const payload = new TextEncoder().encode('Hello Gemini ZIP!');
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  const zip = buildZipArchive([
+    { name: 'notes/chat.md', data: payload },
+    { name: 'notes/images/image-01.png', data: new Uint8Array([137, 80, 78, 71]) }
+  ]);
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  assert.equal(view.getUint32(0, true), 0x04034b50);
+  assert.equal(view.getUint32(zip.length - 22, true), 0x06054b50);
+  assert.equal(view.getUint16(zip.length - 12, true), 2);
+});
+
+test('markdown package bundles images into ZIP entries and batch export builds INDEX.md', () => {
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const snapWithImg: ConversationSnapshot = {
+    conversationId: 'c_img',
+    title: 'Diagram Review',
+    url: '',
+    exportedAt: new Date(2026, 11, 18),
+    turns: [
+      { role: 'user', markdown: 'Inspect this:\n\n![Arch](gp-img://1)', plainText: 'Inspect this' },
+      { role: 'assistant', markdown: 'Looks great!', plainText: 'Looks great!' }
+    ],
+    images: [
+      {
+        token: 'gp-img://1',
+        alt: 'Arch',
+        src: 'data:image/png;base64,iVBORw0KGgo=',
+        relativePath: 'images/image-01.png',
+        mimeType: 'image/png',
+        bytes: pngBytes,
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo='
+      }
+    ]
+  };
+  const snapTextOnly: ConversationSnapshot = {
+    conversationId: 'c_txt',
+    title: 'Quick Note',
+    url: '',
+    exportedAt: new Date(2026, 11, 18),
+    turns: [{ role: 'user', markdown: 'Hi', plainText: 'Hi' }],
+    images: []
+  };
+
+  const pkg = buildConversationMarkdownPackage(snapWithImg);
+  assert.equal(pkg.bundledImages.length, 1);
+  assert.match(pkg.markdown, /!\[Arch\]\(images\/image-01\.png\)/);
+  assert.equal(pkg.entries.length, 2);
+
+  const batch = buildBatchMarkdownZipEntries([snapWithImg, snapTextOnly], new Date(2026, 11, 18));
+  assert.equal(batch.totalImages, 1);
+  const names = batch.entries.map((e) => e.name);
+  assert.ok(names.includes('INDEX.md'));
+  assert.ok(names.some((n) => n.endsWith('images/image-01.png')));
+  assert.ok(names.some((n) => n.endsWith('quick-note-2026-12-18.md')));
+});
+
+test('PDF exporter renders distinct user/assistant turns, code blocks, images, and batch TOC', () => {
+  const htmlBody = renderMarkdownToPrintHtml('```ts\nconst x = 1;\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |');
+  assert.match(htmlBody, /gp-pdf-code-head/);
+  assert.match(htmlBody, /<table>/);
+
+  const snap: ConversationSnapshot = {
+    conversationId: 'c1',
+    title: 'Design Spec',
+    url: '',
+    exportedAt: new Date('2026-12-18T00:00:00.000Z'),
+    turns: [
+      { role: 'user', markdown: 'Prompt ![Photo](gp-img://1)', plainText: 'Prompt' },
+      { role: 'assistant', markdown: 'Answer with **bold**', plainText: 'Answer with bold' }
+    ],
+    images: [
+      {
+        token: 'gp-img://1',
+        alt: 'Photo',
+        src: 'data:image/png;base64,AAAA',
+        relativePath: 'images/image-01.png',
+        dataUrl: 'data:image/png;base64,AAAA'
+      }
+    ]
+  };
+  const doc = buildPrintablePdfDocument([snap, { ...snap, conversationId: 'c2', title: 'Second Chat' }]);
+  assert.match(doc, /gp-pdf-cover/);
+  assert.match(doc, /gp-pdf-turn-user/);
+  assert.match(doc, /gp-pdf-turn-assistant/);
+  assert.match(doc, /data:image\/png;base64,AAAA/);
+});
+
+test('prompt library metadata, variables, sorting, filtering, JSON import/export, and shortcut ranking', async () => {
+  assert.deepEqual(extractPromptVariables('Fix {{error}} in {{file}} ({{error}})'), ['error', 'file']);
+  assert.equal(fillPromptVariables('Fix {{error}} in {{file}}', { error: 'NPE', file: '' }), 'Fix NPE in {{file}}');
+
+  const sample: Prompt[] = [
+    { id: '1', title: 'Bug Hunter', content: 'Fix {{err}}', category: 'Coding', tags: ['debug', 'ts'], shortcut: 'bug', isFavorite: true, createdAt: 10, updatedAt: 10, usageCount: 3, lastUsedAt: 20 },
+    { id: '2', title: 'Email Rewrite', content: 'Polish email', category: 'Writing', tags: ['email'], shortcut: 'mail', createdAt: 30, updatedAt: 30, usageCount: 9, lastUsedAt: 50 }
+  ];
+
+  assert.equal(filterPrompts(sample, { favoritesOnly: true }).length, 1);
+  assert.equal(filterPrompts(sample, { category: 'coding' })[0].id, '1');
+  assert.equal(filterPrompts(sample, { tag: 'email' })[0].id, '2');
+  assert.equal(filterPrompts(sample, { query: '/bug' })[0].id, '1');
+  assert.equal(sortPrompts(sample, 'most-used')[0].id, '2');
+  assert.equal(sortPrompts(sample, 'favorites')[0].id, '1');
+  assert.equal(filterSlashPrompts(sample, 'bug')[0].id, '1');
+
+  const json = exportPromptsToJson(sample);
+  const parsed = parseImportedPromptsJson(json);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].category, 'Coding');
+  assert.equal(parsed[0].shortcut, 'bug');
+
+  let tick = 1000;
+  const service = createBackgroundService({ local: createMemoryStorage(), now: () => ++tick });
+  const saveRes = await service.handleMessage({
+    type: 'savePrompt',
+    prompt: { title: 'My Prompt', content: 'Hello {{name}}', category: 'Work', tags: ['Ops', 'ops'], shortcut: '/ops', isFavorite: true }
+  });
+  assert.equal(saveRes.ok, true);
+  const importRes = await service.handleMessage({
+    type: 'importPrompts',
+    prompts: [
+      { title: 'My Prompt', content: 'Hello {{name}}' },
+      { title: 'Imported One', content: 'Content here', category: 'Research', tags: ['ai'], shortcut: 'res' }
+    ]
+  });
+  assert.equal(importRes.ok, true);
+  if (importRes.ok) assert.equal(importRes.importedCount, 1);
+
+  const stats = computeComposerStats('Hello world from Gemini');
+  assert.equal(stats.words, 4);
+  assert.ok(stats.tokens >= 5);
 });

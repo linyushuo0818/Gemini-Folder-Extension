@@ -1,4 +1,5 @@
 import { captureComposer, findComposer } from './composer';
+import { initComposerMeter } from './composerMeter';
 import { injectPromptButton } from './injector';
 import { PromptPicker } from './picker';
 import { initSlashCommands, insertPromptDirectly, isSlashCommandsOpen } from './slashCommands';
@@ -43,6 +44,13 @@ export function openPromptLibrary(): void {
   }
 }
 
+export function openNewPromptFromDraft(draftContent?: string): void {
+  const composer = findComposer();
+  if (composer) {
+    PromptPicker.getInstance().openCreateFromDraft(captureComposer(composer, false), draftContent);
+  }
+}
+
 export function triggerPrompt(prompt: Prompt): boolean {
   return insertPromptDirectly(prompt);
 }
@@ -58,4 +66,5 @@ export function bootstrap() {
   });
   installPromptTriggers();
   initSlashCommands({ onOpenLibrary: openPromptLibrary });
+  initComposerMeter({ onSaveAsPrompt: (draft) => openNewPromptFromDraft(draft) });
 }

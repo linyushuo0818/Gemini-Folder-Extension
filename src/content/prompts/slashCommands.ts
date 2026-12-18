@@ -1,5 +1,7 @@
+import { extractPromptVariables } from '../../shared/prompts';
 import { Prompt, promptStore } from './store';
 import { captureComposer, findComposer, getComposerPlainText, insertPrompt } from './composer';
+import { promptForTemplateVariables } from './variableModal';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
 import { observeGeminiTheme } from '../ui/theme';
 import { UI_FONT_STACK } from '../ui/typography';
@@ -28,16 +30,31 @@ export function extractSlashCommandQuery(textBeforeCursor: string): SlashQueryMa
 
 export function filterSlashPrompts(prompts: readonly Prompt[], query: string, limit = 8): Prompt[] {
   const needle = query.trim().toLowerCase();
-  if (!needle) return prompts.slice(0, limit);
+  if (!needle) {
+    const sorted = [...prompts].sort((a, b) => {
+      const favDiff = Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite));
+      if (favDiff !== 0) return favDiff;
+      return b.lastUsedAt - a.lastUsedAt || b.updatedAt - a.updatedAt;
+    });
+    return sorted.slice(0, limit);
+  }
   const scored = prompts
     .map((prompt) => {
+      const shortcut = (prompt.shortcut || '').toLowerCase();
       const title = prompt.title.toLowerCase();
+      const category = (prompt.category || '').toLowerCase();
+      const tags = (prompt.tags || []).map((t) => t.toLowerCase());
       const content = prompt.content.toLowerCase();
       let score = 0;
-      if (title === needle) score = 100;
+      if (shortcut && shortcut === needle) score = 120;
+      else if (title === needle) score = 105;
+      else if (shortcut && shortcut.startsWith(needle)) score = 95;
       else if (title.startsWith(needle)) score = 80;
-      else if (title.includes(needle)) score = 50;
+      else if (title.includes(needle)) score = 55;
+      else if (tags.some((t) => t === needle || t.startsWith(needle))) score = 48;
+      else if (category && category.includes(needle)) score = 40;
       else if (content.includes(needle)) score = 20;
+      if (score > 0 && prompt.isFavorite) score += 5;
       return { prompt, score };
     })
     .filter((item) => item.score > 0);
@@ -95,6 +112,15 @@ export function insertPromptDirectly(prompt: Prompt): boolean {
   if (!composer) return false;
   composer.focus({ preventScroll: true });
   const session = captureComposer(composer, false);
+  if (extractPromptVariables(prompt.content).length > 0) {
+    void promptForTemplateVariables(prompt.title, prompt.content).then((filled) => {
+      if (filled === null) return;
+      if (insertPrompt(session, filled)) {
+        void promptStore.trackUsage(prompt.id).catch(() => undefined);
+      }
+    });
+    return true;
+  }
   const ok = insertPrompt(session, prompt.content);
   if (ok) {
     void promptStore.trackUsage(prompt.id).catch(() => undefined);
@@ -290,6 +316,12 @@ class SlashCommandsController {
         .gp-slash-item[data-active="true"] {
           box-shadow: inset 2px 0 0 var(--gp-accent);
         }
+        .gp-slash-item-row {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 0;
+        }
         .gp-slash-item-title {
           font-size: 13px;
           font-weight: 600;
@@ -297,6 +329,24 @@ class SlashCommandsController {
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
+        }
+        .gp-slash-badge {
+          flex-shrink: 0;
+          font-size: 10.5px;
+          font-weight: 600;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: color-mix(in srgb, var(--gp-accent) 14%, transparent);
+          color: var(--gp-accent);
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+        .gp-slash-cat {
+          flex-shrink: 0;
+          font-size: 10.5px;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: var(--gp-hover);
+          color: var(--gp-muted);
         }
         .gp-slash-item-preview {
           font-size: 11.5px;
@@ -414,15 +464,30 @@ class SlashCommandsController {
       btn.dataset.promptId = prompt.id;
       btn.dataset.active = idx === this.activeIndex ? 'true' : 'false';
 
+      const row = document.createElement('div');
+      row.className = 'gp-slash-item-row';
       const title = document.createElement('div');
       title.className = 'gp-slash-item-title';
-      title.textContent = prompt.title;
+      title.textContent = `${prompt.isFavorite ? '★ ' : ''}${prompt.title}`;
+      row.appendChild(title);
+      if (prompt.shortcut) {
+        const badge = document.createElement('span');
+        badge.className = 'gp-slash-badge';
+        badge.textContent = `/${prompt.shortcut}`;
+        row.appendChild(badge);
+      }
+      if (prompt.category) {
+        const cat = document.createElement('span');
+        cat.className = 'gp-slash-cat';
+        cat.textContent = prompt.category;
+        row.appendChild(cat);
+      }
 
       const preview = document.createElement('div');
       preview.className = 'gp-slash-item-preview';
       preview.textContent = prompt.content.replace(/\s+/g, ' ').trim();
 
-      btn.append(title, preview);
+      btn.append(row, preview);
       listEl.appendChild(btn);
     });
   }
@@ -433,31 +498,45 @@ class SlashCommandsController {
     this.close();
     if (!composer || !composer.isConnected || !match) return;
 
-    const wholeText = getComposerPlainText(composer);
-    const isWholeSlash = wholeText.trim() === `/${match.query}`;
-    if (isWholeSlash) {
-      if (composer instanceof HTMLTextAreaElement) {
-        composer.focus({ preventScroll: true });
-        composer.select();
-      } else {
-        composer.focus({ preventScroll: true });
-        const selection = window.getSelection();
-        if (selection) {
-          const range = document.createRange();
-          range.selectNodeContents(composer);
-          selection.removeAllRanges();
-          selection.addRange(range);
+    const selectSlashToken = () => {
+      const wholeText = getComposerPlainText(composer);
+      const isWholeSlash = wholeText.trim() === `/${match.query}`;
+      if (isWholeSlash) {
+        if (composer instanceof HTMLTextAreaElement) {
+          composer.focus({ preventScroll: true });
+          composer.select();
+        } else {
+          composer.focus({ preventScroll: true });
+          const selection = window.getSelection();
+          if (selection) {
+            const range = document.createRange();
+            range.selectNodeContents(composer);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
         }
+      } else {
+        selectRangeByTextOffsets(composer, match.startOffset, match.startOffset + match.tokenLength);
       }
-    } else {
-      selectRangeByTextOffsets(composer, match.startOffset, match.startOffset + match.tokenLength);
-    }
+    };
 
-    const session = captureComposer(composer, false);
-    const inserted = insertPrompt(session, prompt.content);
-    if (inserted) {
-      void promptStore.trackUsage(prompt.id).catch(() => undefined);
+    const doInsert = (text: string) => {
+      if (!composer.isConnected) return;
+      selectSlashToken();
+      const session = captureComposer(composer, false);
+      const inserted = insertPrompt(session, text);
+      if (inserted) {
+        void promptStore.trackUsage(prompt.id).catch(() => undefined);
+      }
+    };
+
+    if (extractPromptVariables(prompt.content).length > 0) {
+      void promptForTemplateVariables(prompt.title, prompt.content).then((filled) => {
+        if (filled !== null) doInsert(filled);
+      });
+      return;
     }
+    doInsert(prompt.content);
   }
 }
 

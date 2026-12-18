@@ -1,5 +1,6 @@
 import { getResponseFoldingCounts, setAllResponsesFolded } from './responseFolding';
 import { downloadCurrentConversationMarkdown } from './exportMarkdown';
+import { exportCurrentConversationPdf } from './exportPdf';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
@@ -360,9 +361,12 @@ class ConversationOutlineController {
           <div class="gp-outline-head">
             <span class="gp-outline-title">Conversation Outline</span>
             <div class="gp-outline-actions">
+              <button type="button" class="gp-outline-icon-btn" data-action="jump-top" title="Jump to first turn" aria-label="Jump to first turn">${renderUiIcon('chevronUp', 16)}</button>
+              <button type="button" class="gp-outline-icon-btn" data-action="jump-bottom" title="Jump to latest turn" aria-label="Jump to latest turn">${renderUiIcon('chevronDown', 16)}</button>
               <button type="button" class="gp-outline-icon-btn" data-action="fold-all" title="Fold all responses" aria-label="Fold all responses">${renderUiIcon('foldVertical', 16)}</button>
               <button type="button" class="gp-outline-icon-btn" data-action="expand-all" title="Expand all responses" aria-label="Expand all responses">${renderUiIcon('unfoldVertical', 16)}</button>
-              <button type="button" class="gp-outline-icon-btn" data-action="export-md" title="Export Markdown (.md)" aria-label="Export Markdown">${renderUiIcon('fileDown', 16)}</button>
+              <button type="button" class="gp-outline-icon-btn" data-action="export-md" title="Export Markdown (.md / .zip with images)" aria-label="Export Markdown">${renderUiIcon('fileDown', 16)}</button>
+              <button type="button" class="gp-outline-icon-btn" data-action="export-pdf" title="Export PDF (.pdf)" aria-label="Export PDF">${renderUiIcon('download', 16)}</button>
               <button type="button" class="gp-outline-icon-btn" data-action="close" title="Close outline" aria-label="Close outline">${renderUiIcon('x', 16)}</button>
             </div>
           </div>
@@ -390,6 +394,19 @@ class ConversationOutlineController {
         this.renderState();
         return;
       }
+      if (action === 'jump-top' || action === 'jump-bottom') {
+        const targetTurn = action === 'jump-top' ? this.turns[0] : this.turns[this.turns.length - 1];
+        if (targetTurn?.element.isConnected) {
+          ensureHighlightStyle();
+          targetTurn.element.scrollIntoView({
+            behavior: shouldAnimateMotion() ? 'smooth' : 'auto',
+            block: 'center'
+          });
+          targetTurn.element.classList.add(HIGHLIGHT_CLASS);
+          window.setTimeout(() => targetTurn.element.classList.remove(HIGHLIGHT_CLASS), 1200);
+        }
+        return;
+      }
       if (action === 'fold-all') {
         void setAllResponsesFolded(true).then((count) => {
           this.callbacks.onNotify?.(count > 0 ? `Folded ${count} responses` : 'No foldable responses');
@@ -403,8 +420,20 @@ class ConversationOutlineController {
         return;
       }
       if (action === 'export-md') {
-        const result = downloadCurrentConversationMarkdown(this.callbacks.getConversationTitle?.());
-        this.callbacks.onNotify?.(result.ok ? `Exported ${result.filename}` : (result.error || 'Export failed'));
+        void downloadCurrentConversationMarkdown(this.callbacks.getConversationTitle?.()).then((result) => {
+          if (result.ok) {
+            const suffix = result.packagedAsZip && result.imageCount > 0 ? ` (${result.imageCount} image${result.imageCount === 1 ? '' : 's'})` : '';
+            this.callbacks.onNotify?.(`Exported ${result.filename}${suffix}`);
+          } else {
+            this.callbacks.onNotify?.(result.error || 'Export failed');
+          }
+        });
+        return;
+      }
+      if (action === 'export-pdf') {
+        void exportCurrentConversationPdf(this.callbacks.getConversationTitle?.()).then((result) => {
+          this.callbacks.onNotify?.(result.ok ? 'Opened PDF print dialog' : (result.error || 'PDF export failed'));
+        });
         return;
       }
       const index = Number(target.dataset.turnIndex);
