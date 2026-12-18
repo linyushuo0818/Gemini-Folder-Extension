@@ -18,10 +18,37 @@ import { UI_FONT_STACK } from '../ui/typography';
 import { resolveGeminiTheme } from '../ui/theme';
 
 const MENU_ITEM_ATTR = 'data-gp-item';
-const MENU_TOKENS = ['share conversation', 'share', 'pin', 'rename', 'delete', '分享', '置顶', '重命名', '删除'];
-const PIN_ACTION_TOKENS = ['pin', '置顶', '置頂', '固定'];
-const RENAME_ACTION_TOKENS = ['rename', '重命名', '重新命名'];
-const DELETE_ACTION_TOKENS = ['delete', '删除', '刪除'];
+const MENU_ACTION_ITEM_SELECTOR = '[role="menuitem"], button';
+const MENU_ACTION_ICON_SELECTOR = 'mat-icon, [aria-hidden="true"]';
+
+interface ChatMenuActionSpec {
+  testIds: string[];
+  icons: string[];
+  textTokens: string[];
+}
+
+const CHAT_MENU_ACTIONS = {
+  share: {
+    testIds: ['share-button'],
+    icons: ['share_2', 'share', 'ios_share'],
+    textTokens: ['share conversation', 'share', '分享', '共享', '공유', '共有']
+  },
+  pin: {
+    testIds: ['pin-button'],
+    icons: ['push_pin', 'keep', 'keep_off'],
+    textTokens: ['pin', 'unpin', '置顶', '置頂', '固定', '고정']
+  },
+  rename: {
+    testIds: ['rename-button'],
+    icons: ['edit', 'drive_file_rename_outline'],
+    textTokens: ['rename', '重命名', '重新命名', '이름 변경', '名前を変更']
+  },
+  delete: {
+    testIds: ['delete-button'],
+    icons: ['delete', 'delete_outline'],
+    textTokens: ['delete', '删除', '刪除', '삭제', '削除']
+  }
+};
 
 interface ChatMenuEnhancerOptions {
   overlayShadow: ShadowRoot;
@@ -31,39 +58,44 @@ interface ChatMenuEnhancerOptions {
   onCreateProject: (conversationId: string) => void;
 }
 
-function hasMenuToken(container: HTMLElement, tokens: string[]): boolean {
-  const nodes = container.querySelectorAll<HTMLElement>('div, button, [role="menuitem"]');
-  for (const node of Array.from(nodes)) {
-    const text = (node.textContent || '').toLowerCase();
-    if (tokens.some((token) => text.includes(token))) {
-      return true;
-    }
+function matchesMenuActionItem(node: HTMLElement, spec: ChatMenuActionSpec): boolean {
+  if (node.closest(`[${MENU_ITEM_ATTR}]`)) return false;
+
+  const testId = (node.getAttribute('data-test-id') || '').trim().toLowerCase();
+  if (spec.testIds.includes(testId)) return true;
+
+  const icons = Array.from(node.querySelectorAll(MENU_ACTION_ICON_SELECTOR));
+  if (node.matches(MENU_ACTION_ICON_SELECTOR)) icons.push(node);
+  if (icons.some((icon) => (
+    icon.children.length === 0 && spec.icons.includes((icon.textContent || '').trim().toLowerCase())
+  ))) {
+    return true;
   }
-  return false;
+
+  const text = (node.textContent || '').trim().toLowerCase();
+  return text.length > 0 && text.length <= 48 && spec.textTokens.some((token) => text.includes(token));
 }
 
-function hasRequiredChatActions(container: HTMLElement): boolean {
-  return (
-    hasMenuToken(container, PIN_ACTION_TOKENS) &&
-    hasMenuToken(container, RENAME_ACTION_TOKENS) &&
-    hasMenuToken(container, DELETE_ACTION_TOKENS)
+function hasMenuAction(container: HTMLElement, spec: ChatMenuActionSpec): boolean {
+  const actionItems = Array.from(container.querySelectorAll<HTMLElement>(MENU_ACTION_ITEM_SELECTOR));
+  if (actionItems.some((node) => matchesMenuActionItem(node, spec))) return true;
+
+  return Array.from(container.querySelectorAll<HTMLElement>('div')).some(
+    (node) => !node.querySelector(MENU_ACTION_ITEM_SELECTOR) && matchesMenuActionItem(node, spec)
   );
 }
 
-function summarizeChatMenu(container: HTMLElement): {
-  pin: boolean;
-  rename: boolean;
-  delete: boolean;
-  recognizedActionCount: number;
-} {
-  const pin = hasMenuToken(container, PIN_ACTION_TOKENS);
-  const rename = hasMenuToken(container, RENAME_ACTION_TOKENS);
-  const deleteAction = hasMenuToken(container, DELETE_ACTION_TOKENS);
+function summarizeChatMenu(container: HTMLElement) {
+  const share = hasMenuAction(container, CHAT_MENU_ACTIONS.share);
+  const pin = hasMenuAction(container, CHAT_MENU_ACTIONS.pin);
+  const rename = hasMenuAction(container, CHAT_MENU_ACTIONS.rename);
+  const deleteAction = hasMenuAction(container, CHAT_MENU_ACTIONS.delete);
   return {
+    share,
     pin,
     rename,
     delete: deleteAction,
-    recognizedActionCount: [pin, rename, deleteAction].filter(Boolean).length
+    recognizedActionCount: [share, pin, rename, deleteAction].filter(Boolean).length
   };
 }
 
@@ -738,7 +770,7 @@ function findBestMenuRoot(targetEl?: HTMLElement, preExistingMenus?: ReadonlySet
     .map((menu) => {
       const rect = menu.getBoundingClientRect();
       const area = rect.width * rect.height;
-      return { menu, hits: countMenuTokens(menu, MENU_TOKENS), area };
+      return { menu, hits: countMenuActionHits(menu), area };
     })
     .sort((a, b) => {
       if (b.hits !== a.hits) return b.hits - a.hits;
@@ -808,9 +840,6 @@ function getZIndex(element: HTMLElement): number {
 }
 
 export function isGeminiChatMenu(root: HTMLElement): boolean {
-  if (hasRequiredChatActions(root)) {
-    return true;
-  }
   const summary = summarizeChatMenu(root);
   return summary.recognizedActionCount >= 2 && (summary.pin || summary.rename || summary.delete);
 }
@@ -1167,8 +1196,7 @@ function findMenuContainer(root: HTMLElement): HTMLElement {
   }
   const candidates = Array.from(root.querySelectorAll<HTMLElement>('div, button, [role="menuitem"]'));
   for (const node of candidates) {
-    const text = (node.textContent || '').toLowerCase();
-    if (!MENU_TOKENS.some((token) => text.includes(token))) {
+    if (!Object.values(CHAT_MENU_ACTIONS).some((spec) => matchesMenuActionItem(node, spec))) {
       continue;
     }
     let current: HTMLElement | null = node.parentElement;
@@ -1182,16 +1210,8 @@ function findMenuContainer(root: HTMLElement): HTMLElement {
   return root;
 }
 
-function countMenuTokens(container: HTMLElement, tokens: string[]): number {
-  let count = 0;
-  const nodes = container.querySelectorAll<HTMLElement>('div, button, [role="menuitem"]');
-  nodes.forEach((node) => {
-    const text = (node.textContent || '').toLowerCase();
-    if (tokens.some((token) => text.includes(token))) {
-      count += 1;
-    }
-  });
-  return count;
+function countMenuActionHits(container: HTMLElement): number {
+  return summarizeChatMenu(container).recognizedActionCount;
 }
 
 function ensureSubmenuStyles(shadow: ShadowRoot) {
@@ -1285,17 +1305,14 @@ function findChatRowFromTarget(target: HTMLElement): HTMLElement | null {
   return target.closest('[role="listitem"], li, div') as HTMLElement | null;
 }
 
-function findMenuListContainer(menuRoot: HTMLElement): { container: HTMLElement; deleteItem?: HTMLElement } {
+export function findMenuListContainer(menuRoot: HTMLElement): { container: HTMLElement; deleteItem?: HTMLElement } {
   // 优先只匹配真实交互菜单项，避免先命中包含所有子文本的外层包裹容器 div.mat-mdc-menu-content。
-  const actionItems = Array.from(menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"], button'));
-  const isDeleteNode = (el: HTMLElement) => {
-    const text = (el.textContent || '').trim().toLowerCase();
-    return text.length > 0 && text.length <= 32 && DELETE_ACTION_TOKENS.some((token) => text.includes(token));
-  };
+  const actionItems = Array.from(menuRoot.querySelectorAll<HTMLElement>(MENU_ACTION_ITEM_SELECTOR));
+  const isDeleteNode = (el: HTMLElement) => matchesMenuActionItem(el, CHAT_MENU_ACTIONS.delete);
   const deleteItem =
     actionItems.find(isDeleteNode) ??
     Array.from(menuRoot.querySelectorAll<HTMLElement>('div')).find(
-      (el) => !el.querySelector('[role="menuitem"], button') && isDeleteNode(el)
+      (el) => !el.querySelector(MENU_ACTION_ITEM_SELECTOR) && isDeleteNode(el)
     );
   if (deleteItem?.parentElement && menuRoot.contains(deleteItem.parentElement)) {
     return { container: deleteItem.parentElement, deleteItem };
@@ -1329,7 +1346,7 @@ function findActualMenuRoot(root: HTMLElement): HTMLElement {
   const best = visible
     .map((menu) => {
       const rect = menu.getBoundingClientRect();
-      return { menu, hits: countMenuTokens(menu, MENU_TOKENS), area: rect.width * rect.height };
+      return { menu, hits: countMenuActionHits(menu), area: rect.width * rect.height };
     })
     .sort((a, b) => {
       if (b.hits !== a.hits) return b.hits - a.hits;

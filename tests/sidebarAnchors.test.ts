@@ -8,6 +8,7 @@ import {
   getConversationId,
   injectProjectsSection
 } from '../src/content/dom/anchors';
+import { findMenuListContainer, isGeminiChatMenu } from '../src/content/dom/menus';
 
 const GEMINI_ORIGIN = 'https://gemini.google.com';
 const PROJECTS_HOST_ID = 'gemini-projects-host';
@@ -209,6 +210,11 @@ function createBaseSidebar(lang: keyof typeof baseUiLabels, chatCount: number, n
   return { sidebar, section, heading, list, rows };
 }
 
+function createChatMenu(lang: string) {
+  const menu = addElement(createDocument(lang), 'div', { role: 'menu' });
+  return { root: menu as unknown as HTMLElement, menu };
+}
+
 function assertChatRows(chatsList: HTMLElement, rows: ReturnType<typeof createBaseSidebar>['rows']) {
   for (const { row, link } of rows) {
     assert.ok(chatsList.contains(row as unknown as HTMLElement));
@@ -348,4 +354,82 @@ test('Legacy Angular resolves .chat-history and inserts Projects in the scroller
   const { host } = injectProjectsSection(root, chatsSection);
   assert.equal(host.parentElement, scroller);
   assert.equal(host.nextElementSibling, history);
+});
+
+const baseUiChatMenus = [
+  { lang: 'ko', labels: ['공유', '고정', '이름 변경', '삭제'], deleteIcon: 'delete', deleteTestId: true },
+  { lang: 'de', labels: ['Teilen', 'Anheften', 'Umbenennen', 'Löschen'], deleteIcon: 'delete_outline', deleteTestId: true },
+  { lang: 'fr', labels: ['Partager', 'Épingler', 'Renommer', 'Supprimer'], deleteIcon: 'delete_outline', deleteTestId: false }
+];
+
+for (const { lang, labels, deleteIcon, deleteTestId } of baseUiChatMenus) {
+  test(`Base UI identifies the ${lang} chat menu and locates its delete item`, () => {
+    const { root, menu } = createChatMenu(lang);
+    const list = addElement(menu, 'div');
+    const [shareLabel, pinLabel, renameLabel, deleteLabel] = labels;
+    const share = addElement(list, 'div', { role: 'menuitem' }, shareLabel);
+    addElement(share, 'span', { 'aria-hidden': 'true' }, 'share_2');
+    const pin = addElement(list, 'div', { role: 'menuitem' }, pinLabel);
+    addElement(pin, 'span', { 'aria-hidden': 'true' }, 'keep');
+    const rename = addElement(list, 'div', { role: 'menuitem' }, renameLabel);
+    addElement(rename, 'mat-icon', {}, 'edit');
+    const deleteAttributes: Record<string, string> = { role: 'menuitem' };
+    if (deleteTestId) deleteAttributes['data-test-id'] = 'delete-button';
+    const deleteItem = addElement(list, 'div', deleteAttributes, deleteLabel);
+    addElement(deleteItem, 'mat-icon', {}, deleteIcon);
+
+    assert.equal(isGeminiChatMenu(root), true);
+    const result = findMenuListContainer(root);
+    assert.equal(result.container, list);
+    assert.equal(result.deleteItem, deleteItem);
+  });
+}
+
+test('Base UI uses exact action IDs and leaf icons with Arabic labels', () => {
+  const { root, menu } = createChatMenu('ar');
+  addElement(menu, 'button', { 'data-test-id': ' SHARE-BUTTON ' }, 'مشاركة');
+  const rename = addElement(menu, 'button', {}, 'إعادة التسمية');
+  const wrapper = addElement(rename, 'span', { 'aria-hidden': 'true' });
+  addElement(wrapper, 'span', {}, 'edit');
+  assert.equal(isGeminiChatMenu(root), false);
+
+  addElement(rename, 'span', { 'aria-hidden': 'true' }, ' EDIT ');
+  assert.equal(isGeminiChatMenu(root), true);
+});
+
+test('Legacy chat menus support localized labels on div items without a menuitem role', () => {
+  const { root, menu } = createChatMenu('ja');
+  addElement(menu, 'div', {}, '名前を変更');
+  const deleteItem = addElement(menu, 'div', {}, '削除');
+  assert.equal(isGeminiChatMenu(root), true);
+  assert.equal(findMenuListContainer(root).deleteItem, deleteItem);
+});
+
+test('A single native action and unrelated menu items cannot qualify as a chat menu', () => {
+  const { root, menu } = createChatMenu('en');
+  addElement(menu, 'button', {}, 'Pin');
+  assert.equal(isGeminiChatMenu(root), false);
+
+  addElement(menu, 'button', {}, 'Settings');
+  addElement(menu, 'button', {}, 'Credit');
+  const billing = addElement(menu, 'button', { 'data-test-id': 'rename-button-settings' }, 'Billing');
+  addElement(billing, 'mat-icon', {}, 'credit');
+  assert.equal(isGeminiChatMenu(root), false);
+});
+
+test('Injected menu items and their descendants do not count as native chat actions', () => {
+  const { root, menu } = createChatMenu('es');
+  addElement(menu, 'button', { 'data-test-id': 'share-button' }, 'Compartir');
+  const injected = addElement(menu, 'div', {
+    role: 'menuitem',
+    'data-gp-item': 'move-to-project',
+    'data-test-id': 'delete-button'
+  });
+  addElement(injected, 'button', { 'data-test-id': 'delete-button' }, 'Delete');
+  assert.equal(isGeminiChatMenu(root), false);
+  assert.equal(findMenuListContainer(root).deleteItem, undefined);
+
+  const deleteItem = addElement(menu, 'button', { 'data-test-id': 'delete-button' }, 'Eliminar');
+  assert.equal(isGeminiChatMenu(root), true);
+  assert.equal(findMenuListContainer(root).deleteItem, deleteItem);
 });
