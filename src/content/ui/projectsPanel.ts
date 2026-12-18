@@ -49,6 +49,8 @@ interface ProjectsPanelOptions {
   onBatchMoveChats?: (conversationIds: string[], projectId: string | null) => Promise<void>;
   onBatchExportChats?: (conversationIds: string[], format: 'markdown' | 'pdf') => Promise<void>;
   onExportFolderChats?: (projectId: string, format: 'markdown' | 'pdf') => Promise<void>;
+  onExportChat?: (conversationId: string, format: 'markdown' | 'pdf') => void;
+  onRenameSection?: (title: string) => Promise<void>;
   getAvailablePrompts?: () => Array<{ id: string; title: string }>;
   onRunPinnedPrompt?: (promptId: string) => void;
   onOpenCommandPalette?: () => void;
@@ -427,6 +429,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
                   });
                 }
                 void options.onMoveChatToProject(chatId, targetProjectId).catch(showMoveError);
+              },
+              onExportChat: (format) => {
+                options.onExportChat?.(chatId, format);
               },
               onNativeAction: async (action) => {
                 const ok = await options.onNativeChatAction(chatId, action);
@@ -1024,6 +1029,82 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     sectionMenu.update(currentSyncStatus);
   }
 
+  function openRenameSectionModal() {
+    const currentTitle = currentState?.uiPrefs.sectionTitle?.trim() || 'Projects';
+    const backdrop = document.createElement('div');
+    backdrop.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:2147483646', 'display:flex', 'align-items:center',
+      'justify-content:center', 'background:rgba(0,0,0,0.42)', 'backdrop-filter:blur(2px)',
+      'pointer-events:auto', 'font-family:var(--gp-font, system-ui, sans-serif)'
+    ].join(';');
+    const dark = overlayLayer.closest(':host(.dark)') !== null || document.body.classList.contains('dark-theme') || window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    const card = document.createElement('div');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', 'Rename section');
+    card.style.cssText = [
+      'width:min(360px, calc(100vw - 32px))',
+      `background:${dark ? '#1e1f22' : '#ffffff'}`,
+      `color:${dark ? '#e3e3e3' : '#1f1f1f'}`,
+      `border:1px solid ${dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+      'border-radius:16px', 'padding:18px 20px', 'box-shadow:0 16px 40px rgba(0,0,0,0.28)',
+      'display:flex', 'flex-direction:column', 'gap:12px'
+    ].join(';');
+    card.innerHTML = `
+      <div style="font-size:15px;font-weight:600;">Rename section</div>
+      <input type="text" maxlength="32" value="${escapeAttr(currentTitle)}" placeholder="Projects" aria-label="Section name" style="width:100%;padding:9px 12px;border-radius:10px;border:1px solid ${dark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)'};background:${dark ? '#282a2e' : '#f8f9fa'};color:inherit;font-size:14px;outline:none;box-sizing:border-box;" />
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+        <button type="button" data-gp-rename-action="reset" style="border:none;background:transparent;color:${dark ? '#8ab4f8' : '#1a73e8'};font-size:13px;font-weight:500;cursor:pointer;padding:6px 4px;">Reset to "Projects"</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" data-gp-rename-action="cancel" style="border:none;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:500;cursor:pointer;background:${dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)'};color:inherit;">Cancel</button>
+          <button type="button" data-gp-rename-action="save" style="border:none;border-radius:999px;padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer;background:#1a73e8;color:#fff;">Save</button>
+        </div>
+      </div>
+    `;
+    backdrop.appendChild(card);
+    overlayLayer.appendChild(backdrop);
+
+    const input = card.querySelector<HTMLInputElement>('input')!;
+    input.focus();
+    input.select();
+
+    const closeDialog = () => {
+      backdrop.remove();
+      panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
+    };
+    const submit = async (value: string) => {
+      const trimmed = value.trim().slice(0, 32);
+      closeDialog();
+      try {
+        await options.onRenameSection?.(trimmed);
+        showToast(trimmed ? `Renamed section to "${trimmed}"` : 'Reset section name to "Projects"');
+      } catch {
+        showToast('Could not rename section.');
+      }
+    };
+
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) closeDialog();
+    });
+    card.addEventListener('click', (event) => {
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-gp-rename-action]');
+      if (!btn) return;
+      const act = btn.dataset.gpRenameAction;
+      if (act === 'cancel') closeDialog();
+      else if (act === 'reset') void submit('');
+      else if (act === 'save') void submit(input.value);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void submit(input.value);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDialog();
+      }
+    });
+  }
+
   function openSectionMenu(anchor: HTMLButtonElement, openedByKeyboard = false) {
     sectionMenu.open(anchor, currentSyncStatus, {
       openedByKeyboard,
@@ -1053,6 +1134,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           : 'Sync failed. Please try again.';
         showToast(message);
       },
+      onRenameSection: () => openRenameSectionModal(),
       onExportMarkdown: () => options.onExportMarkdown?.(),
       onExportPdf: () => options.onExportPdf?.(),
       onOpenShortcuts: () => options.onOpenShortcuts?.(),
@@ -1270,6 +1352,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-fg: #1f1f1f;
         --gp-fg-muted: #5f6368;
         --gp-section: rgba(0, 0, 0, 0.54);
+        --gp-section-bg: rgba(31, 31, 31, 0.032);
+        --gp-section-border: rgba(31, 31, 31, 0.09);
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
 
@@ -1284,8 +1368,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       #gp-panel-root {
         font-family: var(--gp-font);
-        padding-top: 12px;
-        padding-bottom: 0;
+        padding-top: 8px;
+        padding-bottom: 6px;
       }
 
       :host(.dark) {
@@ -1293,6 +1377,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-tooltip-text: #1f1f1f;
         --gp-fg-muted: #bdc1c6;
         --gp-section: rgba(255, 255, 255, 0.62);
+        --gp-section-bg: rgba(255, 255, 255, 0.042);
+        --gp-section-border: rgba(255, 255, 255, 0.09);
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
       }
@@ -1305,8 +1391,11 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         display: flex;
         flex-direction: column;
         gap: var(--gp-spacing-row);
-        background: transparent;
-        padding: 0;
+        background: var(--gp-section-bg);
+        border: 1px solid var(--gp-section-border);
+        border-radius: 16px;
+        margin: 0 8px 10px;
+        padding: 6px 4px 8px;
         pointer-events: auto;
       }
 
@@ -1337,7 +1426,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         justify-content: flex-start;
         gap: 4px;
         margin: 0;
-        padding: 0 8px 0 16px;
+        padding: 0 8px 0 12px;
         height: 32px;
         color: inherit;
         white-space: nowrap;
@@ -1345,6 +1434,11 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         user-select: none;
         border-radius: var(--gp-radius-pill);
         transition: background 0.1s ease;
+      }
+
+      .gp-title > span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .gp-header-menu {
@@ -1900,6 +1994,7 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
 export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
   const hasProjects = state.projects.length > 0;
+  const sectionTitle = state.uiPrefs.sectionTitle?.trim() || 'Projects';
   const chevronSvg = renderUiIcon('chevronDown', 13);
   const warningTitle = getSyncWarningTitle(syncStatus);
 
@@ -1907,8 +2002,8 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
     <div class="gp-panel">
       <!-- Header with Chevron and Section Options -->
       <div class="gp-header">
-        <div class="gp-title ${collapsed ? 'collapsed' : ''}" data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
-          <span>Projects</span>
+        <div class="gp-title ${collapsed ? 'collapsed' : ''}" data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}" title="${escapeAttr(sectionTitle)}">
+          <span>${escapeHtml(sectionTitle)}</span>
           <span class="gp-chevron">${chevronSvg}</span>
         </div>
         <button class="gp-header-menu gp-create" type="button" data-gp-action="open-command-palette" aria-label="Command Palette (Ctrl+K)" title="Search & commands (Ctrl+K)">
@@ -1919,7 +2014,7 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
             ${renderUiIcon('plus', 18)}
           </button>
         ` : ''}
-        <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+        <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="${escapeAttr(sectionTitle)} options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
           ${renderUiIcon('moreVertical', 18)}
           <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
         </button>
@@ -3115,6 +3210,7 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onConnectGoogleDrive: () => Promise<void>;
     onDisconnectGoogleDrive: () => Promise<void>;
     onSyncError: (error: unknown) => void;
+    onRenameSection: () => void;
     onExportMarkdown: () => void;
     onExportPdf: () => void;
     onOpenShortcuts: () => void;
@@ -3183,6 +3279,10 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
           <span>Disconnect</span>
         </button>
         <div class="gp-menu-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="rename-section">
+          ${renderUiIcon('pencil', 18)}
+          <span>Rename section</span>
+        </button>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="export-markdown">
           ${renderUiIcon('fileDown', 18)}
           <span>Export chat (.md / .zip)</span>
@@ -3425,6 +3525,13 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       return;
     }
 
+    if (action === 'rename-section') {
+      const cb = callbacks.onRenameSection;
+      close(false);
+      cb();
+      return;
+    }
+
     if (action === 'export-markdown') {
       const cb = callbacks.onExportMarkdown;
       close(true);
@@ -3509,6 +3616,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     openedByKeyboard?: boolean;
     onRemove: () => void;
     onMoveToProject: (projectId: string) => void;
+    onExportChat?: (format: 'markdown' | 'pdf') => void;
     onNativeAction: (action: NativeChatAction) => Promise<void>;
   } | null = null;
   let opener: HTMLElement | null = null;
@@ -3536,6 +3644,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
       openedByKeyboard?: boolean;
       onRemove: () => void;
       onMoveToProject: (projectId: string) => void;
+      onExportChat?: (format: 'markdown' | 'pdf') => void;
       onNativeAction: (action: NativeChatAction) => Promise<void>;
     }
   ) {
@@ -3587,6 +3696,15 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
           `).join('')}
         </div>
       ` : ''}
+      <div class="gp-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="export-markdown">
+        ${renderUiIcon('fileDown', 18)}
+        <span>Export chat (.md / .zip)</span>
+      </button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="export-pdf">
+        ${renderUiIcon('download', 18)}
+        <span>Export chat (.pdf)</span>
+      </button>
       ${nativeActionsMarkup}
     `;
 
@@ -3727,6 +3845,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
         callbacks.onMoveToProject(targetProjectId);
         close(true);
       }
+    } else if (action === 'export-markdown' || action === 'export-pdf') {
+      const format = action === 'export-pdf' ? 'pdf' : 'markdown';
+      const activeCallbacks = callbacks;
+      close(true);
+      activeCallbacks.onExportChat?.(format);
     } else if (action === 'native-share' || action === 'native-rename' || action === 'native-delete') {
       event.stopPropagation();
       const activeCallbacks = callbacks;

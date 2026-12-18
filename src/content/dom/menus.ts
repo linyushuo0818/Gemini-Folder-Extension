@@ -29,6 +29,7 @@ interface ChatMenuEnhancerOptions {
   getChatProjectId: (conversationId: string) => string | null;
   onMoveChat: (conversationId: string, projectId: string | null) => void;
   onCreateProject: (conversationId: string) => void;
+  onExportChat?: (conversationId: string, format: 'markdown' | 'pdf') => void;
 }
 
 function hasMenuToken(container: HTMLElement, tokens: string[]): boolean {
@@ -506,7 +507,25 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
           hoverEnter: (item) => submenuIntent.scheduleOpen(() => openSubmenu(item, conversationId, false)),
           open: (item, keyboard) => openSubmenu(item, conversationId, keyboard),
           leave: (origin) => submenuIntent.scheduleClose(origin),
-          close
+          close,
+          onExportMarkdown: options.onExportChat
+            ? () => {
+                const menuToClose = nativeMenu ?? candidateMenu;
+                const btnToClose = kebab;
+                close();
+                dismissNativeMenu(menuToClose, btnToClose);
+                options.onExportChat?.(conversationId, 'markdown');
+              }
+            : undefined,
+          onExportPdf: options.onExportChat
+            ? () => {
+                const menuToClose = nativeMenu ?? candidateMenu;
+                const btnToClose = kebab;
+                close();
+                dismissNativeMenu(menuToClose, btnToClose);
+                options.onExportChat?.(conversationId, 'pdf');
+              }
+            : undefined
         });
       } finally {
         injecting = false;
@@ -962,6 +981,8 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   open: (item: HTMLElement, keyboard: boolean) => void;
   leave: (origin: PointerPoint) => void;
   close: (restoreFocus: boolean) => void;
+  onExportMarkdown?: () => void;
+  onExportPdf?: () => void;
 }): HTMLElement | null {
   const { container, deleteItem } = findMenuListContainer(menuRoot);
   if (!container || container === document.body || container === document.documentElement) {
@@ -1073,7 +1094,7 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
     event.stopPropagation();
   });
 
-  container.querySelectorAll(`[${MENU_ITEM_ATTR}="move-to-project"]`).forEach((stale) => stale.remove());
+  container.querySelectorAll(`[${MENU_ITEM_ATTR}]`).forEach((stale) => stale.remove());
 
   const insertParent = deleteItem?.parentNode || container;
   if (deleteItem?.parentNode) {
@@ -1086,6 +1107,84 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   if (!ok.passed) {
     item.remove();
     return null;
+  }
+
+  const buildNativeActionItem = (
+    attrValue: string,
+    iconName: 'fileDown' | 'download',
+    text: string,
+    onClick: () => void
+  ): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.tabIndex = -1;
+    btn.setAttribute('role', 'menuitem');
+    btn.setAttribute(MENU_ITEM_ATTR, attrValue);
+    btn.style.width = '100%';
+    btn.style.pointerEvents = 'auto';
+    btn.style.setProperty('display', 'flex', 'important');
+    btn.style.setProperty('align-items', 'center', 'important');
+    btn.style.setProperty('gap', `${metrics.gap}px`, 'important');
+    btn.style.textAlign = 'start';
+    btn.style.setProperty('height', `${metrics.height}px`, 'important');
+    btn.style.setProperty('min-height', `${metrics.height}px`, 'important');
+    btn.style.setProperty('max-height', `${metrics.height}px`, 'important');
+    btn.style.setProperty('flex-shrink', '0', 'important');
+    btn.style.setProperty('padding-top', '0', 'important');
+    btn.style.setProperty('padding-bottom', '0', 'important');
+    btn.style.setProperty('padding-inline-start', `${metrics.padStart}px`, 'important');
+    btn.style.setProperty('padding-inline-end', `${metrics.padEnd}px`, 'important');
+    btn.style.setProperty('margin', '0', 'important');
+    btn.style.setProperty('box-sizing', 'border-box', 'important');
+    btn.style.setProperty('cursor', 'pointer', 'important');
+    btn.style.setProperty('border-radius', metrics.borderRadius, 'important');
+    btn.style.setProperty('background', 'transparent', 'important');
+    btn.style.setProperty('color', metrics.color, 'important');
+    btn.style.setProperty('border', 'none', 'important');
+    btn.style.setProperty('font-family', metrics.fontFamily, 'important');
+    btn.style.setProperty('font-size', metrics.fontSize, 'important');
+    btn.style.setProperty('font-weight', metrics.fontWeight, 'important');
+    btn.style.setProperty('line-height', metrics.lineHeight, 'important');
+    btn.style.setProperty('letter-spacing', metrics.letterSpacing, 'important');
+    const ic = document.createElement('span');
+    ic.style.setProperty('width', `${metrics.iconBoxSize}px`, 'important');
+    ic.style.setProperty('height', `${metrics.iconBoxSize}px`, 'important');
+    ic.style.setProperty('flex', `0 0 ${metrics.iconBoxSize}px`, 'important');
+    ic.style.display = 'inline-flex';
+    ic.style.alignItems = 'center';
+    ic.style.justifyContent = 'center';
+    ic.innerHTML = renderUiIcon(iconName, metrics.iconVisualSize);
+    const lbl = document.createElement('span');
+    lbl.textContent = text;
+    lbl.style.flex = '1';
+    lbl.style.minWidth = '0';
+    lbl.style.overflow = 'hidden';
+    lbl.style.textOverflow = 'ellipsis';
+    lbl.style.whiteSpace = 'nowrap';
+    btn.appendChild(ic);
+    btn.appendChild(lbl);
+    btn.addEventListener('mouseenter', () => {
+      btn.style.setProperty('background', 'rgba(128,128,128,0.12)', 'important');
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.setProperty('background', 'transparent', 'important');
+    });
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onClick();
+    });
+    return btn;
+  };
+
+  let anchorSibling: Node = item;
+  if (actions.onExportMarkdown) {
+    const mdBtn = buildNativeActionItem('export-markdown', 'fileDown', 'Export chat (.md)', actions.onExportMarkdown);
+    insertParent.insertBefore(mdBtn, anchorSibling.nextSibling);
+    anchorSibling = mdBtn;
+  }
+  if (actions.onExportPdf) {
+    const pdfBtn = buildNativeActionItem('export-pdf', 'download', 'Export chat (.pdf)', actions.onExportPdf);
+    insertParent.insertBefore(pdfBtn, anchorSibling.nextSibling);
   }
 
   return item;

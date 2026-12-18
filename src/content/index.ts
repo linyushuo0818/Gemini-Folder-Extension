@@ -570,6 +570,8 @@ function ensurePanel() {
       onBatchMoveChats: handleBatchMoveChats,
       onBatchExportChats: handleBatchExportChats,
       onExportFolderChats: handleExportFolderChats,
+      onExportChat: (conversationId, format) => { void handleExportSingleChat(conversationId, format); },
+      onRenameSection: handleRenameSection,
       getAvailablePrompts: () => promptStore.getAll().map((p) => ({ id: p.id, title: p.title })),
       onRunPinnedPrompt: handleRunPinnedPrompt,
       onOpenCommandPalette: () => openCommandPalette(),
@@ -604,7 +606,8 @@ function ensurePanel() {
           if (panel === sourcePanel) showMoveError(error);
         });
       },
-      onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
+      onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId }),
+      onExportChat: (conversationId, format) => { void handleExportSingleChat(conversationId, format); }
     });
     chatMenuOverlayShadow = overlayShadow;
   }
@@ -933,6 +936,30 @@ async function handleExportPdf() {
   const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
   const result = await exportCurrentConversationPdf(titleHint);
   panel?.showToast(result.ok ? 'Opened PDF print dialog' : (result.error || 'PDF export failed'));
+}
+
+async function handleExportSingleChat(conversationId: string, format: BatchExportFormat) {
+  const currentId = getConversationId(window.location.href);
+  if (currentId && currentId === conversationId) {
+    if (format === 'pdf') await handleExportPdf();
+    else await handleExportMarkdown();
+    return;
+  }
+  await handleBatchExportChats([conversationId], format);
+}
+
+async function handleRenameSection(title: string) {
+  const beforeStorageSeq = storageSyncSeq;
+  const response = await sendMessage({ type: 'updateUiPrefs', prefs: { sectionTitle: title } });
+  if (!response.ok) {
+    throw new Error(response.error || 'Could not update section title.');
+  }
+  if (!response.state) {
+    throw new Error('Could not update section title.');
+  }
+  if (storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+  }
 }
 
 async function handleBatchExportChats(conversationIds: string[], format: BatchExportFormat) {

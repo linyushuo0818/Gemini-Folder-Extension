@@ -41,6 +41,15 @@ export function normalizeChatUrl(value: unknown, conversationId: string): string
   return undefined;
 }
 
+export const DEFAULT_SECTION_TITLE = 'Projects';
+
+export function sanitizeSectionTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.trim().replace(/\s+/g, ' ').slice(0, 32);
+  if (!cleaned) return undefined;
+  return cleaned;
+}
+
 export function createEmptyState(): StoredState {
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -162,7 +171,10 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
     chatIndex,
     uiPrefs: {
       projectsCollapsed: raw.uiPrefs?.projectsCollapsed === true,
-      iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false
+      iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false,
+      ...(sanitizeSectionTitle(raw.uiPrefs?.sectionTitle)
+        ? { sectionTitle: sanitizeSectionTitle(raw.uiPrefs?.sectionTitle) }
+        : {})
     }
   };
 }

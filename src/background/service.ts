@@ -13,6 +13,7 @@ import {
   isSafeId,
   normalizeChatUrl,
   normalizeProjectsState,
+  sanitizeSectionTitle,
   STORAGE_KEY
 } from '../shared/storage';
 import {
@@ -269,11 +270,15 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   }
 
   function buildUpdateUiPrefsState(state: StoredState, prefs: Partial<StoredState['uiPrefs']>): StoredState {
+    const nextSectionTitle = prefs.sectionTitle !== undefined
+      ? sanitizeSectionTitle(prefs.sectionTitle)
+      : state.uiPrefs.sectionTitle;
     return {
       ...state,
       uiPrefs: {
         projectsCollapsed: prefs.projectsCollapsed ?? state.uiPrefs.projectsCollapsed,
-        iconMotionEnabled: prefs.iconMotionEnabled ?? state.uiPrefs.iconMotionEnabled ?? true
+        iconMotionEnabled: prefs.iconMotionEnabled ?? state.uiPrefs.iconMotionEnabled ?? true,
+        ...(nextSectionTitle ? { sectionTitle: nextSectionTitle } : {})
       }
     };
   }

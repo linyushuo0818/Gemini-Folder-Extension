@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBackgroundService } from '../src/background/service';
 import type { StorageAreaLike } from '../src/background/cloudSync';
-import { normalizeProjectsState } from '../src/shared/storage';
+import { normalizeProjectsState, sanitizeSectionTitle } from '../src/shared/storage';
+import { buildPanelMarkup } from '../src/content/ui/projectsPanel';
+import { createDefaultSyncStatus } from '../src/shared/sync';
 import { extractSlashCommandQuery, filterSlashPrompts } from '../src/content/prompts/slashCommands';
 import { filterCommandItems, scoreCommandMatch } from '../src/content/ui/commandPalette';
 import { buildConversationMarkdownPackage, buildMarkdownFilename, formatConversationMarkdown, type ConversationSnapshot } from '../src/content/gemini/exportMarkdown';
@@ -342,4 +344,36 @@ test('prompt library metadata, variables, sorting, filtering, JSON import/export
   const stats = computeComposerStats('Hello world from Gemini');
   assert.equal(stats.words, 4);
   assert.ok(stats.tokens >= 5);
+});
+
+test('custom sectionTitle sanitizes, persists via updateUiPrefs, resets cleanly, and renders in panel markup', async () => {
+  assert.equal(sanitizeSectionTitle('  My   Workspaces  '), 'My Workspaces');
+  assert.equal(sanitizeSectionTitle('   '), undefined);
+  assert.equal(sanitizeSectionTitle('A'.repeat(40))?.length, 32);
+
+  let tick = 500;
+  const service = createBackgroundService({ local: createMemoryStorage(), now: () => ++tick });
+  const renameRes = await service.handleMessage({ type: 'updateUiPrefs', prefs: { sectionTitle: 'Workspaces' } });
+  assert.equal(renameRes.ok, true);
+  assert.equal(renameRes.state?.uiPrefs.sectionTitle, 'Workspaces');
+
+  const markup = buildPanelMarkup(
+    {
+      projects: [],
+      chatIndex: new Map(),
+      expandedProjectIds: new Set(),
+      nativeConversationIds: new Set(),
+      nativeChatsReady: true,
+      activeConversationId: null,
+      ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
+      uiPrefs: { projectsCollapsed: false, iconMotionEnabled: true, sectionTitle: 'Workspaces' }
+    },
+    createDefaultSyncStatus()
+  );
+  assert.match(markup, /<span>Workspaces<\/span>/);
+  assert.match(markup, /aria-label="Workspaces options"/);
+
+  const resetRes = await service.handleMessage({ type: 'updateUiPrefs', prefs: { sectionTitle: '' } });
+  assert.equal(resetRes.ok, true);
+  assert.equal(resetRes.state?.uiPrefs.sectionTitle, undefined);
 });
