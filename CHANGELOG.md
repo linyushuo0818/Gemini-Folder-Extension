@@ -2,6 +2,10 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.2.0
+
+- **New chat in project**: Added a quick compose icon button (`New chat in project`) that reveals beside the project row menu (`⋮`) on hover/focus with a viewport-clamped tooltip. Clicking it navigates straight to Gemini's blank `/app` composer (including from `/agent`, `/library`, `/image`, `/notebook`, or existing conversations), shows a dismissible `New chat in <Project>` pill that adapts as multi-line input grows, and automatically files and expands the newly created conversation into that project with an **Undo** toast once the first message creates a `/app/<id>` chat. Automatically disarms on manual cancellation, native New chat clicks, history navigation, browser Back/Forward, route account-index changes, or project deletion.
+
 ## v3.1.9
 
 - Fixed drag-and-drop failing after the first chat and foldered chats being falsely marked `MISSING` on non-English / non-Chinese Gemini Base UI sidebars (such as Korean, Japanese, and European locales): updated the conversation-list fallback to resolve the lowest common ancestor of all native `/app/<id>` links (excluding `#gemini-projects-host`), stepped out of single-row `[data-test-id="conversation"]` wrappers on single-chat accounts, and added `new-chat-button` sidebar detection for empty accounts.
