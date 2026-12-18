@@ -25,7 +25,9 @@ import {
   PendingPinOverlay,
   projectOptimisticState
 } from './optimisticState';
+import { evaluatePendingNewChatTransition, extractAppConversationId, isBlankNewChatUrl, PendingNewChatTarget } from './pendingNewChat';
 import * as prompts from './prompts';
+import { findComposer } from './prompts/composer';
 import { promptStore } from './prompts/store';
 import { createProjectsPanel } from './ui/projectsPanel';
 import { showReviewPromptCard } from './ui/reviewPromptCard';
@@ -39,6 +41,10 @@ const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
 const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
+const NATIVE_NEW_CHAT_BUTTON_SELECTOR = 'a[data-test-id="new-chat-button"], button[data-test-id="new-chat-button"]';
+const NATIVE_NEW_CHAT_FALLBACK_SELECTOR = '[data-test-id="side-nav"] a[href="/app"], [data-test-id="side-nav"] a[href$="/app"]';
+const NATIVE_NEW_CHAT_SELECTOR = `${NATIVE_NEW_CHAT_BUTTON_SELECTOR}, ${NATIVE_NEW_CHAT_FALLBACK_SELECTOR}`;
+const NEW_CHAT_NAV_TIMEOUT_MS = 1000;
 const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
 
 function loadExpandedProjectIds(): Set<string> {
@@ -110,12 +116,17 @@ let reviewPromptCheckedInSession = false;
 let reviewPromptInFlight = false;
 let closeReviewPromptCard: (() => void) | null = null;
 let responseFoldingEnabled = true;
+let pendingNewChatTarget: PendingNewChatTarget | null = null;
+const pendingNewChatNavTimers = new Set<number>();
+let lastKnownUrl = window.location.href;
+let lastHistoryNavClickAt = 0;
 
 function applyCommittedState(next: StoredState) {
   committedProjects = next.projects;
   committedChatIndex = new Map(Object.entries(next.chatIndex));
   state.uiPrefs = next.uiPrefs;
   reprojectState();
+  syncPendingNewChatProject();
 }
 
 function reprojectState() {
@@ -369,10 +380,11 @@ function attachSidebarWatchers(targetSidebar: HTMLElement) {
 }
 
 function rescanSidebar() {
+  syncActiveConversationFromUrl();
   if (!stateReady) void loadInitialState().then(() => { if (stateReady) scheduleRescan(0); });
-  state.activeConversationId = getConversationId(window.location.href);
 
   if (isSparkSurface()) {
+    clearPendingNewChat();
     cleanupInjectedProjects(true);
     return;
   }
@@ -413,13 +425,158 @@ function rescanSidebar() {
   syncNativeChatsFromDom();
   applyNativeChatVisibility();
   panel?.render(state);
+  syncPendingNewChatProject();
 }
 
-function syncActiveConversationFromUrl() {
-  const nextId = getConversationId(window.location.href);
-  if (nextId === state.activeConversationId) return;
+function clearPendingNewChatNavTimers() {
+  for (const timer of pendingNewChatNavTimers) window.clearTimeout(timer);
+  pendingNewChatNavTimers.clear();
+}
+
+function clearPendingNewChat() {
+  clearPendingNewChatNavTimers();
+  pendingNewChatTarget = null;
+  panel?.setPendingNewChatProject(null);
+}
+
+function syncPendingNewChatProject() {
+  const target = pendingNewChatTarget;
+  if (!target) return;
+  const project = state.projects.find((item) => item.id === target.projectId);
+  if (!project) {
+    clearPendingNewChat();
+    return;
+  }
+  panel?.setPendingNewChatProject(isBlankNewChatUrl(window.location.href, window.location.origin) ? project : null);
+}
+
+function findNativeNewChatButton(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(NATIVE_NEW_CHAT_BUTTON_SELECTOR) ??
+    document.querySelector<HTMLElement>(NATIVE_NEW_CHAT_FALLBACK_SELECTOR);
+}
+
+function focusNewChatComposer() {
+  const composer = findComposer();
+  if (composer && !composer.contains(document.activeElement)) composer.focus({ preventScroll: true });
+}
+
+function triggerNativeNewChat(target: PendingNewChatTarget) {
+  const button = findNativeNewChatButton();
+  if (!button) {
+    clearPendingNewChat();
+    return;
+  }
+  button.click();
+  if (pendingNewChatTarget !== target) return;
+  for (const delay of [80, 260, NEW_CHAT_NAV_TIMEOUT_MS]) {
+    const timer = window.setTimeout(() => {
+      pendingNewChatNavTimers.delete(timer);
+      if (window.location.href !== lastKnownUrl) syncActiveConversationFromUrl();
+      if (pendingNewChatTarget !== target) return;
+      if (isBlankNewChatUrl(window.location.href, window.location.origin)) {
+        syncPendingNewChatProject();
+        if (delay < NEW_CHAT_NAV_TIMEOUT_MS) focusNewChatComposer();
+      } else if (delay === NEW_CHAT_NAV_TIMEOUT_MS) {
+        clearPendingNewChat();
+      }
+    }, delay);
+    pendingNewChatNavTimers.add(timer);
+  }
+}
+
+function handleNewChatInProject(projectId: string) {
+  const project = state.projects.find((item) => item.id === projectId);
+  if (!project) return;
+  lastHistoryNavClickAt = 0;
+  lastKnownUrl = window.location.href;
+  clearPendingNewChatNavTimers();
+  pendingNewChatTarget = {
+    projectId,
+    scopeKey: 'shared',
+    contextVersion: 0,
+    baselineConversationIds: new Set([...state.nativeConversationIds, ...state.chatIndex.keys()])
+  };
+  if (isBlankNewChatUrl(window.location.href, window.location.origin)) {
+    focusNewChatComposer();
+    panel?.setPendingNewChatProject(project);
+  } else {
+    panel?.setPendingNewChatProject(null);
+    triggerNativeNewChat(pendingNewChatTarget);
+  }
+}
+
+function syncActiveConversationFromUrl(triggeredByPopstate = false) {
+  const previousUrl = lastKnownUrl;
+  const nextUrl = window.location.href;
+  lastKnownUrl = nextUrl;
+  const nextId = getConversationId(nextUrl);
+  const activeChanged = nextId !== state.activeConversationId;
   state.activeConversationId = nextId;
-  panel?.render(state);
+
+  if (pendingNewChatTarget && previousUrl !== nextUrl) {
+    const userIndexPattern = /^\/u\/(\d+)(?:\/|$)/;
+    const previousUserIndex = userIndexPattern.exec(new URL(previousUrl).pathname)?.[1];
+    const nextUserIndex = userIndexPattern.exec(window.location.pathname)?.[1];
+    if (previousUserIndex !== nextUserIndex) clearPendingNewChat();
+  }
+
+  const target = pendingNewChatTarget;
+  if (target && (previousUrl !== nextUrl || triggeredByPopstate)) {
+    const project = state.projects.find((item) => item.id === target.projectId);
+    const previousWasBlankNewChat = isBlankNewChatUrl(previousUrl, window.location.origin);
+    const nextIsBlankNewChat = isBlankNewChatUrl(nextUrl, window.location.origin);
+    const decision = evaluatePendingNewChatTransition({
+      target,
+      previousWasBlankNewChat,
+      nextIsBlankNewChat,
+      nextConversationId: extractAppConversationId(nextUrl, window.location.origin),
+      currentScopeKey: 'shared',
+      currentContextVersion: 0,
+      projectExists: Boolean(project),
+      // 原生侧栏可能先于路由更新出现新对话，已有历史由点击时的快照覆盖。
+      knownConversationIds: new Set(
+        Array.from(state.chatIndex.values())
+          .filter((chat) => Boolean(chat.projectId))
+          .map((chat) => chat.conversationId)
+      ),
+      triggeredByHistoryClick: Date.now() - lastHistoryNavClickAt <= 1200,
+      triggeredByPopstate
+    });
+    if (decision.kind === 'disarm') clearPendingNewChat();
+    if (decision.kind === 'keep' && nextIsBlankNewChat) {
+      syncPendingNewChatProject();
+      if (!previousWasBlankNewChat) {
+        window.requestAnimationFrame(() => {
+          if (pendingNewChatTarget !== target || !isBlankNewChatUrl(window.location.href, window.location.origin)) return;
+          focusNewChatComposer();
+          syncPendingNewChatProject();
+        });
+      }
+    }
+    if (decision.kind === 'assign' && project) {
+      clearPendingNewChat();
+      if (!state.expandedProjectIds.has(decision.projectId)) {
+        state.expandedProjectIds.add(decision.projectId);
+        saveExpandedProjectIds(state.expandedProjectIds);
+      }
+      const { conversationId, projectId } = decision;
+      const link = findNativeLinkByConversationId(conversationId);
+      const initialMetadata = link ? readNativeMetadata(conversationId, link) : {
+        conversationId,
+        title: 'New chat',
+        lastUrl: normalizeChatUrl(nextUrl, conversationId) ?? `/app/${conversationId}`
+      };
+      void handleMoveChat(conversationId, projectId, null, initialMetadata).then((result) => {
+        if (result.conflict !== false) return;
+        panel?.showToast(`Added to ${project.name}`, {
+          label: 'Undo',
+          onAction: () => { void handleUndoMoveChat(conversationId, projectId, null).catch(showMoveError); }
+        });
+      }).catch(showMoveError);
+      return;
+    }
+  }
+  if (activeChanged) panel?.render(state);
 }
 
 function installLifecycleRescans() {
@@ -429,14 +586,28 @@ function installLifecycleRescans() {
     requestSyncIfStale();
   });
   window.addEventListener('online', () => requestSyncIfStale(true));
+  document.addEventListener('click', (event) => {
+    // composedPath 保留 Projects Shadow DOM 内的真实链接。
+    const path = event.composedPath();
+    const link = path.find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement);
+    if (link?.matches('a[href*="/app/"]')) {
+      lastHistoryNavClickAt = Date.now();
+      clearPendingNewChat();
+    }
+    if (event.isTrusted && path.some((node) => node instanceof HTMLElement && node.matches(NATIVE_NEW_CHAT_SELECTOR))) {
+      clearPendingNewChat();
+    }
+  }, { capture: true });
   window.addEventListener('popstate', () => {
-    syncActiveConversationFromUrl();
+    syncActiveConversationFromUrl(true);
     scheduleRescan(0);
   });
   // Gemini 切换对话走 SPA history.pushState（不触发 popstate），使用原生 Navigation API 实时同步活跃对话。
   const nav = (window as Window & { navigation?: EventTarget }).navigation;
-  nav?.addEventListener?.('currententrychange', () => {
-    syncActiveConversationFromUrl();
+  nav?.addEventListener?.('currententrychange', (event) => {
+    // 历史遍历的 currententrychange 可能先于 popstate 到达。
+    const { navigationType } = event as Event & { navigationType?: string };
+    syncActiveConversationFromUrl(navigationType === 'traverse');
     scheduleRescan(0);
   });
   document.addEventListener('visibilitychange', () => {
@@ -468,6 +639,8 @@ function ensurePanel() {
       onToggleProjectPin: handleToggleProjectPin,
       onToggleProjectExpand: handleToggleProjectExpand,
       onDeleteProject: handleDeleteProject,
+      onNewChatInProject: handleNewChatInProject,
+      onCancelPendingNewChat: clearPendingNewChat,
       onToggleCollapse: handleToggleCollapse,
       onToggleIconMotion: handleToggleIconMotion,
       getResponseFoldingEnabled: () => responseFoldingEnabled,
@@ -766,6 +939,7 @@ async function handleDeleteProject(projectId: string) {
   const beforeStorageSeq = storageSyncSeq;
   const response = await sendMessage({ type: 'deleteProject', projectId });
   if (!response.ok || !response.state) return;
+  if (pendingNewChatTarget?.projectId === projectId) clearPendingNewChat();
   if (storageSyncSeq === beforeStorageSeq) {
     applyCommittedState(response.state);
   }
@@ -780,11 +954,12 @@ async function handleDeleteProject(projectId: string) {
 async function handleMoveChat(
   conversationId: string,
   projectId: string | null,
-  expectedCurrentProjectId?: string | null
+  expectedCurrentProjectId?: string | null,
+  fallbackMetadata?: NativeChatMetadata
 ): Promise<{ conflict?: boolean }> {
   const existing = state.chatIndex.get(conversationId);
-  const link = !existing?.lastUrl ? findNativeLinkByConversationId(conversationId) : null;
-  const metadata = link ? readNativeMetadata(conversationId, link) : undefined;
+  const link = !existing?.lastUrl && !fallbackMetadata ? findNativeLinkByConversationId(conversationId) : null;
+  const metadata = link ? readNativeMetadata(conversationId, link) : fallbackMetadata;
   const token = ++optimisticSeq;
   const beforeStorageSeq = storageSyncSeq;
 

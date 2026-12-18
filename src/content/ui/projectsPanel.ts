@@ -19,6 +19,7 @@ import { RADIUS_TOKENS_CSS } from './radii';
 import { observeGeminiTheme } from './theme';
 import { moveMenuFocus } from '../dom/menus';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
+import { findComposer } from '../prompts/composer';
 
 interface ProjectsPanelOptions {
   shadow: ShadowRoot;
@@ -31,6 +32,8 @@ interface ProjectsPanelOptions {
   onToggleProjectPin: (projectId: string, isPinned: boolean) => Promise<void>;
   onToggleProjectExpand: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
+  onNewChatInProject?: (projectId: string) => void;
+  onCancelPendingNewChat?: () => void;
   onToggleCollapse: (collapsed: boolean) => void;
   onToggleIconMotion: (enabled: boolean) => void;
   getResponseFoldingEnabled: () => boolean;
@@ -55,6 +58,8 @@ const MULTICOLOR = 'multicolor';
 const PANEL_COLLAPSE_ANIMATION_MS = 190;
 const PROJECT_COLLAPSE_ANIMATION_MS = 180;
 const DRAG_EXPAND_DELAY_MS = 450;
+const NEW_CHAT_ACTION_SELECTOR = '[data-gp-action="new-chat-in-project"]';
+const FLOATING_OVERLAY_MARGIN = 8;
 
 const PROJECT_ACTION_ICONS: Record<'pin' | 'unpin' | 'edit' | 'delete', UiIconName> = {
   pin: 'pin',
@@ -72,6 +77,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   const panelRoot = ensurePanelRoot(options.shadow);
   installMotionStyles(panelRoot);
   const overlayLayer = ensureOverlayLayer(options.overlayShadow);
+  const newChatTooltip = createNewChatTooltip(panelRoot, overlayLayer, lifecycleController.signal);
+  const pendingNewChat = createPendingNewChatPill(overlayLayer, options.onCancelPendingNewChat);
   const modal = createModal(overlayLayer, lifecycleController.signal, () => {
     pendingAssignConversationId = null;
   });
@@ -231,6 +238,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       collapsed = state.uiPrefs.projectsCollapsed;
       setPanelCollapsed(collapsed);
     }
+    newChatTooltip.reconcile();
     const focusTarget = restoreFocus?.();
     if (focusTarget && focusTarget !== options.shadow.activeElement && !focusTarget.closest('[inert]')) {
       focusTarget.focus({ preventScroll: true });
@@ -294,6 +302,19 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         } else {
           openSectionMenu(sectionMenuButton, openedByKeyboard);
         }
+        return;
+      }
+
+      const newChatButton = target.closest(NEW_CHAT_ACTION_SELECTOR);
+      if (newChatButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        sectionMenu.close();
+        projectMenu.close();
+        chatMenu.close();
+        const projectId = newChatButton.closest<HTMLElement>('[data-gp-project-id]')?.dataset.gpProjectId;
+        if (projectId) options.onNewChatInProject?.(projectId);
         return;
       }
 
@@ -615,6 +636,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   function showModal(config: { title: string; confirmLabel: string; name: string; showIcons: boolean }) {
     if (modal.isSaving()) return;
+    newChatTooltip.hide();
     const editingId = modalProjectId;
     const saveMode = modalMode;
     const draftId = editingId || crypto.randomUUID();
@@ -831,19 +853,22 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     sectionMenu.close();
     chatMenu.close();
     toast.hide();
+    newChatTooltip.hide();
   }
 
   function destroy() {
     clearDragFeedback();
     closeAllOverlays();
-    overlayLayer.replaceChildren();
+    pendingNewChat.setProject(null);
     lifecycleController.abort();
+    overlayLayer.replaceChildren();
     stopThemeObserver();
   }
 
   return {
     render,
     setSyncStatus,
+    setPendingNewChatProject: pendingNewChat.setProject,
     syncResponseFolding: (enabled: boolean) => sectionMenu.syncResponseFolding(enabled),
     hasActiveOverlay: () => modal.isOpen() || projectMenu.isOpen() || sectionMenu.isOpen() || chatMenu.isOpen() || toast.isOpen(),
     closeAllOverlays,
@@ -964,6 +989,7 @@ function renderProjectRow(row: ProjectRow): string {
         ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
+          <button class="gp-row-action gp-new-chat" type="button" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
           <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
         </span>
       </div>
@@ -1200,7 +1226,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-project-collapse.collapsed { grid-template-rows: 0fr; opacity: 0; }
       .gp-project-collapse > .gp-project-chats { min-height: 0; overflow: hidden; }
       .gp-title:focus-visible, .gp-header-menu:focus-visible, .gp-row:focus-visible,
-      .gp-kebab:focus-visible, .gp-chat-kebab:focus-visible, .gp-chat-link:focus-visible {
+      .gp-new-chat:focus-visible, .gp-kebab:focus-visible, .gp-chat-kebab:focus-visible, .gp-chat-link:focus-visible {
         outline: 2px solid var(--gp-fg-muted); outline-offset: -2px;
       }
       [data-gp-motion-instant], [data-gp-motion-instant] .gp-chevron { transition: none !important; }
@@ -1295,18 +1321,22 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       .gp-row-trailing {
         position: relative;
-        width: 32px;
+        width: auto;
+        min-width: 32px;
         height: 32px;
         margin-right: -8px;
         flex-shrink: 0;
         display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: flex-end;
       }
 
       .gp-project-count {
         position: absolute;
-        inset: 0;
+        right: 0;
+        top: 0;
+        width: 32px;
+        height: 32px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1322,6 +1352,37 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-row:hover .gp-project-count,
       .gp-row.gp-force-hover .gp-project-count {
         opacity: 0;
+      }
+
+      .gp-new-chat {
+        width: 0;
+        height: 28px;
+        padding: 0;
+        border: none;
+        border-radius: var(--gp-radius-circle);
+        background: transparent;
+        color: var(--gp-fg-muted);
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        cursor: pointer;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        transition: width 0.15s ease, opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+      }
+
+      .gp-row:hover .gp-new-chat,
+      .gp-row:focus-within .gp-new-chat,
+      .gp-row.gp-force-hover .gp-new-chat {
+        width: 28px;
+        opacity: 1;
+        pointer-events: auto;
+      }
+
+      .gp-new-chat:hover {
+        background: var(--gp-bg-active);
+        color: var(--gp-fg);
       }
 
       .gp-kebab {
@@ -1646,7 +1707,76 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         --gp-chip-idle-opacity: .88;
         --gp-chip-hover-bg: #333330;
         --gp-selected-pillow-shadow: inset 0 1px 0 rgb(255 255 255 / .08);
+        --gp-tooltip-text: #1f1f1f;
       }
+
+      .gp-floating-tooltip {
+        position: fixed;
+        z-index: 2147483646;
+        pointer-events: none;
+        box-sizing: border-box;
+        max-width: calc(100vw - 16px);
+        padding: 5px 9px;
+        border-radius: 6px;
+        background: var(--gp-fg);
+        color: var(--gp-tooltip-text, white);
+        font: 500 12px/16px var(--gp-font);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: var(--gp-shadow-sm, 0 2px 8px rgb(20 20 19 / .14));
+      }
+
+      .gp-pending-new-chat {
+        position: fixed;
+        bottom: 92px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        box-sizing: border-box;
+        max-width: calc(100vw - 16px);
+        padding: 4px 5px 4px 10px;
+        border: 1px solid var(--gp-border);
+        border-radius: var(--gp-radius-pill);
+        background: var(--gp-surface);
+        color: var(--gp-fg);
+        box-shadow: var(--gp-shadow-sm, 0 2px 8px rgb(20 20 19 / .14));
+        font: 400 12px/16px var(--gp-font);
+        pointer-events: none;
+      }
+      .gp-pending-new-chat[hidden] { display: none; }
+      .gp-pending-chat-icon { display: flex; flex: 0 0 16px; color: var(--gp-fg-muted); }
+      .gp-pending-chat-icon svg { width: 16px; height: 16px; }
+      .gp-pending-chat-label {
+        display: flex;
+        gap: 4px;
+        min-width: 0;
+        white-space: nowrap;
+      }
+      .gp-pending-chat-label strong {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-weight: 600;
+      }
+      .gp-pending-chat-cancel {
+        display: grid;
+        place-items: center;
+        flex: 0 0 24px;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: none;
+        border-radius: var(--gp-radius-circle);
+        background: transparent;
+        color: var(--gp-fg-muted);
+        cursor: pointer;
+        pointer-events: auto;
+      }
+      .gp-pending-chat-cancel:hover { background: var(--gp-bg-active); color: var(--gp-fg); }
+      .gp-pending-chat-cancel:focus-visible { outline: 2px solid var(--gp-fg-muted); outline-offset: -2px; }
 
       .gp-modal-backdrop {
         position: fixed;
@@ -3408,6 +3538,164 @@ function createToast(layer: HTMLElement) {
   }
 
   return { show, hide, isOpen: () => toast.dataset.gpMotionState === 'open' };
+}
+
+function clampOverlayOffset(offset: number, size: number, viewportSize: number): number {
+  return Math.max(FLOATING_OVERLAY_MARGIN, Math.min(offset, viewportSize - size - FLOATING_OVERLAY_MARGIN));
+}
+
+export function computeNewChatTooltipPosition(
+  anchor: Pick<DOMRect, 'left' | 'width' | 'top' | 'bottom'>,
+  tooltip: { width: number; height: number },
+  viewport: { width: number; height: number }
+) {
+  const gap = 6;
+  const above = anchor.top - tooltip.height - gap;
+  const preferredTop = above >= FLOATING_OVERLAY_MARGIN ? above : anchor.bottom + gap;
+  return {
+    left: clampOverlayOffset(anchor.left + (anchor.width - tooltip.width) / 2, tooltip.width, viewport.width),
+    top: clampOverlayOffset(preferredTop, tooltip.height, viewport.height)
+  };
+}
+
+function createNewChatTooltip(panelRoot: HTMLElement, layer: HTMLElement, signal: AbortSignal) {
+  const tooltip = document.createElement('div');
+  tooltip.className = 'gp-floating-tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  layer.appendChild(tooltip);
+  let anchor: HTMLElement | null = null;
+  let timer: number | undefined;
+
+  function hide() {
+    window.clearTimeout(timer);
+    timer = undefined;
+    anchor = null;
+    tooltip.hidden = true;
+  }
+
+  function reconcile() {
+    if (anchor && (!panelRoot.contains(anchor) || anchor.closest('[inert]'))) hide();
+  }
+
+  function position() {
+    if (!anchor || tooltip.hidden) return;
+    const { left, top } = computeNewChatTooltipPosition(
+      anchor.getBoundingClientRect(),
+      tooltip.getBoundingClientRect(),
+      { width: window.innerWidth, height: window.innerHeight }
+    );
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  function show() {
+    reconcile();
+    if (!anchor) return;
+    tooltip.textContent = anchor.getAttribute('aria-label');
+    tooltip.hidden = false;
+    position();
+  }
+
+  panelRoot.addEventListener('pointerover', (event) => {
+    const button = (event.target as Element).closest<HTMLElement>(NEW_CHAT_ACTION_SELECTOR);
+    if (event.pointerType === 'touch' || !button || button === anchor) return;
+    hide();
+    anchor = button;
+    timer = window.setTimeout(show, 250);
+  }, { signal });
+  panelRoot.addEventListener('pointerout', (event) => {
+    if (anchor?.contains(event.target as Node) && !anchor.contains(event.relatedTarget as Node | null)) hide();
+  }, { signal });
+  panelRoot.addEventListener('focusin', (event) => {
+    const button = event.target as HTMLElement;
+    if (!button.matches(`${NEW_CHAT_ACTION_SELECTOR}:focus-visible`)) return;
+    hide();
+    anchor = button;
+    show();
+  }, { signal });
+  panelRoot.addEventListener('focusout', (event) => {
+    if (event.target === anchor) hide();
+  }, { signal });
+  panelRoot.addEventListener('transitionend', (event) => {
+    if (event.target === anchor && event.propertyName === 'width') position();
+  }, { signal });
+  panelRoot.addEventListener('scroll', hide, { capture: true, signal });
+  window.addEventListener('scroll', hide, { capture: true, signal });
+  window.addEventListener('click', hide, { capture: true, signal });
+  window.addEventListener('resize', hide, { signal });
+  return { hide, reconcile };
+}
+
+function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | undefined) {
+  const pill = document.createElement('div');
+  pill.className = 'gp-pending-new-chat';
+  pill.hidden = true;
+  pill.innerHTML = `
+    <span class="gp-pending-chat-icon" aria-hidden="true"></span>
+    <span class="gp-pending-chat-label" role="status"><span>New chat in</span><strong></strong></span>
+    <button type="button" class="gp-pending-chat-cancel" aria-label="Cancel new chat in project">${renderUiIcon('x', 14)}</button>
+  `;
+  const icon = pill.querySelector<HTMLElement>('.gp-pending-chat-icon')!;
+  const name = pill.querySelector<HTMLElement>('strong')!;
+  pill.querySelector('button')!.addEventListener('click', () => onCancel?.());
+  layer.appendChild(pill);
+  let currentProject: Project | null = null;
+  let positionListeners: AbortController | null = null;
+  let observedContainer: Element | null = null;
+  let composerResizeObserver: ResizeObserver | null = null;
+
+  function position() {
+    if (!currentProject) return;
+    const composer = findComposer();
+    const container = composer?.closest('input-area-v2, [data-node-type="input-area"], .input-area, form, input-area, rich-textarea') ?? composer;
+    if (container !== observedContainer && typeof ResizeObserver !== 'undefined') {
+      composerResizeObserver?.disconnect();
+      observedContainer = container;
+      if (container) {
+        composerResizeObserver ??= new ResizeObserver(position);
+        composerResizeObserver.observe(container);
+      }
+    }
+    const rect = container?.getBoundingClientRect();
+    if (!rect) {
+      pill.style.left = '';
+      pill.style.bottom = '';
+      return;
+    }
+    const { width } = pill.getBoundingClientRect();
+    const left = clampOverlayOffset(rect.left + (rect.width - width) / 2, width, window.innerWidth);
+    pill.style.left = `${left + width / 2}px`;
+    pill.style.bottom = `${window.innerHeight - rect.top + FLOATING_OVERLAY_MARGIN}px`;
+  }
+
+  function setProject(project: Project | null) {
+    if (!project) {
+      currentProject = null;
+      pill.hidden = true;
+      positionListeners?.abort();
+      positionListeners = null;
+      composerResizeObserver?.disconnect();
+      observedContainer = null;
+      return;
+    }
+    if (project.name !== currentProject?.name) name.textContent = project.name;
+    if (project.icon !== currentProject?.icon || project.color !== currentProject?.color ||
+        project.iconStyle !== currentProject?.iconStyle) {
+      icon.innerHTML = renderIconSvg(project.icon, project.iconStyle, project.color);
+    }
+    currentProject = project;
+    if (!positionListeners) {
+      positionListeners = new AbortController();
+      const { signal } = positionListeners;
+      window.addEventListener('resize', position, { signal });
+      window.addEventListener('scroll', position, { capture: true, signal });
+    }
+    pill.hidden = false;
+    position();
+  }
+
+  return { setProject };
 }
 
 function navigateToProjectChat(conversationId: string, fallbackHref: string) {

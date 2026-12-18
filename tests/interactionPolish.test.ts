@@ -10,12 +10,14 @@ import {
 } from '../src/content/dom/nativeChatActions';
 import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
+import { evaluatePendingNewChatTransition, extractAppConversationId, isBlankNewChatUrl } from '../src/content/pendingNewChat';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
 import { tokenizePromptPreview } from '../src/content/prompts/composer';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
-import { buildPanelMarkup, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
+import { buildPanelMarkup, computeNewChatTooltipPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
 import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
+import { renderUiIcon } from '../src/content/ui/uiIcons';
 import { createBackgroundService } from '../src/background/service';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { createDefaultSyncStatus } from '../src/shared/sync';
@@ -498,4 +500,144 @@ test('background mergeResponseFolds serializes concurrent deltas from two tabs w
   } finally {
     service.dispose();
   }
+});
+
+test('blank new chat URLs allow app routes with no conversation ID', () => {
+  for (const url of [
+    '/app', '/app/', '/u/0/app', '/u/1/app?pageId=none',
+    '/app?conversationId=&conversation_id=&id=&cid=#', 'https://gemini.google.com/u/0/app'
+  ]) {
+    assert.equal(isBlankNewChatUrl(url), true, url);
+  }
+  for (const url of [
+    '/agent', '/u/0/agent', '/agent/123', '/library', '/image', '/scheduled', '/students', '/notebook/abc', '/gem/xyz',
+    '/app/conv1', '/u/0/app/conv1', '/app?conversationId=c1', '/app?conversation_id=c1', '/app?id=c1', '/app?cid=c1',
+    '/app?cid=&cid=c1', '/app#c1', 'https://['
+  ]) {
+    assert.equal(isBlankNewChatUrl(url), false, url);
+  }
+});
+
+test('pending new chats only recognize conversation IDs in Gemini app paths', () => {
+  for (const url of ['/app/chat-1', '/u/2/app/chat-1/', 'https://gemini.google.com/app/chat-1?source=gemini#top']) {
+    assert.equal(extractAppConversationId(url), 'chat-1');
+  }
+  for (const url of ['/app', '/app?id=chat-1', '/agent?id=foo', '/library?cid=bar', '/u/no/app/chat-1',
+    '/u/2/agent/chat-1', '/app/chat-1/subpage', 'https://example.test/app/chat-1', 'https://[']) {
+    assert.equal(extractAppConversationId(url), null, url);
+  }
+});
+
+const pendingChatTransition = {
+  target: {
+    projectId: 'writing',
+    scopeKey: 'shared',
+    contextVersion: 0,
+    baselineConversationIds: new Set(['baseline-chat'])
+  },
+  previousWasBlankNewChat: true,
+  nextIsBlankNewChat: false,
+  nextConversationId: 'new-chat',
+  currentScopeKey: 'shared',
+  currentContextVersion: 0,
+  projectExists: true,
+  knownConversationIds: new Set(['known-chat']),
+  triggeredByHistoryClick: false,
+  triggeredByPopstate: false
+};
+
+test('pending project chat waits when navigation lands on a blank composer', () => {
+  for (const [previousUrl, nextUrl] of [
+    ['/agent', '/app'],
+    ['/u/0/agent', '/u/0/app'],
+    ['/app/old', '/app'],
+    ['/u/0/app?pageId=none', '/u/0/app']
+  ]) {
+    assert.deepEqual(evaluatePendingNewChatTransition({
+      ...pendingChatTransition,
+      previousWasBlankNewChat: isBlankNewChatUrl(previousUrl),
+      nextIsBlankNewChat: isBlankNewChatUrl(nextUrl),
+      nextConversationId: null
+    }), { kind: 'keep' }, `${previousUrl} -> ${nextUrl}`);
+  }
+});
+
+test('pending project chat assigns a newly created conversation reached from the blank composer', () => {
+  assert.deepEqual(evaluatePendingNewChatTransition(pendingChatTransition), {
+    kind: 'assign', projectId: 'writing', conversationId: 'new-chat'
+  });
+});
+
+test('pending project chat leaves navigation alone when there is no target', () => {
+  assert.deepEqual(evaluatePendingNewChatTransition({
+    ...pendingChatTransition, target: null, triggeredByPopstate: true
+  }), { kind: 'keep' });
+});
+
+test('pending project chat disarms on navigation away from the blank composer to Agent or directly from Agent to a chat', () => {
+  for (const [previousUrl, nextUrl] of [
+    ['/app', '/agent'], ['/app', '/agent?id=foo'], ['/app', '/library?cid=bar'], ['/agent', '/app/new-chat']
+  ]) {
+    assert.deepEqual(evaluatePendingNewChatTransition({
+      ...pendingChatTransition,
+      previousWasBlankNewChat: isBlankNewChatUrl(previousUrl),
+      nextIsBlankNewChat: isBlankNewChatUrl(nextUrl),
+      nextConversationId: extractAppConversationId(nextUrl)
+    }), { kind: 'disarm' }, `${previousUrl} -> ${nextUrl}`);
+  }
+});
+
+test('pending project chat disarms for history, context changes, and removed projects', () => {
+  for (const change of [
+    { triggeredByHistoryClick: true },
+    { nextConversationId: 'baseline-chat' },
+    { nextConversationId: 'known-chat' },
+    { triggeredByPopstate: true, nextIsBlankNewChat: true, nextConversationId: null },
+    { currentScopeKey: 'other', nextIsBlankNewChat: true, nextConversationId: null },
+    { currentScopeKey: null },
+    { currentContextVersion: 1, nextIsBlankNewChat: true, nextConversationId: null },
+    { projectExists: false, nextIsBlankNewChat: true, nextConversationId: null }
+  ]) {
+    assert.deepEqual(evaluatePendingNewChatTransition({
+      ...pendingChatTransition, ...change
+    }), { kind: 'disarm' }, JSON.stringify(change));
+  }
+});
+
+test('squarePen renders a rounded 1.75px outline within the UI icon viewBox', () => {
+  const svg = renderUiIcon('squarePen', 16);
+  assert.match(svg, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 24 24" width="16" height="16"[^>]*>.*<\/svg>$/);
+  const paths = svg.match(/<path [^>]*\/>/g) ?? [];
+  assert.equal(paths.length, 2);
+  for (const path of paths) {
+    assert.match(path, /d="M[^"]+" fill="none" stroke="currentColor" stroke-width="1\.75" stroke-linecap="round" stroke-linejoin="round"/);
+  }
+});
+
+test('project trailing controls place new chat before the rightmost project menu', () => {
+  const state = createPanelState();
+  state.projects.push({
+    id: 'writing', name: 'Writing', icon: 'default', iconStyle: 'duotone',
+    isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 0
+  });
+  state.expandedProjectIds.add('writing');
+  state.chatIndex.set('draft', { conversationId: 'draft', title: 'Draft', projectId: 'writing', updatedAt: 1 });
+  const markup = buildPanelMarkup(state, createDefaultSyncStatus());
+  assert.match(markup, /<span class="gp-row-trailing">\s*<span class="gp-project-count" aria-hidden="true">1<\/span>\s*<button class="gp-row-action gp-new-chat" type="button" data-gp-action="new-chat-in-project" aria-label="New chat in project">.*?<\/button>\s*<button class="gp-kebab" data-gp-action="project-menu"[^>]*>.*?<\/button>\s*<\/span>/s);
+  assert.equal(markup.match(/data-gp-action="new-chat-in-project"/g)?.length, 1);
+  assert.match(markup, /<button class="gp-chat-kebab"[^>]*data-gp-action="chat-menu"/);
+});
+
+test('new chat tooltip flips below near the top and stays within both viewport edges', () => {
+  const tooltip = { width: 132, height: 26 };
+  const viewport = { width: 320, height: 240 };
+  assert.deepEqual(computeNewChatTooltipPosition(
+    { left: 130, width: 28, top: 60, bottom: 88 }, tooltip, viewport
+  ), { left: 78, top: 28 });
+  assert.deepEqual(computeNewChatTooltipPosition(
+    { left: 4, width: 28, top: 12, bottom: 40 }, tooltip, viewport
+  ), { left: 8, top: 46 });
+  assert.deepEqual(computeNewChatTooltipPosition(
+    { left: 290, width: 28, top: 120, bottom: 148 }, tooltip, viewport
+  ), { left: 180, top: 88 });
 });
