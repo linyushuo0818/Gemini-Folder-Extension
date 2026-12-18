@@ -44,6 +44,19 @@ interface ProjectsPanelOptions {
   ) => Promise<void>;
   canRunNativeChatAction: (conversationId: string) => boolean;
   onNativeChatAction: (conversationId: string, action: NativeChatAction) => Promise<boolean>;
+  onNewChatInProject?: (projectId: string) => void;
+  onReorderProjects?: (orderedIds: string[]) => Promise<void>;
+  onBatchMoveChats?: (conversationIds: string[], projectId: string | null) => Promise<void>;
+  onBatchExportChats?: (conversationIds: string[], format: 'markdown' | 'pdf') => Promise<void>;
+  onExportFolderChats?: (projectId: string, format: 'markdown' | 'pdf') => Promise<void>;
+  onExportChat?: (conversationId: string, format: 'markdown' | 'pdf') => void;
+  onRenameSection?: (title: string) => Promise<void>;
+  getAvailablePrompts?: () => Array<{ id: string; title: string }>;
+  onRunPinnedPrompt?: (promptId: string) => void;
+  onOpenCommandPalette?: () => void;
+  onExportMarkdown?: () => void;
+  onExportPdf?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 type ModalMode = 'create' | 'edit';
@@ -99,9 +112,14 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let modalIconStyle: ProjectIconStyle = DEFAULT_PROJECT_ICON_STYLE;
   let renderedModalIconStyle: ProjectIconStyle | null = null;
   let modalSelectedColor = MULTICOLOR;
+  let modalPinnedPromptIds = new Set<string>();
   let pendingAssignConversationId: string | null = null;
   let inputDirty = false;
   let iconButton: HTMLButtonElement | null = null;
+  let draggedProjectId: string | null = null;
+  let projectDropPosition: 'before' | 'after' | null = null;
+  const selectedChatIds = new Set<string>();
+  let lastSelectedChatId: string | null = null;
 
   let list: HTMLElement | null = null;
   let collapsed: boolean | undefined;
@@ -170,9 +188,13 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   function render(state: RuntimeState) {
     currentState = state;
+    for (const id of Array.from(selectedChatIds)) {
+      if (!state.chatIndex.get(id)?.projectId) selectedChatIds.delete(id);
+    }
     sectionMenu.syncIconMotion(isIconMotionEnabled());
     sectionMenu.syncResponseFolding(isResponseFoldingEnabled());
-    const rows = prepareProjectRows(state);
+    const promptLookup = new Map((options.getAvailablePrompts?.() ?? []).map((p) => [p.id, p.title]));
+    const rows = prepareProjectRows(state, promptLookup, selectedChatIds);
     const restoreFocus = capturePanelFocus();
     const animate = shouldAnimateMotion();
     const previousTops = new Map<string, number>();
@@ -227,6 +249,19 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         rendered.set(row.project.id, snapshotProject(row, element));
       }
     }
+    const sectionTitle = state.uiPrefs.sectionTitle?.trim() || 'Projects';
+    const titleToggle = panelRoot.querySelector<HTMLElement>('[data-gp-action="toggle-section"]');
+    if (titleToggle) {
+      titleToggle.title = sectionTitle;
+      const titleText = titleToggle.querySelector<HTMLElement>('span:first-child');
+      if (titleText && titleText.textContent !== sectionTitle) {
+        titleText.textContent = sectionTitle;
+      }
+    }
+    const sectionMenuBtn = panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]');
+    if (sectionMenuBtn) {
+      sectionMenuBtn.setAttribute('aria-label', `${sectionTitle} options`);
+    }
     if (collapsed !== state.uiPrefs.projectsCollapsed) {
       collapsed = state.uiPrefs.projectsCollapsed;
       setPanelCollapsed(collapsed);
@@ -243,7 +278,25 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         { transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }
       ], { duration: 180, easing: MOTION_EASE });
     }
+    syncBatchBar();
     chatMenu.reconcile(state, panelRoot);
+  }
+
+  function syncBatchBar() {
+    const bar = panelRoot.querySelector<HTMLElement>('.gp-batch-bar');
+    if (!bar) return;
+    const count = selectedChatIds.size;
+    bar.hidden = count === 0;
+    if (count === 0) return;
+    const countEl = bar.querySelector<HTMLElement>('.gp-batch-count');
+    if (countEl) countEl.textContent = `${count} selected`;
+    const select = bar.querySelector<HTMLSelectElement>('.gp-batch-move-select');
+    if (select && currentState) {
+      const projects = sortedProjects(currentState.projects);
+      select.innerHTML = `<option value="">Move to…</option>${projects.map((p) => `<option value="${escapeAttr(p.id)}">${escapeHtml(p.name)}</option>`).join('')}`;
+    }
+    const exportSelect = bar.querySelector<HTMLSelectElement>('.gp-batch-export-select');
+    if (exportSelect) exportSelect.value = '';
   }
 
   function clearDragExpandTimer() {
@@ -280,6 +333,55 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       if (!state) return;
       const target = event.target as HTMLElement | null;
       if (!target) return;
+
+      const commandPaletteButton = target.closest<HTMLButtonElement>('[data-gp-action="open-command-palette"]');
+      if (commandPaletteButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        options.onOpenCommandPalette?.();
+        return;
+      }
+
+      const pinnedPromptButton = target.closest<HTMLButtonElement>('[data-gp-action="run-pinned-prompt"]');
+      if (pinnedPromptButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const promptId = pinnedPromptButton.dataset.gpPromptId;
+        if (promptId) options.onRunPinnedPrompt?.(promptId);
+        return;
+      }
+
+      const newChatInProjectButton = target.closest<HTMLButtonElement>('[data-gp-action="new-chat-in-project"]');
+      if (newChatInProjectButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const projectId = newChatInProjectButton.closest<HTMLElement>('[data-gp-project-id]')?.dataset.gpProjectId;
+        if (projectId) options.onNewChatInProject?.(projectId);
+        return;
+      }
+
+      const batchActionBtn = target.closest<HTMLButtonElement>('[data-gp-batch-action]');
+      if (batchActionBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        const batchAction = batchActionBtn.dataset.gpBatchAction;
+        if (batchAction === 'clear') {
+          selectedChatIds.clear();
+          lastSelectedChatId = null;
+          render(state);
+        } else if (batchAction === 'remove' && selectedChatIds.size > 0) {
+          const ids = Array.from(selectedChatIds);
+          selectedChatIds.clear();
+          lastSelectedChatId = null;
+          render(state);
+          showToast(`Removed ${ids.length} chat${ids.length === 1 ? '' : 's'} from folders`);
+          void options.onBatchMoveChats?.(ids, null).catch(showMoveError);
+        }
+        return;
+      }
 
       const sectionMenuButton = target.closest<HTMLButtonElement>('[data-gp-action="section-menu"]');
       if (sectionMenuButton) {
@@ -341,6 +443,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
                 }
                 void options.onMoveChatToProject(chatId, targetProjectId).catch(showMoveError);
               },
+              onExportChat: (format) => {
+                options.onExportChat?.(chatId, format);
+              },
               onNativeAction: async (action) => {
                 const ok = await options.onNativeChatAction(chatId, action);
                 if (!ok) {
@@ -356,10 +461,35 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       const chatRow = target.closest<HTMLElement>('[data-gp-chat-id]');
       if (chatRow) {
         const mouseEvent = event as MouseEvent;
-        if (mouseEvent.button !== 0 || mouseEvent.metaKey || mouseEvent.ctrlKey || mouseEvent.shiftKey || mouseEvent.altKey) {
+        const chatId = chatRow.dataset.gpChatId as string;
+        if (mouseEvent.button === 0 && (mouseEvent.ctrlKey || mouseEvent.metaKey || mouseEvent.shiftKey || selectedChatIds.size > 0)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          if (mouseEvent.shiftKey && lastSelectedChatId) {
+            const visibleIds = Array.from(panelRoot.querySelectorAll<HTMLElement>('[data-gp-chat-id]'))
+              .map((el) => el.dataset.gpChatId)
+              .filter((id): id is string => Boolean(id));
+            const from = visibleIds.indexOf(lastSelectedChatId);
+            const to = visibleIds.indexOf(chatId);
+            if (from !== -1 && to !== -1) {
+              const [lo, hi] = from < to ? [from, to] : [to, from];
+              for (let i = lo; i <= hi; i += 1) selectedChatIds.add(visibleIds[i]);
+            } else {
+              selectedChatIds.add(chatId);
+            }
+          } else if (selectedChatIds.has(chatId)) {
+            selectedChatIds.delete(chatId);
+          } else {
+            selectedChatIds.add(chatId);
+          }
+          lastSelectedChatId = chatId;
+          render(state);
           return;
         }
-        const chatId = chatRow.dataset.gpChatId as string;
+        if (mouseEvent.button !== 0 || mouseEvent.altKey) {
+          return;
+        }
         const chatLink = chatRow.querySelector<HTMLAnchorElement>('.gp-chat-link');
         event.preventDefault();
         event.stopPropagation();
@@ -426,23 +556,95 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       }
     }, { signal });
 
+    panelRoot.addEventListener('change', (event) => {
+      const exportSelect = (event.target as HTMLElement | null)?.closest<HTMLSelectElement>('.gp-batch-export-select');
+      if (exportSelect && exportSelect.value && selectedChatIds.size > 0) {
+        const format = exportSelect.value === 'pdf' ? 'pdf' : 'markdown';
+        const ids = Array.from(selectedChatIds);
+        exportSelect.value = '';
+        selectedChatIds.clear();
+        lastSelectedChatId = null;
+        if (currentState) render(currentState);
+        void options.onBatchExportChats?.(ids, format);
+        return;
+      }
+      const select = (event.target as HTMLElement | null)?.closest<HTMLSelectElement>('.gp-batch-move-select');
+      if (!select || !select.value || !currentState || selectedChatIds.size === 0) return;
+      const targetProjectId = select.value;
+      const targetProject = currentState.projects.find((p) => p.id === targetProjectId);
+      const ids = Array.from(selectedChatIds);
+      selectedChatIds.clear();
+      lastSelectedChatId = null;
+      render(currentState);
+      if (targetProject) {
+        showToast(`Moved ${ids.length} chat${ids.length === 1 ? '' : 's'} to ${targetProject.name}`);
+      }
+      void options.onBatchMoveChats?.(ids, targetProjectId).catch(showMoveError);
+    }, { signal });
+
     panelRoot.addEventListener('dragstart', (event) => {
       const target = event.target as HTMLElement | null;
       const chatRow = target?.closest<HTMLElement>('[data-gp-chat-id]');
-      if (!chatRow || target?.closest('[data-gp-action="chat-menu"]')) return;
-      const conversationId = chatRow.dataset.gpChatId;
-      const sourceProjectId = chatRow.dataset.gpProjectId || null;
-      if (!conversationId) return;
+      if (chatRow && !target?.closest('[data-gp-action="chat-menu"]')) {
+        const conversationId = chatRow.dataset.gpChatId;
+        const sourceProjectId = chatRow.dataset.gpProjectId || null;
+        if (!conversationId) return;
+        draggedProjectId = null;
+        setActiveDraggedChat({ conversationId, sourceProjectId });
+        chatRow.classList.add('gp-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.setData('application/x-gemini-chat-id', conversationId);
+          event.dataTransfer.effectAllowed = 'move';
+        }
+        return;
+      }
 
-      setActiveDraggedChat({ conversationId, sourceProjectId });
-      chatRow.classList.add('gp-dragging');
-      if (event.dataTransfer) {
-        event.dataTransfer.setData('application/x-gemini-chat-id', conversationId);
-        event.dataTransfer.effectAllowed = 'move';
+      const projectRow = target?.closest<HTMLElement>('.gp-project-row');
+      if (projectRow && !target?.closest('button')) {
+        const projectId = projectRow.closest<HTMLElement>('.gp-project')?.dataset.gpProjectId;
+        if (!projectId) return;
+        clearActiveDraggedChat();
+        draggedProjectId = projectId;
+        projectDropPosition = null;
+        projectRow.classList.add('gp-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.setData('application/x-gemini-project-id', projectId);
+          event.dataTransfer.effectAllowed = 'move';
+        }
       }
     }, { signal });
 
+    panelRoot.addEventListener('dragend', () => {
+      draggedProjectId = null;
+      projectDropPosition = null;
+      clearDragFeedback();
+    }, { signal });
+
     panelRoot.addEventListener('dragover', (event) => {
+      if (draggedProjectId && currentState) {
+        const target = event.target as HTMLElement | null;
+        const projectEl = target?.closest<HTMLElement>('.gp-project');
+        const targetProjectId = projectEl?.dataset.gpProjectId;
+        const sourceProject = currentState.projects.find((p) => p.id === draggedProjectId);
+        const targetProject = targetProjectId ? currentState.projects.find((p) => p.id === targetProjectId) : undefined;
+        if (!projectEl || !targetProjectId || targetProjectId === draggedProjectId || !sourceProject || !targetProject || Boolean(sourceProject.isPinned) !== Boolean(targetProject.isPinned)) {
+          clearDropTargets();
+          projectDropPosition = null;
+          return;
+        }
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        const row = projectEl.querySelector<HTMLElement>('.gp-project-row');
+        if (row) {
+          const rect = row.getBoundingClientRect();
+          const pos: 'before' | 'after' = (event as DragEvent).clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          projectDropPosition = pos;
+          clearDropTargets();
+          row.classList.add(pos === 'before' ? 'gp-project-drop-before' : 'gp-project-drop-after');
+        }
+        return;
+      }
+
       const dragged = getActiveDraggedChat();
       if (!dragged) return;
       const target = event.target as HTMLElement | null;
@@ -472,11 +674,33 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         if (projectEl?.dataset.gpProjectId === dragExpandProjectId) {
           clearDragExpandTimer();
         }
-        projectEl?.querySelector<HTMLElement>('.gp-project-row')?.classList.remove('gp-drop-target');
+        const row = projectEl?.querySelector<HTMLElement>('.gp-project-row');
+        row?.classList.remove('gp-drop-target', 'gp-project-drop-before', 'gp-project-drop-after');
       }
     }, { signal });
 
     panelRoot.addEventListener('drop', (event) => {
+      if (draggedProjectId && currentState) {
+        const sourceId = draggedProjectId;
+        const dropPos = projectDropPosition || 'after';
+        draggedProjectId = null;
+        projectDropPosition = null;
+        clearDragFeedback();
+        const target = event.target as HTMLElement | null;
+        const targetProjectId = target?.closest<HTMLElement>('.gp-project')?.dataset.gpProjectId;
+        if (!targetProjectId || targetProjectId === sourceId) return;
+        const ordered = sortedProjects(currentState.projects).map((p) => p.id);
+        const fromIdx = ordered.indexOf(sourceId);
+        if (fromIdx === -1) return;
+        ordered.splice(fromIdx, 1);
+        const targetIdx = ordered.indexOf(targetProjectId);
+        if (targetIdx === -1) return;
+        ordered.splice(dropPos === 'before' ? targetIdx : targetIdx + 1, 0, sourceId);
+        event.preventDefault();
+        void options.onReorderProjects?.(ordered).catch(() => showToast('Could not reorder projects.'));
+        return;
+      }
+
       const dragged = getActiveDraggedChat();
       clearDragFeedback();
       if (!dragged) return;
@@ -503,7 +727,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   installPanelEvents();
 
   function clearDropTargets() {
-    panelRoot.querySelectorAll('.gp-drop-target').forEach((node) => node.classList.remove('gp-drop-target'));
+    panelRoot.querySelectorAll('.gp-drop-target, .gp-project-drop-before, .gp-project-drop-after').forEach((node) =>
+      node.classList.remove('gp-drop-target', 'gp-project-drop-before', 'gp-project-drop-after')
+    );
   }
 
   function clearDragFeedback() {
@@ -525,6 +751,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     modalSelectedIcon = 'default';
     modalIconStyle = DEFAULT_PROJECT_ICON_STYLE;
     modalSelectedColor = MULTICOLOR;
+    modalPinnedPromptIds = new Set();
     showModal({
       title: 'Create Project',
       confirmLabel: 'Done',
@@ -542,6 +769,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     modalSelectedIcon = project.icon;
     modalIconStyle = project.iconStyle;
     modalSelectedColor = project.useIconPalette ? MULTICOLOR : project.color ?? ADAPTIVE_PROJECT_COLOR;
+    modalPinnedPromptIds = new Set(project.pinnedPromptIds ?? []);
     showModal({
       title: 'Edit Project',
       confirmLabel: 'Save',
@@ -648,6 +876,37 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     syncModalIconSelection();
     syncModalColorSelection();
 
+    const pinnedContainer = modal.element.querySelector<HTMLElement>('[data-gp-pinned-prompts]');
+    if (pinnedContainer) {
+      const prompts = options.getAvailablePrompts?.() ?? [];
+      if (prompts.length === 0) {
+        pinnedContainer.hidden = true;
+        pinnedContainer.innerHTML = '';
+      } else {
+        pinnedContainer.hidden = false;
+        pinnedContainer.innerHTML = `
+          <div class="gp-pinned-prompts-label">Pinned prompts</div>
+          <div class="gp-pinned-prompts-grid">
+            ${prompts.slice(0, 12).map((p) => `
+              <button type="button" class="gp-pinned-choice${modalPinnedPromptIds.has(p.id) ? ' selected' : ''}" data-gp-pin-prompt="${escapeAttr(p.id)}" aria-pressed="${modalPinnedPromptIds.has(p.id) ? 'true' : 'false'}">
+                ${escapeHtml(p.title)}
+              </button>
+            `).join('')}
+          </div>
+        `;
+        pinnedContainer.querySelectorAll<HTMLButtonElement>('[data-gp-pin-prompt]').forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.dataset.gpPinPrompt!;
+            if (modalPinnedPromptIds.has(id)) modalPinnedPromptIds.delete(id);
+            else modalPinnedPromptIds.add(id);
+            const active = modalPinnedPromptIds.has(id);
+            btn.classList.toggle('selected', active);
+            btn.setAttribute('aria-pressed', String(active));
+          };
+        });
+      }
+    }
+
     if (input) {
       input.oninput = () => {
         inputDirty = true;
@@ -663,6 +922,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       }
 
       const now = Date.now();
+      const pinnedPromptIds = Array.from(modalPinnedPromptIds);
       const projectData: Project = {
         id: draftId,
         name,
@@ -671,6 +931,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         color: getModalIconColor(),
         useIconPalette: modalSelectedColor === MULTICOLOR || undefined,
         isPinned: modalMode === 'edit' ? modalProject?.isPinned === true : false,
+        ...(pinnedPromptIds.length > 0 ? { pinnedPromptIds } : {}),
         createdAt: modalMode === 'create' ? now : (modalProject?.createdAt || now),
         updatedAt: now,
         sortIndex: modalMode === 'create' ? now : (modalProject?.sortIndex || now)
@@ -741,6 +1002,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         showToast('Could not update project pin. Please try again.');
       },
       onEdit: () => openEditModal(project),
+      onExportMarkdown: () => { void options.onExportFolderChats?.(project.id, 'markdown'); },
+      onExportPdf: () => { void options.onExportFolderChats?.(project.id, 'pdf'); },
       onDelete: () => options.onDeleteProject(project.id)
     });
   }
@@ -779,6 +1042,82 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     sectionMenu.update(currentSyncStatus);
   }
 
+  function openRenameSectionModal() {
+    const currentTitle = currentState?.uiPrefs.sectionTitle?.trim() || 'Projects';
+    const backdrop = document.createElement('div');
+    backdrop.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:2147483646', 'display:flex', 'align-items:center',
+      'justify-content:center', 'background:rgba(0,0,0,0.42)', 'backdrop-filter:blur(2px)',
+      'pointer-events:auto', 'font-family:var(--gp-font, system-ui, sans-serif)'
+    ].join(';');
+    const dark = overlayLayer.closest(':host(.dark)') !== null || document.body.classList.contains('dark-theme') || window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    const card = document.createElement('div');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', 'Rename section');
+    card.style.cssText = [
+      'width:min(360px, calc(100vw - 32px))',
+      `background:${dark ? '#1e1f22' : '#ffffff'}`,
+      `color:${dark ? '#e3e3e3' : '#1f1f1f'}`,
+      `border:1px solid ${dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+      'border-radius:16px', 'padding:18px 20px', 'box-shadow:0 16px 40px rgba(0,0,0,0.28)',
+      'display:flex', 'flex-direction:column', 'gap:12px'
+    ].join(';');
+    card.innerHTML = `
+      <div style="font-size:15px;font-weight:600;">Rename section</div>
+      <input type="text" maxlength="32" value="${escapeAttr(currentTitle)}" placeholder="Projects" aria-label="Section name" style="width:100%;padding:9px 12px;border-radius:10px;border:1px solid ${dark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)'};background:${dark ? '#282a2e' : '#f8f9fa'};color:inherit;font-size:14px;outline:none;box-sizing:border-box;" />
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+        <button type="button" data-gp-rename-action="reset" style="border:none;background:transparent;color:${dark ? '#8ab4f8' : '#1a73e8'};font-size:13px;font-weight:500;cursor:pointer;padding:6px 4px;">Reset to "Projects"</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" data-gp-rename-action="cancel" style="border:none;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:500;cursor:pointer;background:${dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)'};color:inherit;">Cancel</button>
+          <button type="button" data-gp-rename-action="save" style="border:none;border-radius:999px;padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer;background:#1a73e8;color:#fff;">Save</button>
+        </div>
+      </div>
+    `;
+    backdrop.appendChild(card);
+    overlayLayer.appendChild(backdrop);
+
+    const input = card.querySelector<HTMLInputElement>('input')!;
+    input.focus();
+    input.select();
+
+    const closeDialog = () => {
+      backdrop.remove();
+      panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
+    };
+    const submit = async (value: string) => {
+      const trimmed = value.trim().slice(0, 32);
+      closeDialog();
+      try {
+        await options.onRenameSection?.(trimmed);
+        showToast(trimmed ? `Renamed section to "${trimmed}"` : 'Reset section name to "Projects"');
+      } catch {
+        showToast('Could not rename section.');
+      }
+    };
+
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) closeDialog();
+    });
+    card.addEventListener('click', (event) => {
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-gp-rename-action]');
+      if (!btn) return;
+      const act = btn.dataset.gpRenameAction;
+      if (act === 'cancel') closeDialog();
+      else if (act === 'reset') void submit('');
+      else if (act === 'save') void submit(input.value);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void submit(input.value);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDialog();
+      }
+    });
+  }
+
   function openSectionMenu(anchor: HTMLButtonElement, openedByKeyboard = false) {
     sectionMenu.open(anchor, currentSyncStatus, {
       openedByKeyboard,
@@ -808,6 +1147,10 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           : 'Sync failed. Please try again.';
         showToast(message);
       },
+      onRenameSection: () => openRenameSectionModal(),
+      onExportMarkdown: () => options.onExportMarkdown?.(),
+      onExportPdf: () => options.onExportPdf?.(),
+      onOpenShortcuts: () => options.onOpenShortcuts?.(),
       onBackup: () => {
         void handleBackupClick();
       },
@@ -854,7 +1197,11 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   };
 }
 
-function prepareProjectRows(state: RuntimeState) {
+function prepareProjectRows(
+  state: RuntimeState,
+  promptLookup: Map<string, string> = new Map(),
+  selectedChats: Set<string> = new Set()
+) {
   const groups = new Map<string, ChatRef[]>();
   for (const chat of state.chatIndex.values()) {
     if (!chat.projectId) continue;
@@ -868,14 +1215,30 @@ function prepareProjectRows(state: RuntimeState) {
     const pinned = project.isPinned === true;
     const count = group.length;
     const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
-    const chats = state.expandedProjectIds.has(project.id)
+    const isExpanded = state.expandedProjectIds.has(project.id);
+    const pinnedPrompts = isExpanded
+      ? (project.pinnedPromptIds ?? [])
+          .map((id) => ({ id, title: promptLookup.get(id) || '' }))
+          .filter((item) => Boolean(item.title))
+      : [];
+    const chats = isExpanded
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
           const absent = state.nativeChatsReady && !state.nativeConversationIds.has(chat.conversationId);
-          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent };
+          const selected = selectedChats.has(chat.conversationId);
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent, selected };
         })
       : null;
     const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
-    return { project, pinned, count, headerKey, chats, activeIndex, chatKey: chats && JSON.stringify(chats) };
+    return {
+      project,
+      pinned,
+      count,
+      headerKey,
+      chats,
+      pinnedPrompts,
+      activeIndex,
+      chatKey: chats && JSON.stringify([chats, pinnedPrompts])
+    };
   });
 }
 
@@ -891,9 +1254,9 @@ const MISSING_CHAT_TITLE = 'Not in currently loaded history — click to open';
 const MISSING_CHAT_BADGE = '<span class="gp-chat-missing">Missing</span>';
 
 function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
-  const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
+  const items = element.querySelectorAll<HTMLElement>('.gp-project-chats > .gp-chat-row');
   for (const index of [previousIndex, row.activeIndex]) {
-    if (index < 0) continue;
+    if (index < 0 || index >= items.length) continue;
     const item = items[index];
     const active = index === row.activeIndex;
     item.classList.toggle('active', active);
@@ -910,14 +1273,17 @@ function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: 
   }
 }
 
-function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
+function renderChatRows({ project, chats, pinnedPrompts, activeIndex }: ProjectRow): string {
   if (!chats) return '';
-  if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
-  return chats.map((chat, index) => {
+  const promptsBar = pinnedPrompts.length > 0
+    ? `<div class="gp-pinned-prompts-bar">${pinnedPrompts.map((p) => `<button type="button" class="gp-pinned-prompt-chip" data-gp-action="run-pinned-prompt" data-gp-prompt-id="${escapeAttr(p.id)}" title="Run pinned prompt: ${escapeAttr(p.title)}">${renderUiIcon('sparkles', 12)}<span>${escapeHtml(p.title)}</span></button>`).join('')}</div>`
+    : '';
+  if (!chats.length) return `${promptsBar}<div class="gp-chat-empty">No chats yet</div>`;
+  return `${promptsBar}${chats.map((chat, index) => {
     const isActive = index === activeIndex;
     const isMissing = !isActive && chat.absent;
     return `
-      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''} ${chat.selected ? 'selected' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
         <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? `title="${MISSING_CHAT_TITLE}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
           <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
@@ -926,7 +1292,7 @@ function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
         <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
       </div>
     `;
-  }).join('');
+  }).join('')}`;
 }
 
 function updateProjectChats(element: HTMLElement, row: ProjectRow, animate: boolean) {
@@ -958,12 +1324,13 @@ function renderProjectRow(row: ProjectRow): string {
   const isExpanded = row.chats !== null;
   return `
     <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
+      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" draggable="true" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
         <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
         <span class="gp-label">${escapeHtml(project.name)}</span>
         ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
+          <button class="gp-kebab gp-folder-new-chat" data-gp-action="new-chat-in-project" aria-label="New chat in ${escapeAttr(project.name)}" title="New chat in folder">${renderUiIcon('plus', 16)}</button>
           <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
         </span>
       </div>
@@ -1012,8 +1379,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       #gp-panel-root {
         font-family: var(--gp-font);
-        padding-top: 12px;
-        padding-bottom: 0;
+        padding-top: 14px;
+        padding-bottom: 24px;
       }
 
       :host(.dark) {
@@ -1073,6 +1440,11 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         user-select: none;
         border-radius: var(--gp-radius-pill);
         transition: background 0.1s ease;
+      }
+
+      .gp-title > span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .gp-header-menu {
@@ -1516,6 +1888,90 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         color: var(--gp-section);
         font-style: italic;
       }
+      .gp-project-row.gp-project-drop-before {
+        box-shadow: inset 0 2px 0 0 #1a73e8;
+      }
+      .gp-project-row.gp-project-drop-after {
+        box-shadow: inset 0 -2px 0 0 #1a73e8;
+      }
+      .gp-row-trailing {
+        width: auto;
+        min-width: 32px;
+        gap: 0;
+      }
+      .gp-folder-new-chat {
+        width: 26px;
+        height: 26px;
+      }
+      .gp-chat-row.selected {
+        background: color-mix(in srgb, #1a73e8 16%, transparent);
+        color: var(--gp-fg);
+      }
+      .gp-pinned-prompts-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px 8px 6px 8px;
+      }
+      .gp-pinned-prompt-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        padding: 2px 8px;
+        border-radius: var(--gp-radius-pill);
+        border: 1px solid color-mix(in srgb, var(--gp-fg-muted) 25%, transparent);
+        background: var(--gp-bg-hover);
+        color: var(--gp-fg);
+        font-family: var(--gp-font);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .gp-pinned-prompt-chip span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .gp-pinned-prompt-chip:hover {
+        background: var(--gp-bg-active);
+      }
+      .gp-batch-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 6px 8px 4px;
+        padding: 6px 8px;
+        border-radius: 10px;
+        background: var(--gp-bg-active);
+        font-size: 11.5px;
+        color: var(--gp-fg);
+      }
+      .gp-batch-bar[hidden] { display: none; }
+      .gp-batch-count { font-weight: 600; margin-right: auto; }
+      .gp-batch-move-select,
+      .gp-batch-export-select {
+        max-width: 96px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, var(--gp-fg-muted) 30%, transparent);
+        background: transparent;
+        color: var(--gp-fg);
+        font-family: var(--gp-font);
+        font-size: 11px;
+      }
+      .gp-batch-btn {
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 6px;
+        border: none;
+        background: var(--gp-bg-hover);
+        color: var(--gp-fg);
+        font-family: var(--gp-font);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .gp-batch-btn:hover { opacity: 0.85; }
     `;
     shadow.appendChild(style);
   }
@@ -1544,6 +2000,7 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
 export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
   const hasProjects = state.projects.length > 0;
+  const sectionTitle = state.uiPrefs.sectionTitle?.trim() || 'Projects';
   const chevronSvg = renderUiIcon('chevronDown', 13);
   const warningTitle = getSyncWarningTitle(syncStatus);
 
@@ -1551,19 +2008,34 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
     <div class="gp-panel">
       <!-- Header with Chevron and Section Options -->
       <div class="gp-header">
-        <div class="gp-title ${collapsed ? 'collapsed' : ''}" data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
-          <span>Projects</span>
+        <div class="gp-title ${collapsed ? 'collapsed' : ''}" data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}" title="${escapeAttr(sectionTitle)}">
+          <span>${escapeHtml(sectionTitle)}</span>
           <span class="gp-chevron">${chevronSvg}</span>
         </div>
+        <button class="gp-header-menu gp-create" type="button" data-gp-action="open-command-palette" aria-label="Command Palette (Ctrl+K)" title="Search & commands (Ctrl+K)">
+          ${renderUiIcon('search', 16)}
+        </button>
         ${hasProjects ? `
           <button class="gp-header-menu gp-create" type="button" data-gp-action="new-project" aria-label="New Project">
             ${renderUiIcon('plus', 18)}
           </button>
         ` : ''}
-        <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+        <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="${escapeAttr(sectionTitle)} options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
           ${renderUiIcon('moreVertical', 18)}
           <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
         </button>
+      </div>
+
+      <div class="gp-batch-bar" hidden>
+        <span class="gp-batch-count">0 selected</span>
+        <select class="gp-batch-move-select" aria-label="Move selected chats to folder"></select>
+        <select class="gp-batch-export-select" aria-label="Export selected chats">
+          <option value="">Export…</option>
+          <option value="markdown">Markdown (.zip)</option>
+          <option value="pdf">PDF (.pdf)</option>
+        </select>
+        <button type="button" class="gp-batch-btn" data-gp-batch-action="remove">Remove</button>
+        <button type="button" class="gp-batch-btn" data-gp-batch-action="clear" aria-label="Clear selection">×</button>
       </div>
 
       <!-- Collapsible Container -->
@@ -1654,6 +2126,43 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         background: var(--gp-backdrop);
         backdrop-filter: var(--gp-backdrop-blur);
         display: none;
+      }
+      .gp-pinned-prompts-section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .gp-pinned-prompts-section[hidden] { display: none; }
+      .gp-pinned-prompts-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--gp-fg-muted);
+      }
+      .gp-pinned-prompts-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .gp-pinned-choice {
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--gp-control-border);
+        background: var(--gp-surface-sunken);
+        color: var(--gp-fg);
+        font-family: var(--gp-font);
+        font-size: 12px;
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease;
+      }
+      .gp-pinned-choice:hover {
+        background: var(--gp-hover);
+      }
+      .gp-pinned-choice.selected {
+        background: var(--gp-selected);
+        border-color: var(--gp-fg-muted);
+        font-weight: 600;
+      }
+      .gp-modal-backdrop {
         align-items: center;
         justify-content: center;
         pointer-events: auto;
@@ -2433,6 +2942,7 @@ function createModal(layer: HTMLElement, signal: AbortSignal, onClose?: () => vo
           `).join('')}
         </div>
       </div>
+      <div class="gp-pinned-prompts-section" data-gp-pinned-prompts hidden></div>
       </div>
       <div class="gp-modal-actions">
         <button class="gp-tool-button" type="button" data-gp-action="cancel" data-gp-press>Cancel</button>
@@ -2548,6 +3058,8 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     onTogglePin: () => Promise<void>;
     onPinError: (error: unknown) => void;
     onEdit: () => void;
+    onExportMarkdown?: () => void;
+    onExportPdf?: () => void;
     onDelete: () => void;
     onReturnFocus: () => void;
   };
@@ -2578,6 +3090,10 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     menu.innerHTML = `
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="pin">${renderProjectActionIcon(project.isPinned ? 'unpin' : 'pin')}<span>${project.isPinned ? 'Unpin' : 'Pin'}</span></button>
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="edit">${renderProjectActionIcon('edit')}<span>Edit</span></button>
+      <div class="gp-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="export-md">${renderUiIcon('fileDown', 18)}<span>Export folder (.zip)</span></button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="export-pdf">${renderUiIcon('download', 18)}<span>Export folder (.pdf)</span></button>
+      <div class="gp-menu-divider" role="separator"></div>
       <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-menu="delete">${renderProjectActionIcon('delete')}<span>Delete</span></button>
       <div class="gp-menu-confirm-hint" data-gp-menu-confirm-hint hidden>Chats stay in Gemini</div>
     `;
@@ -2649,6 +3165,8 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
       return;
     }
     if (action === 'edit') callbacks.onEdit();
+    else if (action === 'export-md') callbacks.onExportMarkdown?.();
+    else if (action === 'export-pdf') callbacks.onExportPdf?.();
     close();
   });
 
@@ -2698,6 +3216,10 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     onConnectGoogleDrive: () => Promise<void>;
     onDisconnectGoogleDrive: () => Promise<void>;
     onSyncError: (error: unknown) => void;
+    onRenameSection: () => void;
+    onExportMarkdown: () => void;
+    onExportPdf: () => void;
+    onOpenShortcuts: () => void;
     onBackup: () => void;
     onRestore: () => void;
     getIconMotionEnabled: () => boolean;
@@ -2763,6 +3285,22 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
           <span>Disconnect</span>
         </button>
         <div class="gp-menu-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="rename-section">
+          ${renderUiIcon('pencil', 18)}
+          <span>Rename section</span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="export-markdown">
+          ${renderUiIcon('fileDown', 18)}
+          <span>Export chat (.md / .zip)</span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="export-pdf">
+          ${renderUiIcon('download', 18)}
+          <span>Export chat (.pdf)</span>
+        </button>
+        <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="shortcuts">
+          ${renderUiIcon('helpCircle', 18)}
+          <span>Keyboard shortcuts</span>
+        </button>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="backup">
           ${renderUiIcon('download', 18)}
           <span>Backup</span>
@@ -2993,6 +3531,34 @@ function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
       return;
     }
 
+    if (action === 'rename-section') {
+      const cb = callbacks.onRenameSection;
+      close(false);
+      cb();
+      return;
+    }
+
+    if (action === 'export-markdown') {
+      const cb = callbacks.onExportMarkdown;
+      close(true);
+      cb();
+      return;
+    }
+
+    if (action === 'export-pdf') {
+      const cb = callbacks.onExportPdf;
+      close(true);
+      cb();
+      return;
+    }
+
+    if (action === 'shortcuts') {
+      const cb = callbacks.onOpenShortcuts;
+      close(true);
+      cb();
+      return;
+    }
+
     if (action === 'backup') {
       const cb = callbacks.onBackup;
       close(true);
@@ -3056,6 +3622,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
     openedByKeyboard?: boolean;
     onRemove: () => void;
     onMoveToProject: (projectId: string) => void;
+    onExportChat?: (format: 'markdown' | 'pdf') => void;
     onNativeAction: (action: NativeChatAction) => Promise<void>;
   } | null = null;
   let opener: HTMLElement | null = null;
@@ -3083,6 +3650,7 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
       openedByKeyboard?: boolean;
       onRemove: () => void;
       onMoveToProject: (projectId: string) => void;
+      onExportChat?: (format: 'markdown' | 'pdf') => void;
       onNativeAction: (action: NativeChatAction) => Promise<void>;
     }
   ) {
@@ -3134,6 +3702,15 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
           `).join('')}
         </div>
       ` : ''}
+      <div class="gp-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="export-markdown">
+        ${renderUiIcon('fileDown', 18)}
+        <span>Export chat (.md / .zip)</span>
+      </button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="export-pdf">
+        ${renderUiIcon('download', 18)}
+        <span>Export chat (.pdf)</span>
+      </button>
       ${nativeActionsMarkup}
     `;
 
@@ -3274,6 +3851,11 @@ function createChatMenu(layer: HTMLElement, getProjects: () => Project[], signal
         callbacks.onMoveToProject(targetProjectId);
         close(true);
       }
+    } else if (action === 'export-markdown' || action === 'export-pdf') {
+      const format = action === 'export-pdf' ? 'pdf' : 'markdown';
+      const activeCallbacks = callbacks;
+      close(true);
+      activeCallbacks.onExportChat?.(format);
     } else if (action === 'native-share' || action === 'native-rename' || action === 'native-delete') {
       event.stopPropagation();
       const activeCallbacks = callbacks;

@@ -13,9 +13,18 @@ import {
   isSafeId,
   normalizeChatUrl,
   normalizeProjectsState,
+  sanitizeSectionTitle,
   STORAGE_KEY
 } from '../shared/storage';
-import { createSeedData, normalizePromptsData, PROMPTS_KEY, PromptsData } from '../shared/prompts';
+import {
+  createSeedData,
+  normalizePromptsData,
+  PROMPTS_KEY,
+  PromptsData,
+  sanitizePromptCategory,
+  sanitizePromptShortcut,
+  sanitizePromptTags
+} from '../shared/prompts';
 import {
   applyReviewPromptAction,
   isReviewPromptEligible,
@@ -179,23 +188,40 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
     return nextState;
   }
 
+  function sanitizePinnedPromptIds(ids: unknown): string[] | undefined {
+    if (!Array.isArray(ids)) return undefined;
+    const cleaned = Array.from(new Set(ids.filter((id): id is string => isSafeId(id))));
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+
   function buildUpsertProjectState(state: StoredState, project: Project, updatedAt: number): StoredState {
     const exists = state.projects.some((item) => item.id === project.id);
+    const pinnedPromptIds = sanitizePinnedPromptIds(project.pinnedPromptIds);
     const projects = exists
-      ? state.projects.map((item) =>
-          item.id === project.id
-            ? {
-                ...item,
-                name: project.name,
-                icon: project.icon,
-                iconStyle: project.iconStyle ?? item.iconStyle,
-                color: project.color,
-                useIconPalette: project.useIconPalette,
-                updatedAt
-              }
-            : item
-        )
-      : [...state.projects, { ...project, iconStyle: project.iconStyle ?? DEFAULT_PROJECT_ICON_STYLE, updatedAt }];
+      ? state.projects.map((item) => {
+          if (item.id !== project.id) return item;
+          const next: Project = {
+            ...item,
+            name: project.name,
+            icon: project.icon,
+            iconStyle: project.iconStyle ?? item.iconStyle,
+            color: project.color,
+            useIconPalette: project.useIconPalette,
+            updatedAt
+          };
+          if (pinnedPromptIds) next.pinnedPromptIds = pinnedPromptIds;
+          else delete next.pinnedPromptIds;
+          return next;
+        })
+      : [
+          ...state.projects,
+          {
+            ...project,
+            iconStyle: project.iconStyle ?? DEFAULT_PROJECT_ICON_STYLE,
+            ...(pinnedPromptIds ? { pinnedPromptIds } : {}),
+            updatedAt
+          }
+        ];
     return { ...state, projects };
   }
 
@@ -244,11 +270,15 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
   }
 
   function buildUpdateUiPrefsState(state: StoredState, prefs: Partial<StoredState['uiPrefs']>): StoredState {
+    const nextSectionTitle = prefs.sectionTitle !== undefined
+      ? sanitizeSectionTitle(prefs.sectionTitle)
+      : state.uiPrefs.sectionTitle;
     return {
       ...state,
       uiPrefs: {
         projectsCollapsed: prefs.projectsCollapsed ?? state.uiPrefs.projectsCollapsed,
-        iconMotionEnabled: prefs.iconMotionEnabled ?? state.uiPrefs.iconMotionEnabled ?? true
+        iconMotionEnabled: prefs.iconMotionEnabled ?? state.uiPrefs.iconMotionEnabled ?? true,
+        ...(nextSectionTitle ? { sectionTitle: nextSectionTitle } : {})
       }
     };
   }
@@ -357,6 +387,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         if (
           message.type === 'getPrompts' ||
           message.type === 'savePrompt' ||
+          message.type === 'importPrompts' ||
           message.type === 'deletePrompt' ||
           message.type === 'trackPromptUsage'
         ) {
@@ -443,6 +474,49 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         }
         case 'getPrompts':
           return { ok: true, prompts: await getPrompts() };
+        case 'importPrompts': {
+          const current = await getPrompts();
+          const prompts = { ...current.prompts };
+          const existingKeys = new Set(
+            Object.values(prompts).map((p) => `${p.title.trim().toLowerCase()} ${p.content.trim()}`)
+          );
+          let importedCount = 0;
+          const baseNow = clockNow();
+          for (const item of message.prompts || []) {
+            const title = (item.title || '').trim();
+            const content = (item.content || '').trim();
+            if (!title || !content) continue;
+            const dedupeKey = `${title.toLowerCase()} ${content}`;
+            if (existingKeys.has(dedupeKey)) continue;
+            existingKeys.add(dedupeKey);
+            const id = generateId();
+            const updatedAt = await cloudSync.recordPromptAlive(id, baseNow + importedCount);
+            const category = sanitizePromptCategory(item.category);
+            const tags = sanitizePromptTags(item.tags);
+            const shortcut = sanitizePromptShortcut(item.shortcut);
+            prompts[id] = {
+              id,
+              title,
+              content,
+              ...(category ? { category } : {}),
+              ...(tags ? { tags } : {}),
+              ...(item.isFavorite ? { isFavorite: true } : {}),
+              ...(shortcut ? { shortcut } : {}),
+              createdAt: updatedAt,
+              updatedAt,
+              usageCount: 0,
+              lastUsedAt: 0
+            };
+            importedCount += 1;
+          }
+          if (importedCount > 0) {
+            const next = { ...current, prompts };
+            await deps.local.set({ [PROMPTS_KEY]: next });
+            cachedPrompts = next;
+            cloudSync.scheduleImmediatePush();
+          }
+          return { ok: true, importedCount };
+        }
         case 'savePrompt':
         case 'deletePrompt':
         case 'trackPromptUsage': {
@@ -460,10 +534,26 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
             if (message.prompt.id && !existing) return { ok: false, error: 'This prompt was removed in another tab.' };
             const baseNow = existing ? Math.max(now, existing.updatedAt + 1) : now;
             const updatedAt = await cloudSync.recordPromptAlive(id, baseNow);
+            const category = message.prompt.category !== undefined
+              ? sanitizePromptCategory(message.prompt.category)
+              : existing?.category;
+            const tags = message.prompt.tags !== undefined
+              ? sanitizePromptTags(message.prompt.tags)
+              : existing?.tags;
+            const shortcut = message.prompt.shortcut !== undefined
+              ? sanitizePromptShortcut(message.prompt.shortcut)
+              : existing?.shortcut;
+            const isFavorite = message.prompt.isFavorite !== undefined
+              ? (message.prompt.isFavorite ? true : undefined)
+              : existing?.isFavorite;
             prompts[id] = {
               id,
               title,
               content,
+              ...(category ? { category } : {}),
+              ...(tags ? { tags } : {}),
+              ...(isFavorite ? { isFavorite } : {}),
+              ...(shortcut ? { shortcut } : {}),
               updatedAt,
               createdAt: existing?.createdAt ?? updatedAt,
               usageCount: existing?.usageCount ?? 0,
@@ -522,6 +612,31 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };
         }
+        case 'reorderProjects': {
+          const orderMap = new Map<string, number>();
+          if (Array.isArray(message.orderedIds)) {
+            message.orderedIds.forEach((id) => {
+              if (isSafeId(id) && !orderMap.has(id)) orderMap.set(id, orderMap.size);
+            });
+          }
+          let nextSort = orderMap.size;
+          const now = clockNow();
+          let changed = false;
+          const nextProjects = state.projects.map((item) => {
+            const targetIndex = orderMap.get(item.id) ?? nextSort++;
+            if (targetIndex === item.sortIndex) return item;
+            changed = true;
+            return {
+              ...item,
+              sortIndex: targetIndex,
+              updatedAt: Math.max(now, item.updatedAt + 1)
+            };
+          });
+          if (!changed) return { ok: true, state };
+          const nextState = await commitState({ ...state, projects: nextProjects });
+          cloudSync.scheduleImmediatePush();
+          return { ok: true, state: nextState };
+        }
         case 'deleteProject': {
           const target = state.projects.find((item) => item.id === message.projectId);
           const nextState = await commitState(buildDeleteProjectState(state, message.projectId));
@@ -571,6 +686,41 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
               [conversationId]: { ...chat, projectId, updatedAt }
             }
           });
+          if (projectId !== null) await incrementReviewCoreAction();
+          cloudSync.scheduleImmediatePush();
+          return { ok: true, state: nextState };
+        }
+        case 'batchMoveChats': {
+          const { conversationIds, projectId } = message;
+          if (projectId !== null && !state.projects.some((item) => item.id === projectId)) {
+            return { ok: false, error: 'Destination project is unavailable.' };
+          }
+          const uniqueIds = Array.isArray(conversationIds)
+            ? Array.from(new Set(conversationIds.filter((id): id is string => isSafeId(id))))
+            : [];
+          if (uniqueIds.length === 0) return { ok: true, state };
+          const now = clockNow();
+          const nextChatIndex: Record<string, ChatRef> = { ...state.chatIndex };
+          let changed = false;
+          for (const conversationId of uniqueIds) {
+            const existing = nextChatIndex[conversationId];
+            if (!existing) continue;
+            if ((existing.projectId ?? null) === projectId) continue;
+            let updatedAt = now;
+            if (projectId === null) {
+              if (existing.projectId) {
+                updatedAt = Math.max(now, existing.updatedAt);
+                await cloudSync.recordChatUnassigned(conversationId, updatedAt);
+              }
+            } else {
+              const baseNow = Math.max(now, existing.updatedAt + 1);
+              updatedAt = await cloudSync.recordChatAssigned(conversationId, baseNow);
+            }
+            nextChatIndex[conversationId] = { ...existing, projectId, updatedAt };
+            changed = true;
+          }
+          if (!changed) return { ok: true, state };
+          const nextState = await commitState({ ...state, chatIndex: nextChatIndex });
           if (projectId !== null) await incrementReviewCoreAction();
           cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };

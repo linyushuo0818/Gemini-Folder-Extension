@@ -41,6 +41,15 @@ export function normalizeChatUrl(value: unknown, conversationId: string): string
   return undefined;
 }
 
+export const DEFAULT_SECTION_TITLE = 'Projects';
+
+export function sanitizeSectionTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.trim().replace(/\s+/g, ' ').slice(0, 32);
+  if (!cleaned) return undefined;
+  return cleaned;
+}
+
 export function createEmptyState(): StoredState {
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -80,6 +89,10 @@ export function sanitizeProject(
   const validIconStyle = isProjectIconStyle(iconStyle);
   if (strict && iconStyle !== undefined && !validIconStyle) return null;
 
+  const pinnedPromptIds = Array.isArray(candidate.pinnedPromptIds)
+    ? Array.from(new Set(candidate.pinnedPromptIds.filter((id): id is string => isSafeId(id))))
+    : undefined;
+
   const now = Date.now();
   return {
     id: candidate.id,
@@ -89,6 +102,7 @@ export function sanitizeProject(
     color: isProjectColor(candidate.color) ? candidate.color : undefined,
     useIconPalette: candidate.useIconPalette === true || undefined,
     isPinned: candidate.isPinned === true,
+    ...(pinnedPromptIds && pinnedPromptIds.length > 0 ? { pinnedPromptIds } : {}),
     createdAt: typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt) ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : now,
     sortIndex: typeof candidate.sortIndex === 'number' && Number.isFinite(candidate.sortIndex) ? candidate.sortIndex : fallbackIndex
@@ -157,7 +171,10 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
     chatIndex,
     uiPrefs: {
       projectsCollapsed: raw.uiPrefs?.projectsCollapsed === true,
-      iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false
+      iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false,
+      ...(sanitizeSectionTitle(raw.uiPrefs?.sectionTitle)
+        ? { sectionTitle: sanitizeSectionTitle(raw.uiPrefs?.sectionTitle) }
+        : {})
     }
   };
 }

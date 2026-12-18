@@ -18,8 +18,20 @@ import {
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
   RESPONSE_FOLDING_ENABLED_KEY,
+  setAllResponsesFolded,
   setResponseFoldingEnabled
 } from './gemini/responseFolding';
+import {
+  copyCurrentConversationMarkdown,
+  downloadCurrentConversationMarkdown
+} from './gemini/exportMarkdown';
+import { exportCurrentConversationPdf } from './gemini/exportPdf';
+import { BatchExportFormat, runBatchExport } from './gemini/batchExport';
+import {
+  initConversationOutline,
+  isConversationOutlineOpen,
+  toggleConversationOutline
+} from './gemini/conversationOutline';
 import {
   PendingChatMoveOverlay,
   PendingPinOverlay,
@@ -27,7 +39,9 @@ import {
 } from './optimisticState';
 import * as prompts from './prompts';
 import { promptStore } from './prompts/store';
+import { initCommandPalette, isCommandPaletteOpen, openCommandPalette } from './ui/commandPalette';
 import { createProjectsPanel } from './ui/projectsPanel';
+import { openKeyboardShortcutsModal } from './ui/shortcutsModal';
 import { showReviewPromptCard } from './ui/reviewPromptCard';
 import { FEEDBACK_URL, resolveReviewUrl, REVIEW_PROMPT_STORAGE_KEY } from '../shared/reviewPrompt';
 
@@ -110,6 +124,8 @@ let reviewPromptCheckedInSession = false;
 let reviewPromptInFlight = false;
 let closeReviewPromptCard: (() => void) | null = null;
 let responseFoldingEnabled = true;
+let pendingNewChatProject: { projectId: string; expiresAt: number } | null = null;
+const PENDING_NEW_CHAT_TTL_MS = 5 * 60 * 1000;
 
 function applyCommittedState(next: StoredState) {
   committedProjects = next.projects;
@@ -144,12 +160,61 @@ async function bootstrap() {
   installLifecycleRescans();
   runStage('responseFolding', () => initGeminiResponseFolding());
   runStage('prompts', () => prompts.bootstrap());
+  void promptStore.refresh().catch(() => undefined);
+  promptStore.subscribe(() => panel?.render(state));
+  runStage('conversationOutline', () => initConversationOutline({
+    getConversationTitle: () => {
+      const id = getConversationId(window.location.href);
+      return id ? state.chatIndex.get(id)?.title : undefined;
+    },
+    onNotify: (msg) => panel?.showToast(msg)
+  }));
+  runStage('commandPalette', () => initCommandPalette({
+    getProjects: () => state.projects,
+    getChats: () => Array.from(state.chatIndex.values()),
+    getPrompts: () => promptStore.getAll(),
+    onOpenChat: (chat) => {
+      const target = chat.lastUrl || `/app/${chat.conversationId}`;
+      const link = findNativeLinkByConversationId(chat.conversationId);
+      if (link) link.click();
+      else window.location.assign(target);
+    },
+    onSelectProject: (project) => handleToggleProjectExpand(project.id),
+    onNewChatInProject: (project) => handleNewChatInProject(project.id),
+    onInsertPrompt: (prompt) => {
+      if (!prompts.triggerPrompt(prompt)) panel?.showToast('Focus the Gemini input box to insert a prompt');
+    },
+    onCreateProject: () => panel?.openCreateModal(),
+    onExportMarkdown: () => { void handleExportMarkdown(); },
+    onExportPdf: () => { void handleExportPdf(); },
+    onCopyMarkdown: () => { void handleCopyMarkdown(); },
+    onFoldAll: () => {
+      void setAllResponsesFolded(true).then((count) => {
+        panel?.showToast(count > 0 ? `Folded ${count} responses` : 'No foldable responses');
+      });
+    },
+    onExpandAll: () => {
+      void setAllResponsesFolded(false).then((count) => {
+        panel?.showToast(count > 0 ? `Expanded ${count} responses` : 'No responses to expand');
+      });
+    },
+    onToggleOutline: () => toggleConversationOutline(),
+    onOpenPromptLibrary: () => prompts.openPromptLibrary(),
+    onOpenShortcuts: () => openKeyboardShortcutsModal(),
+    isBlocked: () => Boolean(panel?.hasActiveOverlay())
+  }));
   promptStore.onUsage = () => scheduleReviewPromptCheck(2000);
   scheduleReviewPromptCheck(4000);
 }
 
 function isReviewPromptUiBusy(): boolean {
-  return Boolean(panel?.hasActiveOverlay() || prompts.isUiOpen() || document.querySelector('[role="dialog"][aria-modal="true"]'));
+  return Boolean(
+    panel?.hasActiveOverlay() ||
+    prompts.isUiOpen() ||
+    isCommandPaletteOpen() ||
+    isConversationOutlineOpen() ||
+    document.querySelector('[role="dialog"][aria-modal="true"]')
+  );
 }
 
 function scheduleReviewPromptCheck(delayMs = 1500) {
@@ -419,6 +484,29 @@ function syncActiveConversationFromUrl() {
   const nextId = getConversationId(window.location.href);
   if (nextId === state.activeConversationId) return;
   state.activeConversationId = nextId;
+  if (nextId && pendingNewChatProject) {
+    const pending = pendingNewChatProject;
+    if (Date.now() > pending.expiresAt) {
+      pendingNewChatProject = null;
+    } else if (!state.chatIndex.get(nextId)?.projectId && state.projects.some((p) => p.id === pending.projectId)) {
+      pendingNewChatProject = null;
+      const targetProject = state.projects.find((p) => p.id === pending.projectId);
+      const title = (document.title || '').replace(/\s*[-–—|]\s*Google\s*Gemini\s*$/i, '').trim() || 'New chat';
+      void sendMessage({
+        type: 'moveChat',
+        conversationId: nextId,
+        projectId: pending.projectId,
+        metadata: { conversationId: nextId, title, lastUrl: window.location.href }
+      }).then((res) => {
+        if (res.ok && res.state) {
+          applyCommittedState(res.state);
+          applyNativeChatVisibility();
+          panel?.render(state);
+          if (targetProject) panel?.showToast(`Assigned new chat to "${targetProject.name}"`);
+        }
+      }).catch(() => undefined);
+    }
+  }
   panel?.render(state);
 }
 
@@ -476,7 +564,20 @@ function ensurePanel() {
       onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
       canRunNativeChatAction: (conversationId) => hasNativeChatKebab(conversationId, chatsList),
-      onNativeChatAction: handleNativeChatAction
+      onNativeChatAction: handleNativeChatAction,
+      onNewChatInProject: handleNewChatInProject,
+      onReorderProjects: handleReorderProjects,
+      onBatchMoveChats: handleBatchMoveChats,
+      onBatchExportChats: handleBatchExportChats,
+      onExportFolderChats: handleExportFolderChats,
+      onExportChat: (conversationId, format) => { void handleExportSingleChat(conversationId, format); },
+      onRenameSection: handleRenameSection,
+      getAvailablePrompts: () => promptStore.getAll().map((p) => ({ id: p.id, title: p.title })),
+      onRunPinnedPrompt: handleRunPinnedPrompt,
+      onOpenCommandPalette: () => openCommandPalette(),
+      onExportMarkdown: () => { void handleExportMarkdown(); },
+      onExportPdf: () => { void handleExportPdf(); },
+      onOpenShortcuts: () => openKeyboardShortcutsModal()
     });
     panel.setSyncStatus(syncStatus);
     panelHost = host;
@@ -505,7 +606,8 @@ function ensurePanel() {
           if (panel === sourcePanel) showMoveError(error);
         });
       },
-      onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
+      onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId }),
+      onExportChat: (conversationId, format) => { void handleExportSingleChat(conversationId, format); }
     });
     chatMenuOverlayShadow = overlayShadow;
   }
@@ -760,6 +862,150 @@ function handleToggleResponseFolding(enabled: boolean) {
   responseFoldingEnabled = enabled;
   panel?.syncResponseFolding(enabled);
   void setResponseFoldingEnabled(enabled).catch(() => undefined);
+}
+
+function handleNewChatInProject(projectId: string) {
+  const project = state.projects.find((p) => p.id === projectId);
+  if (!project) return;
+  pendingNewChatProject = { projectId, expiresAt: Date.now() + PENDING_NEW_CHAT_TTL_MS };
+  if (!state.expandedProjectIds.has(projectId)) {
+    state.expandedProjectIds.add(projectId);
+    saveExpandedProjectIds(state.expandedProjectIds);
+    panel?.render(state);
+  }
+  panel?.showToast(`New chat will be saved to "${project.name}"`);
+  const nativeNewChat = document.querySelector<HTMLElement>(
+    '[data-test-id="new-chat-button"] a, [data-test-id="new-chat-button"], a[aria-label*="New chat" i], button[aria-label*="New chat" i]'
+  );
+  if (nativeNewChat) {
+    nativeNewChat.click();
+    return;
+  }
+  const accountPrefix = /^(\/u\/\d+)\//.exec(window.location.pathname)?.[1] ?? '';
+  window.location.assign(`${accountPrefix}/app`);
+}
+
+async function handleReorderProjects(orderedIds: string[]) {
+  const beforeStorageSeq = storageSyncSeq;
+  const response = await sendMessage({ type: 'reorderProjects', orderedIds });
+  if (!response.ok) throw new Error(response.error);
+  if (response.state && storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+    panel?.render(state);
+  }
+}
+
+async function handleBatchMoveChats(conversationIds: string[], projectId: string | null) {
+  const beforeStorageSeq = storageSyncSeq;
+  const response = await sendMessage({ type: 'batchMoveChats', conversationIds, projectId });
+  if (!response.ok) throw new Error(response.error);
+  if (response.state && storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+    applyNativeChatVisibility();
+    panel?.render(state);
+  }
+}
+
+function handleRunPinnedPrompt(promptId: string) {
+  const prompt = promptStore.getAll().find((p) => p.id === promptId);
+  if (!prompt) {
+    panel?.showToast('Pinned prompt not found');
+    return;
+  }
+  if (!prompts.triggerPrompt(prompt)) {
+    panel?.showToast('Open a chat input box to insert this prompt');
+  }
+}
+
+async function handleExportMarkdown() {
+  const id = getConversationId(window.location.href);
+  const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
+  const result = await downloadCurrentConversationMarkdown(titleHint);
+  if (result.ok) {
+    const imgNote = result.packagedAsZip && result.imageCount > 0
+      ? ` (${result.imageCount} image${result.imageCount === 1 ? '' : 's'})`
+      : '';
+    panel?.showToast(`Exported ${result.filename}${imgNote}`);
+  } else {
+    panel?.showToast(result.error || 'Export failed');
+  }
+}
+
+async function handleExportPdf() {
+  const id = getConversationId(window.location.href);
+  const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
+  const result = await exportCurrentConversationPdf(titleHint);
+  panel?.showToast(result.ok ? 'Opened PDF print dialog' : (result.error || 'PDF export failed'));
+}
+
+async function handleExportSingleChat(conversationId: string, format: BatchExportFormat) {
+  const currentId = getConversationId(window.location.href);
+  if (currentId && currentId === conversationId) {
+    if (format === 'pdf') await handleExportPdf();
+    else await handleExportMarkdown();
+    return;
+  }
+  await handleBatchExportChats([conversationId], format);
+}
+
+async function handleRenameSection(title: string) {
+  const beforeStorageSeq = storageSyncSeq;
+  const response = await sendMessage({ type: 'updateUiPrefs', prefs: { sectionTitle: title } });
+  if (!response.ok) {
+    throw new Error(response.error || 'Could not update section title.');
+  }
+  if (!response.state) {
+    throw new Error('Could not update section title.');
+  }
+  if (storageSyncSeq === beforeStorageSeq) {
+    applyCommittedState(response.state);
+  }
+}
+
+async function handleBatchExportChats(conversationIds: string[], format: BatchExportFormat) {
+  const targets = conversationIds.map((id) => {
+    const chat = state.chatIndex.get(id);
+    return {
+      conversationId: id,
+      title: chat?.title || `Gemini Chat ${id.slice(0, 8)}`,
+      lastUrl: chat?.lastUrl
+    };
+  });
+  const result = await runBatchExport(targets, format, findNativeLinkByConversationId);
+  if (result.cancelled) {
+    panel?.showToast('Batch export cancelled');
+    return;
+  }
+  if (!result.ok) {
+    panel?.showToast(result.error || 'Batch export failed');
+    return;
+  }
+  const skippedNote = result.skippedCount > 0 ? ` (${result.skippedCount} skipped)` : '';
+  if (format === 'pdf') {
+    panel?.showToast(`Opened PDF export for ${result.exportedCount} chat${result.exportedCount === 1 ? '' : 's'}${skippedNote}`);
+  } else {
+    const imgNote = result.imageCount > 0 ? `, ${result.imageCount} image${result.imageCount === 1 ? '' : 's'}` : '';
+    panel?.showToast(`Exported ${result.exportedCount} chat${result.exportedCount === 1 ? '' : 's'}${imgNote}${skippedNote}`);
+  }
+}
+
+async function handleExportFolderChats(projectId: string, format: BatchExportFormat) {
+  const ids = Array.from(state.chatIndex.values())
+    .filter((c) => c.projectId === projectId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((c) => c.conversationId);
+  if (!ids.length) {
+    panel?.showToast('No chats in this folder to export');
+    return;
+  }
+  await handleBatchExportChats(ids, format);
+}
+
+async function handleCopyMarkdown() {
+  const id = getConversationId(window.location.href);
+  const titleHint = id ? state.chatIndex.get(id)?.title : undefined;
+  const result = await copyCurrentConversationMarkdown(titleHint);
+  panel?.showToast(result.ok ? `Copied ${result.turnCount} messages as Markdown` : (result.error || 'Copy failed'));
 }
 
 async function handleDeleteProject(projectId: string) {

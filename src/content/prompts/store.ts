@@ -1,8 +1,8 @@
-import { PROMPTS_KEY, Prompt, PromptsData } from '../../shared/prompts';
+import { PROMPTS_KEY, Prompt, PromptDraftInput, PromptsData } from '../../shared/prompts';
 import { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import { runtimeSendMessage, webext } from '../../shared/webext';
 
-export type { Prompt } from '../../shared/prompts';
+export type { Prompt, PromptDraftInput } from '../../shared/prompts';
 
 class PromptStore {
   public onUsage?: () => void;
@@ -12,7 +12,7 @@ class PromptStore {
   private revision = 0;
 
   constructor() {
-    webext.storage?.onChanged?.addListener((
+    webext?.storage?.onChanged?.addListener((
       changes: { [key: string]: chrome.storage.StorageChange },
       area: string
     ) => {
@@ -43,12 +43,49 @@ class PromptStore {
     if (!this.cache) return [];
     return Object.values(this.cache.prompts).sort((a, b) => {
       if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
+      const favDiff = Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite));
+      if (favDiff !== 0) return favDiff;
       return b.updatedAt - a.updatedAt;
     });
   }
 
-  public async save(prompt: Pick<Prompt, 'title' | 'content'> & { id?: string }): Promise<void> {
+  public getCategories(): string[] {
+    const set = new Set<string>();
+    for (const p of this.getAll()) {
+      if (p.category) set.add(p.category);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  }
+
+  public async save(prompt: PromptDraftInput): Promise<void> {
     await this.send({ type: 'savePrompt', prompt });
+  }
+
+  public async toggleFavorite(prompt: Prompt): Promise<void> {
+    await this.save({
+      id: prompt.id,
+      title: prompt.title,
+      content: prompt.content,
+      category: prompt.category ?? '',
+      tags: prompt.tags ?? [],
+      shortcut: prompt.shortcut ?? '',
+      isFavorite: !prompt.isFavorite
+    });
+  }
+
+  public async duplicate(prompt: Prompt): Promise<void> {
+    await this.save({
+      title: `${prompt.title} (Copy)`,
+      content: prompt.content,
+      category: prompt.category,
+      tags: prompt.tags,
+      isFavorite: false
+    });
+  }
+
+  public async importPrompts(prompts: PromptDraftInput[]): Promise<number> {
+    const response = await this.send({ type: 'importPrompts', prompts });
+    return response.importedCount ?? 0;
   }
 
   public async delete(id: string): Promise<void> {

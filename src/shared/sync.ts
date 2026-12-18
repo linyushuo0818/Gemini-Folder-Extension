@@ -819,7 +819,8 @@ export function mergeSyncData(
     chatIndex: mergedChatIndex,
     uiPrefs: {
       projectsCollapsed: localState.uiPrefs.projectsCollapsed,
-      iconMotionEnabled: localState.uiPrefs.iconMotionEnabled !== false
+      iconMotionEnabled: localState.uiPrefs.iconMotionEnabled !== false,
+      ...(localState.uiPrefs.sectionTitle ? { sectionTitle: localState.uiPrefs.sectionTitle } : {})
     }
   };
 

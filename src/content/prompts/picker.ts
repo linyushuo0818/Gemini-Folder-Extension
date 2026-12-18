@@ -1,5 +1,18 @@
+import {
+  exportPromptsToJson,
+  extractPromptVariables,
+  filterPrompts,
+  parseImportedPromptsJson,
+  PromptSortMode,
+  sanitizePromptCategory,
+  sanitizePromptShortcut,
+  sanitizePromptTags,
+  sortPrompts
+} from '../../shared/prompts';
 import { Prompt, promptStore } from './store';
-import { captureComposer, ComposerSession, insertPrompt, isCurrentComposer, restoreComposerFocus, tokenizePromptPreview } from './composer';
+import { captureComposer, ComposerSession, getComposerPlainText, insertPrompt, isCurrentComposer, restoreComposerFocus, tokenizePromptPreview } from './composer';
+import { promptForTemplateVariables } from './variableModal';
+import { triggerBrowserDownload } from '../gemini/zipBuilder';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
@@ -7,12 +20,17 @@ import { observeGeminiTheme, resolveGeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const PICKER_ID = 'gp-prompt-picker-root';
+const SUGGESTED_CATEGORIES = ['Coding', 'Writing', 'Research', 'Work', 'Analysis', 'Marketing'];
 
 const ICONS = {
   search: renderUiIcon('search', 18),
   plus: renderUiIcon('plus', 16),
   close: renderUiIcon('x', 20),
-  edit: renderUiIcon('pencilLine', 18)
+  edit: renderUiIcon('pencilLine', 16),
+  copy: renderUiIcon('copy', 15),
+  check: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+  download: renderUiIcon('download', 14),
+  upload: renderUiIcon('rotateCcw', 14)
 };
 
 // 兼顾中英文混排的粗略 token 估算（中日韩字符约 1 token，其余字符约 0.25 token）。
@@ -41,6 +59,11 @@ export class PromptPicker {
   private host: HTMLElement;
   private isOpen = false;
   private searchQuery = '';
+  private activeCategory = 'all';
+  private favoritesOnly = false;
+  private activeTag = '';
+  private sortMode: PromptSortMode = 'recent';
+  private statusBannerTimer: number | null = null;
   private session: ComposerSession | null = null;
   private opener: HTMLElement | null = null;
   private editorOpener: HTMLElement | null = null;
@@ -62,6 +85,10 @@ export class PromptPicker {
   private modalDeleteTimer: number | null = null;
   private modalInitialTitle = '';
   private modalInitialContent = '';
+  private modalInitialCategory = '';
+  private modalInitialTags = '';
+  private modalInitialShortcut = '';
+  private modalInitialFavorite = false;
   private modalDiscardConfirm = false;
   private modalDiscardTimer: number | null = null;
   private modalSaving = false;
@@ -166,6 +193,7 @@ export class PromptPicker {
     this.selectedPromptId = null;
     this.visiblePromptIds = [];
     this.searchQuery = '';
+    this.activeTag = '';
     this.setKeyboardNavigating(false);
     this.hasPointerSample = false;
 
@@ -175,6 +203,11 @@ export class PromptPicker {
     const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
     input.value = '';
     this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
+    const draftBtn = this.shadow.getElementById('btn-from-draft') as HTMLButtonElement | null;
+    if (draftBtn) {
+      const hasDraft = getComposerPlainText(session.composer).trim().length > 0;
+      draftBtn.hidden = !hasDraft;
+    }
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     input.focus({ preventScroll: true });
     this.startPositionTracking();
@@ -182,6 +215,14 @@ export class PromptPicker {
       this.loadError = true;
       if (this.isOpen) this.updateList();
     });
+  }
+
+  public openCreateFromDraft(session: ComposerSession, draftContent?: string) {
+    if (!this.isOpen) {
+      this.open(session, null);
+    }
+    const text = (draftContent ?? getComposerPlainText(session.composer)).trim();
+    this.showModal(undefined, text);
   }
 
   public close(restoreFocus = false) {
@@ -461,13 +502,57 @@ export class PromptPicker {
       .btn-delete.confirming { border-color: var(--gp-danger); }
       .form-status { margin: 0; padding: 0 var(--gp-panel-inset) 12px; font-size: 12px; color: var(--gp-danger); }
       .form-status:empty { display: none; }
-      @media (max-width: 400px) {
+      .search-row { display: flex; align-items: center; gap: 8px; }
+      .search-box { flex: 1; min-width: 0; }
+      .sort-select { height: 36px; padding: 0 10px; border-radius: var(--gp-radius-control); border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg-secondary); font: 12px var(--gp-font-sans); cursor: pointer; flex-shrink: 0; }
+      .sort-select:focus { outline: none; border-color: var(--gp-input-focus-border); }
+      .filter-bar { display: flex; align-items: center; gap: 6px; padding: 6px 0 2px; overflow-x: auto; scrollbar-width: none; }
+      .filter-bar::-webkit-scrollbar { display: none; }
+      .filter-pill { flex-shrink: 0; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--gp-control-border); background: transparent; color: var(--gp-fg-secondary); font: 500 12px var(--gp-font-sans); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: background-color var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition); }
+      .filter-pill:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
+      .filter-pill.active { background: color-mix(in srgb, var(--gp-accent) 16%, transparent); border-color: var(--gp-accent); color: var(--gp-accent); font-weight: 600; }
+      .filter-pill-count { font-size: 10.5px; opacity: 0.78; }
+      .active-tag-bar { display: flex; align-items: center; gap: 6px; padding: 4px 0 0; font-size: 11.5px; color: var(--gp-fg-secondary); }
+      .active-tag-bar[hidden] { display: none; }
+      .active-tag-clear { border: none; background: var(--gp-bg-hover); color: var(--gp-fg); border-radius: 999px; padding: 1px 7px; font-size: 11px; cursor: pointer; }
+      .item-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+      .item-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--gp-bg-hover); color: var(--gp-fg-secondary); line-height: 1.4; }
+      .item-badge-shortcut { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--gp-accent) 14%, transparent); color: var(--gp-accent); font-weight: 600; }
+      .item-badge-tag { cursor: pointer; border: none; font: inherit; font-size: 10.5px; }
+      .item-badge-tag:hover { background: color-mix(in srgb, var(--gp-accent) 16%, transparent); color: var(--gp-accent); }
+      .item-usage { font-size: 10.5px; color: var(--gp-fg-tertiary); margin-left: auto; }
+      .item-action-btn.fav-active { color: #f59e0b; opacity: 1; }
+      .item-star-pin { color: #f59e0b; margin-right: 4px; font-size: 12px; }
+      .picker-status-banner { padding: 6px 14px; font-size: 12px; color: var(--gp-accent); background: color-mix(in srgb, var(--gp-accent) 10%, transparent); border-top: 1px solid var(--gp-border); }
+      .picker-status-banner[hidden] { display: none; }
+      .footer-tools { display: flex; align-items: center; gap: 4px; }
+      .footer-tool-btn { height: 28px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--gp-control-border); background: transparent; color: var(--gp-fg-secondary); font: 500 11.5px var(--gp-font-sans); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+      .footer-tool-btn:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
+      .footer-tool-btn[hidden] { display: none; }
+      .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .form-fav-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--gp-fg-secondary); cursor: pointer; user-select: none; }
+      .form-fav-toggle input { width: 15px; height: 15px; accent-color: var(--gp-accent); }
+      @media (max-width: 440px) {
         .library-heading { flex-wrap: wrap; gap: 4px 12px; }
         .footer-buttons { flex-wrap: wrap; }
+        .form-row-2 { grid-template-columns: 1fr; }
       }
       @media (hover: none) { .item-actions { opacity: 1; pointer-events: auto; } }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     `;
+  }
+
+  private showStatusBanner(msg: string) {
+    const el = this.shadow.getElementById('picker-status-banner');
+    if (el) {
+      el.textContent = msg;
+      el.hidden = !msg;
+    }
+    if (this.statusBannerTimer !== null) window.clearTimeout(this.statusBannerTimer);
+    this.statusBannerTimer = window.setTimeout(() => {
+      if (el) el.hidden = true;
+      this.statusBannerTimer = null;
+    }, 2800);
   }
 
   private render() {
@@ -475,19 +560,37 @@ export class PromptPicker {
       <style>${this.getStyles()}</style>
       <div class="picker" role="dialog" aria-label="Prompt Library">
         <div class="header">
-          <div class="library-heading"><h2 class="library-title">Prompt Library</h2><span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span></div>
+          <div class="library-heading">
+            <h2 class="library-title">Prompt Library</h2>
+            <span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span>
+          </div>
           <div class="search-row">
             <div class="search-box">
               <span class="search-icon">${ICONS.search}</span>
-              <input class="search-input" type="text" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
+              <input class="search-input" type="text" placeholder="Search title, /shortcut, #tag, or text…" aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
               <button class="search-clear" type="button" aria-label="Clear search" hidden>${ICONS.close}</button>
             </div>
+            <select class="sort-select" id="prompt-sort" aria-label="Sort prompts">
+              <option value="recent">Recent</option>
+              <option value="favorites">Favorites</option>
+              <option value="most-used">Most used</option>
+              <option value="az">A–Z</option>
+              <option value="newest">Newest</option>
+            </select>
           </div>
+          <div class="filter-bar" id="filter-bar" role="tablist" aria-label="Filter by category"></div>
+          <div class="active-tag-bar" id="active-tag-bar" hidden></div>
         </div>
         <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
+        <div class="picker-status-banner" id="picker-status-banner" role="status" hidden></div>
         <div class="footer-action">
           <div class="footer-buttons">
-            <span class="footer-hint">${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'Type / or ⌥/ · ⌘↵ keep open' : 'Type / or Alt+/ · Ctrl+↵ keep open'}</span>
+            <div class="footer-tools">
+              <button type="button" class="footer-tool-btn" id="btn-export-prompts" title="Export prompts as JSON">${ICONS.download}<span>Export</span></button>
+              <button type="button" class="footer-tool-btn" id="btn-import-prompts" title="Import prompts from JSON">${ICONS.upload}<span>Import</span></button>
+              <button type="button" class="footer-tool-btn" id="btn-from-draft" title="Save current Gemini input as a prompt" hidden>${ICONS.plus}<span>From draft</span></button>
+              <input type="file" id="prompt-import-input" accept="application/json,.json" hidden />
+            </div>
             <div class="primary-cluster">
               <button class="btn-orb btn-new" data-gp-press id="btn-primary-action" title="New Prompt">
                 ${ICONS.plus}<span>New Prompt</span>
@@ -513,11 +616,53 @@ export class PromptPicker {
       this.updateList();
       input.focus();
     });
+    const sortSelect = this.shadow.getElementById('prompt-sort') as HTMLSelectElement | null;
+    sortSelect?.addEventListener('change', () => {
+      this.sortMode = (sortSelect.value as PromptSortMode) || 'recent';
+      this.updateList();
+    });
     const header = this.shadow.querySelector('.header');
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
 
     this.shadow.getElementById('btn-primary-action')?.addEventListener('click', () => {
       this.showModal();
+    });
+    this.shadow.getElementById('btn-from-draft')?.addEventListener('click', () => {
+      const draft = this.session ? getComposerPlainText(this.session.composer).trim() : '';
+      this.showModal(undefined, draft);
+    });
+    this.shadow.getElementById('btn-export-prompts')?.addEventListener('click', () => {
+      const all = promptStore.getAll();
+      if (!all.length) {
+        this.showStatusBanner('No prompts to export.');
+        return;
+      }
+      const json = exportPromptsToJson(all);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerBrowserDownload(new Blob([json], { type: 'application/json;charset=utf-8' }), `gemini-prompts-${stamp}.json`);
+      this.showStatusBanner(`Exported ${all.length} prompt${all.length === 1 ? '' : 's'} as JSON`);
+    });
+    const importInput = this.shadow.getElementById('prompt-import-input') as HTMLInputElement | null;
+    this.shadow.getElementById('btn-import-prompts')?.addEventListener('click', () => {
+      if (!importInput) return;
+      importInput.value = '';
+      importInput.click();
+    });
+    importInput?.addEventListener('change', async () => {
+      const file = importInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = parseImportedPromptsJson(text);
+        if (!parsed.length) {
+          this.showStatusBanner('No valid prompts found in file.');
+          return;
+        }
+        const imported = await promptStore.importPrompts(parsed);
+        this.showStatusBanner(imported > 0 ? `Imported ${imported} prompt${imported === 1 ? '' : 's'}` : 'All prompts in file already exist');
+      } catch (err) {
+        this.showStatusBanner(err instanceof Error ? err.message : 'Could not import prompts');
+      }
     });
     const list = this.shadow.getElementById('list-container');
     list?.addEventListener('scroll', () => this.syncListScrollFade(list), { passive: true });
@@ -544,11 +689,16 @@ export class PromptPicker {
     list.toggleAttribute('data-gp-fade-bottom', hasMoreBelow);
   }
 
-  private showModal(prompt?: Prompt) {
+  private showModal(prompt?: Prompt, draftContent?: string) {
     this.editorOpener = this.shadow.activeElement as HTMLElement | null;
     this.editingPrompt = prompt || null;
+    const initialContent = prompt?.content ?? draftContent ?? '';
     this.modalInitialTitle = prompt?.title || '';
-    this.modalInitialContent = prompt?.content || '';
+    this.modalInitialContent = initialContent;
+    this.modalInitialCategory = prompt?.category || '';
+    this.modalInitialTags = (prompt?.tags || []).join(', ');
+    this.modalInitialShortcut = prompt?.shortcut || '';
+    this.modalInitialFavorite = Boolean(prompt?.isFavorite);
     this.modalSessionId += 1;
     this.modalSaving = false;
     this.resetDiscardConfirm();
@@ -557,8 +707,13 @@ export class PromptPicker {
       window.clearTimeout(this.modalDeleteTimer);
       this.modalDeleteTimer = null;
     }
-    const safeTitle = this.escapeHtml(prompt?.title || '');
-    const safeContent = this.escapeHtml(prompt?.content || '');
+    const safeTitle = this.escapeHtml(this.modalInitialTitle);
+    const safeContent = this.escapeHtml(initialContent);
+    const safeCategory = this.escapeHtml(this.modalInitialCategory);
+    const safeTags = this.escapeHtml(this.modalInitialTags);
+    const safeShortcut = this.escapeHtml(this.modalInitialShortcut);
+    const allCategories = Array.from(new Set([...SUGGESTED_CATEGORIES, ...promptStore.getCategories()]));
+    const datalistOptions = allCategories.map((c) => `<option value="${this.escapeHtml(c)}"></option>`).join('');
 
     const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
     this.shadow.querySelector('.picker')?.setAttribute('inert', '');
@@ -573,13 +728,32 @@ export class PromptPicker {
             <label class="form-label" for="prompt-title">Name</label>
             <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="e.g. Code Review" value="${safeTitle}" />
           </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="prompt-category">Category</label>
+              <input class="form-input" id="prompt-category" list="gp-category-list" type="text" placeholder="e.g. Coding, Writing" value="${safeCategory}" />
+              <datalist id="gp-category-list">${datalistOptions}</datalist>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="prompt-shortcut">Slash Shortcut</label>
+              <input class="form-input" id="prompt-shortcut" type="text" placeholder="e.g. review (for /review)" value="${safeShortcut}" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="prompt-tags">Tags (comma-separated)</label>
+            <input class="form-input" id="prompt-tags" type="text" placeholder="e.g. typescript, debug, email" value="${safeTags}" />
+          </div>
+          <label class="form-fav-toggle">
+            <input type="checkbox" id="prompt-favorite" ${this.modalInitialFavorite ? 'checked' : ''} />
+            <span>★ Pin to Favorites</span>
+          </label>
           <div class="form-group content-group">
             <div class="content-label">
               <label class="form-label" for="prompt-content">Prompt Content</label>
               <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
             </div>
             <textarea class="form-textarea" id="prompt-content" placeholder="Enter your prompt template...">${safeContent}</textarea>
-            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders to auto-select them on insert.</div>
+            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders for interactive fill-in prompts on insert.</div>
           </div>
         </div>
         <p class="form-status" id="form-status" role="alert"></p>
@@ -603,7 +777,10 @@ export class PromptPicker {
     const saveBtn = overlay.querySelector('#modal-save') as HTMLButtonElement | null;
     const updateContentMeta = () => {
       if (tokenEstimateEl) {
-        tokenEstimateEl.textContent = `~${estimateTokens(contentInput?.value || '')} tokens`;
+        const val = contentInput?.value || '';
+        const vars = extractPromptVariables(val);
+        const varNote = vars.length > 0 ? ` · ${vars.length} var${vars.length === 1 ? '' : 's'}` : '';
+        tokenEstimateEl.textContent = `~${estimateTokens(val)} tokens${varNote}`;
       }
     };
     const updateSaveEnabled = () => {
@@ -700,7 +877,18 @@ export class PromptPicker {
   private hasUnsavedModalDraft(): boolean {
     const title = (this.shadow.getElementById('prompt-title') as HTMLInputElement | null)?.value ?? '';
     const content = (this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null)?.value ?? '';
-    return title !== this.modalInitialTitle || content !== this.modalInitialContent;
+    const category = (this.shadow.getElementById('prompt-category') as HTMLInputElement | null)?.value ?? '';
+    const tags = (this.shadow.getElementById('prompt-tags') as HTMLInputElement | null)?.value ?? '';
+    const shortcut = (this.shadow.getElementById('prompt-shortcut') as HTMLInputElement | null)?.value ?? '';
+    const isFav = (this.shadow.getElementById('prompt-favorite') as HTMLInputElement | null)?.checked ?? false;
+    return (
+      title !== this.modalInitialTitle ||
+      content !== this.modalInitialContent ||
+      category !== this.modalInitialCategory ||
+      tags !== this.modalInitialTags ||
+      shortcut !== this.modalInitialShortcut ||
+      isFav !== this.modalInitialFavorite
+    );
   }
 
   private resetDiscardConfirm(clearMessage = false) {
@@ -788,8 +976,16 @@ export class PromptPicker {
     if (this.modalSaving) return;
     const titleInput = this.shadow.getElementById('prompt-title') as HTMLInputElement | null;
     const contentInput = this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null;
+    const categoryInput = this.shadow.getElementById('prompt-category') as HTMLInputElement | null;
+    const tagsInput = this.shadow.getElementById('prompt-tags') as HTMLInputElement | null;
+    const shortcutInput = this.shadow.getElementById('prompt-shortcut') as HTMLInputElement | null;
+    const favoriteInput = this.shadow.getElementById('prompt-favorite') as HTMLInputElement | null;
     const title = titleInput?.value.trim() ?? '';
     const content = contentInput?.value.trim() ?? '';
+    const category = sanitizePromptCategory(categoryInput?.value ?? '');
+    const tags = sanitizePromptTags(tagsInput?.value ?? '');
+    const shortcut = sanitizePromptShortcut(shortcutInput?.value ?? '');
+    const isFavorite = Boolean(favoriteInput?.checked);
     const status = this.shadow.getElementById('form-status');
 
     if (this.shadow.querySelector<HTMLButtonElement>('#modal-save')?.disabled) return;
@@ -807,7 +1003,11 @@ export class PromptPicker {
       await promptStore.save({
         id: this.editingPrompt?.id,
         title,
-        content
+        content,
+        category: category ?? '',
+        tags: tags ?? [],
+        shortcut: shortcut ?? '',
+        isFavorite
       });
       if (this.modalSessionId !== sessionId) return;
       this.setModalBusy(false);
@@ -860,15 +1060,86 @@ export class PromptPicker {
     void this.onSelect(prompt, keepOpen);
   }
 
+  private renderFilterBar(allPrompts: Prompt[]) {
+    const bar = this.shadow.getElementById('filter-bar');
+    if (!bar) return;
+    bar.replaceChildren();
+
+    const favCount = allPrompts.filter((p) => p.isFavorite).length;
+    const catCounts = new Map<string, number>();
+    for (const p of allPrompts) {
+      if (p.category) catCounts.set(p.category, (catCounts.get(p.category) ?? 0) + 1);
+    }
+    const categories = Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+    const makePill = (label: string, count: number, active: boolean, onClick: () => void) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `filter-pill${active ? ' active' : ''}`;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(active));
+      btn.innerHTML = `<span>${this.escapeHtml(label)}</span><span class="filter-pill-count">${count}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClick();
+      });
+      bar.appendChild(btn);
+    };
+
+    makePill('All', allPrompts.length, !this.favoritesOnly && this.activeCategory === 'all', () => {
+      this.favoritesOnly = false;
+      this.activeCategory = 'all';
+      this.updateList();
+    });
+
+    if (favCount > 0 || this.favoritesOnly) {
+      makePill('★ Favorites', favCount, this.favoritesOnly, () => {
+        this.favoritesOnly = !this.favoritesOnly;
+        if (this.favoritesOnly) this.activeCategory = 'all';
+        this.updateList();
+      });
+    }
+
+    for (const [cat, count] of categories) {
+      const lower = cat.toLowerCase();
+      makePill(cat, count, !this.favoritesOnly && this.activeCategory === lower, () => {
+        this.favoritesOnly = false;
+        this.activeCategory = this.activeCategory === lower ? 'all' : lower;
+        this.updateList();
+      });
+    }
+
+    const tagBar = this.shadow.getElementById('active-tag-bar');
+    if (tagBar) {
+      if (this.activeTag) {
+        tagBar.hidden = false;
+        tagBar.innerHTML = `<span>Filtered by tag <strong>#${this.escapeHtml(this.activeTag)}</strong></span><button type="button" class="active-tag-clear">Clear ×</button>`;
+        tagBar.querySelector('.active-tag-clear')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.activeTag = '';
+          this.updateList();
+        });
+      } else {
+        tagBar.hidden = true;
+        tagBar.replaceChildren();
+      }
+    }
+  }
+
   private updateList() {
     const list = this.shadow.getElementById('list-container');
     if (!list) return;
 
     const allPrompts = promptStore.getAll();
-    const displayPrompts = allPrompts.filter((p) =>
-      p.title.toLowerCase().includes(this.searchQuery) ||
-      p.content.toLowerCase().includes(this.searchQuery)
-    );
+    this.renderFilterBar(allPrompts);
+
+    const filtered = filterPrompts(allPrompts, {
+      query: this.searchQuery,
+      category: this.activeCategory,
+      favoritesOnly: this.favoritesOnly,
+      tag: this.activeTag
+    });
+    const displayPrompts = sortPrompts(filtered, this.sortMode);
 
     const focused = this.shadow.activeElement as HTMLElement | null;
     const focusedId = focused?.closest<HTMLElement>('.item')?.dataset.id;
@@ -881,8 +1152,9 @@ export class PromptPicker {
     if (displayPrompts.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-box';
+      const hasActiveFilter = Boolean(this.searchQuery || this.favoritesOnly || this.activeCategory !== 'all' || this.activeTag);
       empty.textContent = this.loadError ? 'Could not load prompts. Reopen to try again.'
-        : this.searchQuery ? 'No matching prompts' : 'Your library is empty. Add your first prompt.';
+        : hasActiveFilter ? 'No matching prompts' : 'Your library is empty. Add your first prompt.';
       if (this.loadError) empty.setAttribute('role', 'status');
       list.appendChild(empty);
       this.selectedPromptId = null;
@@ -930,7 +1202,13 @@ export class PromptPicker {
       head.className = 'item-head';
       const title = document.createElement('div');
       title.className = 'item-title';
-      title.textContent = prompt.title;
+      if (prompt.isFavorite) {
+        const star = document.createElement('span');
+        star.className = 'item-star-pin';
+        star.textContent = '★';
+        title.appendChild(star);
+      }
+      title.appendChild(document.createTextNode(prompt.title));
       head.appendChild(title);
 
       const preview = document.createElement('div');
@@ -948,6 +1226,46 @@ export class PromptPicker {
       content.appendChild(head);
       content.appendChild(preview);
 
+      const hasMeta = Boolean(prompt.shortcut || prompt.category || prompt.tags?.length || prompt.usageCount > 0);
+      if (hasMeta) {
+        const metaRow = document.createElement('div');
+        metaRow.className = 'item-meta-row';
+        if (prompt.shortcut) {
+          const badge = document.createElement('span');
+          badge.className = 'item-badge item-badge-shortcut';
+          badge.textContent = `/${prompt.shortcut}`;
+          metaRow.appendChild(badge);
+        }
+        if (prompt.category) {
+          const badge = document.createElement('span');
+          badge.className = 'item-badge';
+          badge.textContent = prompt.category;
+          metaRow.appendChild(badge);
+        }
+        if (prompt.tags?.length) {
+          for (const tag of prompt.tags.slice(0, 3)) {
+            const tagBtn = document.createElement('button');
+            tagBtn.type = 'button';
+            tagBtn.className = 'item-badge item-badge-tag';
+            tagBtn.textContent = `#${tag}`;
+            tagBtn.title = `Filter by #${tag}`;
+            tagBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.activeTag = this.activeTag === tag ? '' : tag;
+              this.updateList();
+            });
+            metaRow.appendChild(tagBtn);
+          }
+        }
+        if (prompt.usageCount > 0) {
+          const usage = document.createElement('span');
+          usage.className = 'item-usage';
+          usage.textContent = `${prompt.usageCount}×`;
+          metaRow.appendChild(usage);
+        }
+        content.appendChild(metaRow);
+      }
+
       const insertButton = document.createElement('button');
       insertButton.type = 'button';
       insertButton.className = 'item-insert';
@@ -957,6 +1275,51 @@ export class PromptPicker {
 
       const actions = document.createElement('div');
       actions.className = 'item-actions';
+
+      const favBtn = document.createElement('button');
+      favBtn.className = `item-action-btn${prompt.isFavorite ? ' fav-active' : ''}`;
+      favBtn.dataset.action = 'favorite';
+      favBtn.dataset.id = prompt.id;
+      favBtn.title = prompt.isFavorite ? 'Remove from favorites' : 'Pin to favorites';
+      favBtn.setAttribute('aria-label', favBtn.title);
+      favBtn.type = 'button';
+      favBtn.textContent = prompt.isFavorite ? '★' : '☆';
+      favBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void promptStore.toggleFavorite(prompt);
+      });
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'item-action-btn';
+      copyBtn.dataset.action = 'copy';
+      copyBtn.dataset.id = prompt.id;
+      copyBtn.title = 'Copy prompt';
+      copyBtn.setAttribute('aria-label', `Copy ${prompt.title}`);
+      copyBtn.type = 'button';
+      copyBtn.innerHTML = ICONS.copy;
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void navigator.clipboard?.writeText(prompt.content).then(() => {
+          copyBtn.innerHTML = ICONS.check;
+          this.showStatusBanner(`Copied "${prompt.title}"`);
+          window.setTimeout(() => { copyBtn.innerHTML = ICONS.copy; }, 1400);
+        });
+      });
+
+      const dupBtn = document.createElement('button');
+      dupBtn.className = 'item-action-btn';
+      dupBtn.dataset.action = 'duplicate';
+      dupBtn.dataset.id = prompt.id;
+      dupBtn.title = 'Duplicate prompt';
+      dupBtn.setAttribute('aria-label', `Duplicate ${prompt.title}`);
+      dupBtn.type = 'button';
+      dupBtn.innerHTML = ICONS.plus;
+      dupBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void promptStore.duplicate(prompt).then(() => {
+          this.showStatusBanner(`Duplicated "${prompt.title}"`);
+        });
+      });
 
       const editBtn = document.createElement('button');
       editBtn.className = 'item-action-btn';
@@ -971,12 +1334,12 @@ export class PromptPicker {
         this.showModal(prompt);
       });
 
-      actions.appendChild(editBtn);
+      actions.append(favBtn, copyBtn, dupBtn, editBtn);
       item.appendChild(actions);
 
       item.addEventListener('click', (e) => {
         const target = e.target as HTMLElement;
-        if (target.closest('.item-actions')) return;
+        if (target.closest('.item-actions') || target.closest('.item-badge-tag')) return;
         this.selectedPromptId = prompt.id;
         void this.onSelect(prompt, false);
       });
@@ -1006,16 +1369,24 @@ export class PromptPicker {
     }
   }
 
-  private onSelect(prompt: Prompt, keepOpen: boolean) {
+  private async onSelect(prompt: Prompt, keepOpen: boolean) {
     if (!this.session || this.isEditing()) return;
-    if (!insertPrompt(this.session, prompt.content)) {
+    const session = this.session;
+    let textToInsert = prompt.content;
+    if (extractPromptVariables(prompt.content).length > 0) {
+      if (!keepOpen) this.close();
+      const filled = await promptForTemplateVariables(prompt.title, prompt.content);
+      if (filled === null) return;
+      textToInsert = filled;
+    }
+    if (!insertPrompt(session, textToInsert)) {
       this.close();
       return;
     }
     void promptStore.trackUsage(prompt.id).catch((error) =>
       console.warn('[Gemini Projects] Could not record prompt usage', error));
     if (keepOpen) {
-      this.session = captureComposer(this.session.composer);
+      this.session = captureComposer(session.composer);
       this.searchQuery = '';
       const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
       input.value = '';

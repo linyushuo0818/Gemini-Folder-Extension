@@ -1,4 +1,4 @@
-import type { Prompt, PromptsData } from './prompts';
+import type { Prompt, PromptDraftInput, PromptsData } from './prompts';
 import type { CloudSyncStatus } from './sync';
 
 export const PROJECT_ICONS = [
@@ -44,6 +44,7 @@ export interface Project {
   color?: string;
   useIconPalette?: true;
   isPinned?: boolean;
+  pinnedPromptIds?: string[];
   createdAt: number;
   updatedAt: number;
   sortIndex: number;
@@ -67,6 +68,7 @@ export const DEFAULT_PROJECT_ICON_STYLE: ProjectIconStyle = 'duotone';
 export interface UiPrefs {
   projectsCollapsed: boolean;
   iconMotionEnabled?: boolean;
+  sectionTitle?: string;
 }
 
 export interface StoredState {
@@ -99,6 +101,7 @@ export type BackgroundRequest =
   | { type: 'getState' }
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
+  | { type: 'reorderProjects'; orderedIds: string[] }
   | { type: 'deleteProject'; projectId: string }
   | {
       type: 'moveChat';
@@ -107,10 +110,12 @@ export type BackgroundRequest =
       metadata?: NativeChatMetadata;
       expectedCurrentProjectId?: string | null;
     }
+  | { type: 'batchMoveChats'; conversationIds: string[]; projectId: string | null }
   | { type: 'upsertChatRefs'; chats: NativeChatMetadata[] }
   | { type: 'updateUiPrefs'; prefs: Partial<UiPrefs> }
   | { type: 'getPrompts' }
-  | { type: 'savePrompt'; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
+  | { type: 'savePrompt'; prompt: PromptDraftInput }
+  | { type: 'importPrompts'; prompts: PromptDraftInput[] }
   | { type: 'deletePrompt' | 'trackPromptUsage'; id: string }
   | { type: 'restoreBackup'; data: unknown }
   | { type: 'getSyncStatus' }
@@ -130,5 +135,6 @@ export type BackgroundResponse =
       warning?: string;
       conflict?: boolean;
       foldedKeys?: string[];
+      importedCount?: number;
     }
   | { ok: false; error: string; syncStatus?: CloudSyncStatus };

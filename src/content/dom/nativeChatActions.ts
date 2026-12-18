@@ -14,8 +14,8 @@ const CLOSING_MENU_CLEANUP_MS = 600;
 const DELETE_CONFIRM_WATCH_MS = 60_000;
 
 const DELETE_CONFIRM_TEST_IDS = ['confirm-button', 'delete-confirm-button', 'confirm-delete-button'];
-const DELETE_CONFIRM_TEXT_TOKENS = ['delete', '删除', '刪除', '削除', '삭제'];
-const CANCEL_TEXT_TOKENS = ['cancel', '取消', 'キャンセル', '취소', 'close', '关闭', '關閉'];
+const DELETE_CONFIRM_TEXT_TOKENS = ['delete', 'excluir', 'apagar', 'eliminar', 'löschen', 'elimina', 'supprimer', '删除', '刪除', '削除', '삭제', 'xóa'];
+const CANCEL_TEXT_TOKENS = ['cancel', 'cancelar', 'abbrechen', 'annulla', 'annuler', '取消', 'キャンセル', '취소', 'hủy', 'close', 'fechar', '关闭', '關閉'];
 
 const ACTION_SPECS: Record<NativeChatAction, {
   testIds: string[];
@@ -25,17 +25,17 @@ const ACTION_SPECS: Record<NativeChatAction, {
   share: {
     testIds: ['share-button'],
     iconNames: ['share_2', 'share', 'ios_share'],
-    textTokens: ['share conversation', 'share', '分享', '共享']
+    textTokens: ['share conversation', 'share', 'compartilhar', 'compartir', 'teilen', 'condividi', 'partager', '分享', '共享', '共有', '공유', 'chia sẻ']
   },
   rename: {
     testIds: ['rename-button'],
     iconNames: ['edit', 'drive_file_rename_outline'],
-    textTokens: ['rename', '重命名', '重新命名', '名前を変更', '이름 변경']
+    textTokens: ['rename', 'renomear', 'cambiar nombre', 'renombrar', 'umbenennen', 'rinomina', 'renommer', '重命名', '重新命名', '名前を変更', '이름 변경', '이름 바꾸기', 'đổi tên']
   },
   delete: {
     testIds: ['delete-button'],
     iconNames: ['delete', 'delete_outline'],
-    textTokens: ['delete', '删除', '刪除', '削除', '삭제']
+    textTokens: ['delete', 'excluir', 'apagar', 'eliminar', 'löschen', 'elimina', 'supprimer', '删除', '刪除', '削除', '삭제', 'xóa']
   }
 };
 
