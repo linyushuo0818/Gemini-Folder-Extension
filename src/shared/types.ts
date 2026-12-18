@@ -44,6 +44,7 @@ export interface Project {
   color?: string;
   useIconPalette?: true;
   isPinned?: boolean;
+  pinnedPromptIds?: string[];
   createdAt: number;
   updatedAt: number;
   sortIndex: number;
@@ -99,6 +100,7 @@ export type BackgroundRequest =
   | { type: 'getState' }
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
+  | { type: 'reorderProjects'; orderedIds: string[] }
   | { type: 'deleteProject'; projectId: string }
   | {
       type: 'moveChat';
@@ -107,6 +109,7 @@ export type BackgroundRequest =
       metadata?: NativeChatMetadata;
       expectedCurrentProjectId?: string | null;
     }
+  | { type: 'batchMoveChats'; conversationIds: string[]; projectId: string | null }
   | { type: 'upsertChatRefs'; chats: NativeChatMetadata[] }
   | { type: 'updateUiPrefs'; prefs: Partial<UiPrefs> }
   | { type: 'getPrompts' }

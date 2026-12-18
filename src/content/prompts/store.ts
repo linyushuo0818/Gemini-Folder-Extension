@@ -12,7 +12,7 @@ class PromptStore {
   private revision = 0;
 
   constructor() {
-    webext.storage?.onChanged?.addListener((
+    webext?.storage?.onChanged?.addListener((
       changes: { [key: string]: chrome.storage.StorageChange },
       area: string
     ) => {

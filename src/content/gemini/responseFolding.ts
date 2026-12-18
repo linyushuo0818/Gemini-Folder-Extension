@@ -144,6 +144,50 @@ export async function setResponseFoldingEnabled(enabled: boolean): Promise<void>
   }
 }
 
+export function getResponseFoldingCounts(): { total: number; folded: number } {
+  if (!runtime.active || runtime.tripped) return { total: 0, folded: 0 };
+  const candidates = collectCandidates().filter((candidate) => isFoldable(candidate.content));
+  let folded = 0;
+  for (const candidate of candidates) {
+    if (runtime.foldState.has(candidate.key) || candidate.content.classList.contains(COLLAPSED_CLASS)) {
+      folded += 1;
+    }
+  }
+  return { total: candidates.length, folded };
+}
+
+export async function setAllResponsesFolded(folded: boolean): Promise<number> {
+  if (runtime.tripped) return 0;
+  if (!runtime.active && folded) {
+    await setResponseFoldingEnabled(true);
+  }
+  if (!runtime.active) return 0;
+
+  const candidates = collectCandidates().filter((candidate) => isFoldable(candidate.content));
+  let changed = 0;
+  for (const candidate of candidates) {
+    const isCurrentlyCollapsed = runtime.foldState.has(candidate.key) || candidate.content.classList.contains(COLLAPSED_CLASS);
+    if (isCurrentlyCollapsed === folded) continue;
+    changed += 1;
+    if (folded) {
+      rememberFoldedKey(candidate.key);
+      runtime.pendingDeletes.delete(candidate.key);
+      runtime.pendingAdds.add(candidate.key);
+    } else {
+      runtime.foldState.delete(candidate.key);
+      runtime.pendingAdds.delete(candidate.key);
+      runtime.pendingDeletes.add(candidate.key);
+    }
+    const isTall = !folded && candidate.content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT;
+    const controls = ensureFoldControls(candidate.root);
+    applyCollapsedState(candidate.content, controls, folded, isTall);
+  }
+  if (changed > 0) {
+    schedulePersist();
+  }
+  return candidates.length;
+}
+
 export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}): void {
   if (runtime.initialized || runtime.tripped) {
     return;

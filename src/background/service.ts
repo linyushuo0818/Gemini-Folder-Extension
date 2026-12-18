@@ -179,23 +179,40 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
     return nextState;
   }
 
+  function sanitizePinnedPromptIds(ids: unknown): string[] | undefined {
+    if (!Array.isArray(ids)) return undefined;
+    const cleaned = Array.from(new Set(ids.filter((id): id is string => isSafeId(id))));
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+
   function buildUpsertProjectState(state: StoredState, project: Project, updatedAt: number): StoredState {
     const exists = state.projects.some((item) => item.id === project.id);
+    const pinnedPromptIds = sanitizePinnedPromptIds(project.pinnedPromptIds);
     const projects = exists
-      ? state.projects.map((item) =>
-          item.id === project.id
-            ? {
-                ...item,
-                name: project.name,
-                icon: project.icon,
-                iconStyle: project.iconStyle ?? item.iconStyle,
-                color: project.color,
-                useIconPalette: project.useIconPalette,
-                updatedAt
-              }
-            : item
-        )
-      : [...state.projects, { ...project, iconStyle: project.iconStyle ?? DEFAULT_PROJECT_ICON_STYLE, updatedAt }];
+      ? state.projects.map((item) => {
+          if (item.id !== project.id) return item;
+          const next: Project = {
+            ...item,
+            name: project.name,
+            icon: project.icon,
+            iconStyle: project.iconStyle ?? item.iconStyle,
+            color: project.color,
+            useIconPalette: project.useIconPalette,
+            updatedAt
+          };
+          if (pinnedPromptIds) next.pinnedPromptIds = pinnedPromptIds;
+          else delete next.pinnedPromptIds;
+          return next;
+        })
+      : [
+          ...state.projects,
+          {
+            ...project,
+            iconStyle: project.iconStyle ?? DEFAULT_PROJECT_ICON_STYLE,
+            ...(pinnedPromptIds ? { pinnedPromptIds } : {}),
+            updatedAt
+          }
+        ];
     return { ...state, projects };
   }
 
@@ -522,6 +539,31 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
           cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };
         }
+        case 'reorderProjects': {
+          const orderMap = new Map<string, number>();
+          if (Array.isArray(message.orderedIds)) {
+            message.orderedIds.forEach((id) => {
+              if (isSafeId(id) && !orderMap.has(id)) orderMap.set(id, orderMap.size);
+            });
+          }
+          let nextSort = orderMap.size;
+          const now = clockNow();
+          let changed = false;
+          const nextProjects = state.projects.map((item) => {
+            const targetIndex = orderMap.get(item.id) ?? nextSort++;
+            if (targetIndex === item.sortIndex) return item;
+            changed = true;
+            return {
+              ...item,
+              sortIndex: targetIndex,
+              updatedAt: Math.max(now, item.updatedAt + 1)
+            };
+          });
+          if (!changed) return { ok: true, state };
+          const nextState = await commitState({ ...state, projects: nextProjects });
+          cloudSync.scheduleImmediatePush();
+          return { ok: true, state: nextState };
+        }
         case 'deleteProject': {
           const target = state.projects.find((item) => item.id === message.projectId);
           const nextState = await commitState(buildDeleteProjectState(state, message.projectId));
@@ -571,6 +613,41 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
               [conversationId]: { ...chat, projectId, updatedAt }
             }
           });
+          if (projectId !== null) await incrementReviewCoreAction();
+          cloudSync.scheduleImmediatePush();
+          return { ok: true, state: nextState };
+        }
+        case 'batchMoveChats': {
+          const { conversationIds, projectId } = message;
+          if (projectId !== null && !state.projects.some((item) => item.id === projectId)) {
+            return { ok: false, error: 'Destination project is unavailable.' };
+          }
+          const uniqueIds = Array.isArray(conversationIds)
+            ? Array.from(new Set(conversationIds.filter((id): id is string => isSafeId(id))))
+            : [];
+          if (uniqueIds.length === 0) return { ok: true, state };
+          const now = clockNow();
+          const nextChatIndex: Record<string, ChatRef> = { ...state.chatIndex };
+          let changed = false;
+          for (const conversationId of uniqueIds) {
+            const existing = nextChatIndex[conversationId];
+            if (!existing) continue;
+            if ((existing.projectId ?? null) === projectId) continue;
+            let updatedAt = now;
+            if (projectId === null) {
+              if (existing.projectId) {
+                updatedAt = Math.max(now, existing.updatedAt);
+                await cloudSync.recordChatUnassigned(conversationId, updatedAt);
+              }
+            } else {
+              const baseNow = Math.max(now, existing.updatedAt + 1);
+              updatedAt = await cloudSync.recordChatAssigned(conversationId, baseNow);
+            }
+            nextChatIndex[conversationId] = { ...existing, projectId, updatedAt };
+            changed = true;
+          }
+          if (!changed) return { ok: true, state };
+          const nextState = await commitState({ ...state, chatIndex: nextChatIndex });
           if (projectId !== null) await incrementReviewCoreAction();
           cloudSync.scheduleImmediatePush();
           return { ok: true, state: nextState };

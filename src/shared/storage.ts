@@ -80,6 +80,10 @@ export function sanitizeProject(
   const validIconStyle = isProjectIconStyle(iconStyle);
   if (strict && iconStyle !== undefined && !validIconStyle) return null;
 
+  const pinnedPromptIds = Array.isArray(candidate.pinnedPromptIds)
+    ? Array.from(new Set(candidate.pinnedPromptIds.filter((id): id is string => isSafeId(id))))
+    : undefined;
+
   const now = Date.now();
   return {
     id: candidate.id,
@@ -89,6 +93,7 @@ export function sanitizeProject(
     color: isProjectColor(candidate.color) ? candidate.color : undefined,
     useIconPalette: candidate.useIconPalette === true || undefined,
     isPinned: candidate.isPinned === true,
+    ...(pinnedPromptIds && pinnedPromptIds.length > 0 ? { pinnedPromptIds } : {}),
     createdAt: typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt) ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : now,
     sortIndex: typeof candidate.sortIndex === 'number' && Number.isFinite(candidate.sortIndex) ? candidate.sortIndex : fallbackIndex
