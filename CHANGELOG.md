@@ -2,6 +2,11 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.1.9
+
+- Fixed drag-and-drop failing after the first chat and foldered chats being falsely marked `MISSING` on non-English / non-Chinese Gemini Base UI sidebars (such as Korean, Japanese, and European locales): updated the conversation-list fallback to resolve the lowest common ancestor of all native `/app/<id>` links (excluding `#gemini-projects-host`), stepped out of single-row `[data-test-id="conversation"]` wrappers on single-chat accounts, and added `new-chat-button` sidebar detection for empty accounts.
+- Hardened native chat three-dot menu recognition and delete-item anchoring to prefer language-independent `data-test-id` attributes and exact Material icon names (`share_2`, `push_pin` / `keep`, `edit`, `delete`) across all locales while excluding extension-injected menu items.
+
 ## v3.1.8
 
 - Fixed **Share**, **Rename**, and **Delete** inside Project chat menus showing `Action unavailable right now. Please try again.` on Gemini's Base UI sidebar: temporarily restores an out-of-flow invisible layout box (`position: fixed; opacity: 0; pointer-events: none`) for hidden native chat rows during proxy clicks so Base UI menus no longer self-dismiss on `display: none` triggers, and prevents reused open portals from being rejected by stale closing attributes on rapid repeated actions.
