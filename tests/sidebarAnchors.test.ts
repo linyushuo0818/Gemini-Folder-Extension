@@ -1,0 +1,351 @@
+import test, { afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  findChatRowElement,
+  findChatsListContainer,
+  findChatsSection,
+  findSidebarRoot,
+  getConversationId,
+  injectProjectsSection
+} from '../src/content/dom/anchors';
+
+const GEMINI_ORIGIN = 'https://gemini.google.com';
+const PROJECTS_HOST_ID = 'gemini-projects-host';
+
+class FixtureElement {
+  readonly tagName: string;
+  readonly children: FixtureElement[] = [];
+  readonly style: Record<string, string> = {};
+  readonly dataset: Record<string, string> = {};
+  parentElement: FixtureElement | null = null;
+  shadowRoot: { innerHTML: string } | null = null;
+
+  constructor(
+    tagName: string,
+    private readonly attributes: Record<string, string> = {},
+    private readonly text = ''
+  ) {
+    this.tagName = tagName.toUpperCase();
+    for (const [name, value] of Object.entries(attributes)) {
+      if (name.startsWith('data-')) {
+        const key = name.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+        this.dataset[key] = value;
+      }
+    }
+  }
+
+  get id() {
+    return this.getAttribute('id') ?? '';
+  }
+
+  set id(value: string) {
+    this.attributes.id = value;
+  }
+
+  get lang() {
+    return this.getAttribute('lang') ?? '';
+  }
+
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join('');
+  }
+
+  get previousElementSibling() {
+    const siblings = this.parentElement?.children;
+    return siblings?.[siblings.indexOf(this) - 1] ?? null;
+  }
+
+  get nextElementSibling() {
+    const siblings = this.parentElement?.children;
+    return siblings?.[siblings.indexOf(this) + 1] ?? null;
+  }
+
+  get classList() {
+    return { contains: (name: string) => this.matches(`.${name}`) };
+  }
+
+  getAttribute(name: string) {
+    return this.attributes[name] ?? null;
+  }
+
+  attachShadow() {
+    this.shadowRoot = { innerHTML: '' };
+    return this.shadowRoot;
+  }
+
+  contains(node: FixtureElement): boolean {
+    return node === this || this.children.some((child) => child.contains(node));
+  }
+
+  matches(selectors: string): boolean {
+    return selectors.split(',').some((selector) => {
+      const parts = selector.trim().split(/\s+/);
+      const compound = parts.pop()!;
+      const match = /^([\w*-]+)?(?:#([\w-]+))?(?:\.([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(compound);
+      assert.ok(match, `Unsupported fixture selector ${compound}`);
+      const [, tag, id, className, attribute, value] = match;
+      if (tag && tag !== '*' && this.tagName.toLowerCase() !== tag) return false;
+      if (id && this.id !== id) return false;
+      if (className && !this.getAttribute('class')?.split(/\s+/).includes(className)) return false;
+      if (attribute && (value === undefined ? this.getAttribute(attribute) === null : this.getAttribute(attribute) !== value)) {
+        return false;
+      }
+      return parts.length === 0 || Boolean(this.parentElement?.closest(parts.join(' ')));
+    });
+  }
+
+  closest(selector: string): FixtureElement | null {
+    return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
+  }
+
+  querySelector(selector: string) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  querySelectorAll(selector: string): FixtureElement[] {
+    const matches: FixtureElement[] = [];
+    for (const child of this.children) {
+      if (child.matches(selector)) matches.push(child);
+      matches.push(...child.querySelectorAll(selector));
+    }
+    return matches;
+  }
+
+  appendChild(child: FixtureElement) {
+    return this.insertBefore(child, null);
+  }
+
+  insertBefore(child: FixtureElement, reference: FixtureElement | null) {
+    assert.ok(!reference || reference.parentElement === this);
+    if (child === reference) return child;
+    const previousParent = child.parentElement;
+    if (previousParent) previousParent.children.splice(previousParent.children.indexOf(child), 1);
+    const index = reference ? this.children.indexOf(reference) : this.children.length;
+    this.children.splice(index, 0, child);
+    child.parentElement = this;
+    return child;
+  }
+
+  getBoundingClientRect() {
+    return { left: 0, top: 0, bottom: 32, width: 240, height: 32 };
+  }
+}
+
+class FixtureAnchor extends FixtureElement {
+  constructor(attributes: Record<string, string>, text: string) {
+    super('a', attributes, text);
+  }
+
+  get href() {
+    const href = this.getAttribute('href');
+    return href === null ? '' : new URL(href, GEMINI_ORIGIN).href;
+  }
+}
+
+function addElement(parent: FixtureElement, tag: string, attributes: Record<string, string> = {}, text = '') {
+  const element = tag === 'a' ? new FixtureAnchor(attributes, text) : new FixtureElement(tag, attributes, text);
+  return parent.appendChild(element);
+}
+
+const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+
+afterEach(() => {
+  for (const [name, descriptor] of originalGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
+  originalGlobals.clear();
+});
+
+function createDocument(lang: string) {
+  const documentElement = new FixtureElement('html', { lang });
+  const body = addElement(documentElement, 'body');
+  const globals = {
+    document: {
+      documentElement,
+      body,
+      createElement: (tag: string) => new FixtureElement(tag),
+      getElementById: (id: string) => documentElement.querySelector(`#${id}`),
+      querySelectorAll: (selector: string) => documentElement.querySelectorAll(selector)
+    },
+    window: {
+      location: { origin: GEMINI_ORIGIN },
+      innerHeight: 900,
+      getComputedStyle: (element: FixtureElement) => element.style
+    },
+    navigator: { language: lang, languages: [lang] },
+    HTMLElement: FixtureElement,
+    HTMLAnchorElement: FixtureAnchor
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    originalGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  return body;
+}
+
+const baseUiLabels = {
+  ko: { navigation: '탐색', heading: '전체', history: '최근 채팅', newChat: '새 채팅' },
+  en: { navigation: 'Navigation', heading: 'All', history: 'Recent chats', newChat: 'New chat' },
+  zh: { navigation: '导航', heading: '全部', history: '最近聊天', newChat: '新对话' }
+};
+
+function createBaseSidebar(lang: keyof typeof baseUiLabels, chatCount: number, newChatTag = 'a') {
+  const labels = baseUiLabels[lang];
+  const sideNav = addElement(createDocument(lang), 'div', { 'data-test-id': 'side-nav' });
+  const sidebar = addElement(sideNav, 'nav', { 'aria-label': labels.navigation });
+  const newChatAttributes: Record<string, string> = { 'data-test-id': 'new-chat-button' };
+  if (newChatTag === 'a') newChatAttributes.href = '/app';
+  addElement(sidebar, newChatTag, newChatAttributes, labels.newChat);
+  const section = addElement(sidebar, 'section');
+  const heading = addElement(section, 'h2', {}, labels.heading);
+  const list = addElement(section, 'nav', { 'aria-label': labels.history });
+  const rows = Array.from({ length: chatCount }, (_, index) => {
+    const id = `chat-${index + 1}`;
+    const row = addElement(list, 'div', { 'data-test-id': 'conversation' });
+    const link = addElement(row, 'a', { href: `/app/${id}` }, `Conversation ${index + 1}`);
+    return { id, row, link };
+  });
+  return { sidebar, section, heading, list, rows };
+}
+
+function assertChatRows(chatsList: HTMLElement, rows: ReturnType<typeof createBaseSidebar>['rows']) {
+  for (const { row, link } of rows) {
+    assert.ok(chatsList.contains(row as unknown as HTMLElement));
+    assert.equal(findChatRowElement(link as unknown as HTMLElement, chatsList), row);
+  }
+  assert.deepEqual(
+    Array.from(chatsList.querySelectorAll<HTMLAnchorElement>('a[href]'), (link) => getConversationId(link)),
+    rows.map(({ id }) => id)
+  );
+}
+
+test('Korean Base UI resolves the full chat list and inserts Projects before the chat section', () => {
+  const { sidebar, section, list, rows } = createBaseSidebar('ko', 3);
+  const root = findSidebarRoot();
+  assert.equal(root, sidebar);
+  assert.ok(root);
+  const chatsSection = findChatsSection(root);
+  assert.equal(chatsSection, list);
+  const chatsList = findChatsListContainer(chatsSection);
+  assert.equal(chatsList, list);
+  assert.ok(chatsList);
+  assertChatRows(chatsList, rows);
+
+  const { host } = injectProjectsSection(root, chatsSection);
+  assert.equal(host.id, PROJECTS_HOST_ID);
+  assert.equal(host.parentElement, sidebar);
+  assert.equal(host.nextElementSibling, section);
+  assert.equal(section.previousElementSibling, host);
+});
+
+test('Korean Base UI returns the list around a single conversation row', () => {
+  const { list, rows } = createBaseSidebar('ko', 1);
+  const root = findSidebarRoot();
+  assert.ok(root);
+  const chatsSection = findChatsSection(root);
+  assert.equal(chatsSection, list);
+  const chatsList = findChatsListContainer(chatsSection);
+  assert.equal(chatsList, list);
+  assert.ok(chatsList);
+  assertChatRows(chatsList, rows);
+});
+
+test('Korean Base UI returns the list when one row contains multiple conversation anchors', () => {
+  const { list, rows } = createBaseSidebar('ko', 1);
+  addElement(rows[0].row, 'a', { href: '/app/chat-1' }, 'Open conversation');
+  const root = findSidebarRoot();
+  assert.ok(root);
+  const chatsSection = findChatsSection(root);
+  assert.equal(chatsSection, list);
+  assert.equal(findChatsListContainer(chatsSection), list);
+});
+
+for (const tag of ['a', 'button']) {
+  test(`Korean Base UI locates an empty sidebar by its new-chat ${tag}`, () => {
+    const { sidebar, section } = createBaseSidebar('ko', 0, tag);
+    const root = findSidebarRoot();
+    assert.equal(root, sidebar);
+    assert.ok(root);
+    const chatsSection = findChatsSection(root);
+    assert.equal(chatsSection, null);
+    assert.equal(findChatsListContainer(chatsSection), null);
+    const { host } = injectProjectsSection(root, chatsSection);
+    assert.equal(host.parentElement, sidebar);
+    assert.equal(host.previousElementSibling, section);
+  });
+}
+
+test('Projects light-DOM links do not contribute to native chat anchors', () => {
+  const { sidebar, section, heading, list } = createBaseSidebar('ko', 3);
+  const projects = addElement(sidebar, 'div', { id: PROJECTS_HOST_ID });
+  sidebar.insertBefore(projects, section);
+  addElement(projects, 'a', { href: '/app/project-chat' }, 'Assigned conversation');
+  const root = findSidebarRoot();
+  assert.ok(root);
+  const chatsSection = findChatsSection(root);
+  assert.equal(chatsSection, list);
+  assert.equal(findChatsListContainer(chatsSection), list);
+
+  section.insertBefore(projects, list);
+  assert.equal(findChatsListContainer(heading as unknown as HTMLElement), list);
+});
+
+test('Korean Base UI resolves native rows with third-party bulk-delete controls', () => {
+  const { section, list, rows } = createBaseSidebar('ko', 3);
+  const toolbar = new FixtureElement('div', { role: 'toolbar' });
+  section.insertBefore(toolbar, list);
+  addElement(toolbar, 'button', {}, '선택 항목 삭제');
+  const checkboxes = rows.map(({ row }) => {
+    const checkbox = new FixtureElement('input', { type: 'checkbox' });
+    row.insertBefore(checkbox, row.children[0]);
+    addElement(row, 'button', {}, '삭제');
+    return checkbox;
+  });
+
+  const root = findSidebarRoot();
+  assert.ok(root);
+  const chatsList = findChatsListContainer(findChatsSection(root));
+  assert.equal(chatsList, list);
+  assert.ok(chatsList);
+  assertChatRows(chatsList, rows);
+  for (const [index, checkbox] of checkboxes.entries()) {
+    assert.equal(findChatRowElement(checkbox as unknown as HTMLElement, chatsList), rows[index].row);
+  }
+});
+
+for (const lang of ['en', 'zh'] as const) {
+  test(`Base UI resolves the ${baseUiLabels[lang].heading} heading and chat list`, () => {
+    const { sidebar, heading, list, rows } = createBaseSidebar(lang, 3);
+    const root = findSidebarRoot();
+    assert.equal(root, sidebar);
+    assert.ok(root);
+    const chatsSection = findChatsSection(root);
+    assert.equal(chatsSection, heading);
+    const chatsList = findChatsListContainer(chatsSection);
+    assert.equal(chatsList, list);
+    assert.ok(chatsList);
+    assertChatRows(chatsList, rows);
+  });
+}
+
+test('Legacy Angular resolves .chat-history and inserts Projects in the scroller', () => {
+  const sidebar = addElement(createDocument('ko'), 'bard-sidenav');
+  const scroller = addElement(sidebar, 'infinite-scroller');
+  const history = addElement(scroller, 'div', { class: 'chat-history' });
+  const row = addElement(history, 'gem-nav-list-item');
+  const link = addElement(row, 'a', { href: '/app/legacy-chat' }, 'Legacy conversation');
+  addElement(scroller, 'div', { class: 'bottom-gradient-container' });
+
+  const root = findSidebarRoot();
+  assert.equal(root, sidebar);
+  assert.ok(root);
+  const chatsSection = findChatsSection(root);
+  assert.equal(chatsSection, history);
+  const chatsList = findChatsListContainer(chatsSection);
+  assert.equal(chatsList, history);
+  assert.equal(findChatRowElement(link as unknown as HTMLElement, chatsList), row);
+  const { host } = injectProjectsSection(root, chatsSection);
+  assert.equal(host.parentElement, scroller);
+  assert.equal(host.nextElementSibling, history);
+});

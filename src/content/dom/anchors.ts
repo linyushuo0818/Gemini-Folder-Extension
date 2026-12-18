@@ -1,5 +1,6 @@
 ﻿const PROJECTS_HOST_ID = 'gemini-projects-host';
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
+const CONVERSATION_ROW_SELECTOR = 'gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li';
 const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems', 'Notebooks'];
 const CHATS_SECTION_LABELS_EN = ['Chats', 'Recent', 'Recents', 'Recent chats', 'All'];
 const SIDEBAR_LANDMARK_LABELS_EN = ['New chat', 'Search chats', 'Gems', 'Notebooks', 'Recents', 'Library'];
@@ -81,16 +82,18 @@ function isGeminiSidebarRoot(element: HTMLElement): boolean {
   return tag === 'bard-sidenav' || ariaLabel === 'side navigation';
 }
 
-function hasConversationLinks(root: ParentNode): boolean {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).some((link) =>
-    Boolean(getConversationId(link.href))
+function collectNativeConversationLinks(root: ParentNode): HTMLAnchorElement[] {
+  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
+    !link.closest('#' + PROJECTS_HOST_ID) && Boolean(getConversationId(link.href))
   );
 }
 
+function hasConversationLinks(root: ParentNode): boolean {
+  return collectNativeConversationLinks(root).length > 0;
+}
+
 function countConversationLinks(root: ParentNode): number {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-    Boolean(getConversationId(link.href))
-  ).length;
+  return collectNativeConversationLinks(root).length;
 }
 
 function getElementPath(element: Element): string {
@@ -123,7 +126,11 @@ export function findSidebarRoot(): HTMLElement | null {
 
   for (const candidate of candidates) {
     const text = candidate.textContent || '';
-    if ((includesAnyLabel(text, gemLabels) && includesAnyLabel(text, chatLabels)) || hasConversationLinks(candidate)) {
+    if (
+      (includesAnyLabel(text, gemLabels) && includesAnyLabel(text, chatLabels)) ||
+      hasConversationLinks(candidate) ||
+      candidate.querySelector('a[data-test-id="new-chat-button"], button[data-test-id="new-chat-button"]')
+    ) {
       return candidate;
     }
   }
@@ -299,32 +306,45 @@ export function findChatsListContainer(chatsHeader: HTMLElement | null): HTMLEle
 }
 
 function findFirstConversationList(root: ParentNode): HTMLElement | null {
-  const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-    Boolean(getConversationId(link.href))
-  );
+  const links = collectNativeConversationLinks(root);
   if (!links.length) {
     return null;
   }
 
-  let current: HTMLElement | null = links[0].parentElement;
-  while (current && current !== document.body) {
-    const parent = current.parentElement;
-    if (!parent) {
-      break;
+  const firstLink = links[0];
+  const stopBoundary = root instanceof HTMLElement ? root : document.body;
+  if (links.length === 1) {
+    const row = (firstLink.closest(CONVERSATION_ROW_SELECTOR) as HTMLElement | null) ?? firstLink.parentElement;
+    if (!row || row === stopBoundary || row === document.body) {
+      return firstLink.parentElement;
     }
-    const currentCount = Array.from(current.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-      Boolean(getConversationId(link.href))
-    ).length;
-    const parentCount = Array.from(parent.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-      Boolean(getConversationId(link.href))
-    ).length;
-    if (parentCount !== currentCount || isGeminiSidebarRoot(parent)) {
-      return current;
+
+    const parent = row.parentElement;
+    if (parent && parent !== document.body && parent !== stopBoundary && !isGeminiSidebarRoot(parent)) {
+      return parent;
     }
-    current = parent;
+    return row;
   }
 
-  return links[0].parentElement;
+  let candidate = firstLink.parentElement;
+  while (candidate && candidate !== document.body) {
+    if (links.every((link) => candidate!.contains(link))) {
+      const parent = candidate.parentElement;
+      if (
+        candidate.matches(CONVERSATION_ROW_SELECTOR) &&
+        parent && parent !== document.body && parent !== stopBoundary && !isGeminiSidebarRoot(parent)
+      ) {
+        return parent;
+      }
+      return candidate;
+    }
+    if (candidate === stopBoundary || isGeminiSidebarRoot(candidate)) {
+      return candidate;
+    }
+    candidate = candidate.parentElement;
+  }
+
+  return firstLink.parentElement;
 }
 
 function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
@@ -646,7 +666,7 @@ export function getConversationIdFromChatRow(row: Element | null): string | null
 export function findChatRowElement(target: Element | null, listRoot?: HTMLElement | null): HTMLElement | null {
   if (!target) return null;
 
-  const directListItem = target.closest('gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li') as HTMLElement | null;
+  const directListItem = target.closest<HTMLElement>(CONVERSATION_ROW_SELECTOR);
   if (directListItem) {
     return directListItem;
   }
