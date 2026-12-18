@@ -18,10 +18,11 @@ import { UI_FONT_STACK } from '../ui/typography';
 import { resolveGeminiTheme } from '../ui/theme';
 
 const MENU_ITEM_ATTR = 'data-gp-item';
-const MENU_TOKENS = ['share conversation', 'share', 'pin', 'rename', 'delete', '分享', '置顶', '重命名', '删除'];
-const PIN_ACTION_TOKENS = ['pin', '置顶', '置頂', '固定'];
-const RENAME_ACTION_TOKENS = ['rename', '重命名', '重新命名'];
-const DELETE_ACTION_TOKENS = ['delete', '删除', '刪除'];
+const PIN_ACTION_TOKENS = ['pin', 'unpin', 'fixar', 'desafixar', 'fijar', 'desfijar', 'anpinnen', 'anheften', 'fissa', 'épingler', '置顶', '置頂', '固定', 'ピン', '고정', 'ghim'];
+const RENAME_ACTION_TOKENS = ['rename', 'renomear', 'cambiar nombre', 'renombrar', 'umbenennen', 'rinomina', 'renommer', '重命名', '重新命名', '名前を変更', '이름 변경', '이름 바꾸기', 'đổi tên'];
+const DELETE_ACTION_TOKENS = ['delete', 'excluir', 'apagar', 'eliminar', 'löschen', 'elimina', 'supprimer', '删除', '刪除', '削除', '삭제', 'xóa'];
+const SHARE_ACTION_TOKENS = ['share conversation', 'share', 'compartilhar', 'compartir', 'teilen', 'condividi', 'partager', '分享', '共享', '共有', '공유', 'chia sẻ'];
+const MENU_TOKENS = [...SHARE_ACTION_TOKENS, ...PIN_ACTION_TOKENS, ...RENAME_ACTION_TOKENS, ...DELETE_ACTION_TOKENS];
 
 interface ChatMenuEnhancerOptions {
   overlayShadow: ShadowRoot;
@@ -1388,6 +1389,8 @@ function findMenuListContainer(menuRoot: HTMLElement): { container: HTMLElement;
   // 优先只匹配真实交互菜单项，避免先命中包含所有子文本的外层包裹容器 div.mat-mdc-menu-content。
   const actionItems = Array.from(menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"], button'));
   const isDeleteNode = (el: HTMLElement) => {
+    const testId = (el.getAttribute('data-test-id') || '').toLowerCase();
+    if (testId === 'delete-button') return true;
     const text = (el.textContent || '').trim().toLowerCase();
     return text.length > 0 && text.length <= 32 && DELETE_ACTION_TOKENS.some((token) => text.includes(token));
   };

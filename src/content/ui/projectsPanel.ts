@@ -1352,8 +1352,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-fg: #1f1f1f;
         --gp-fg-muted: #5f6368;
         --gp-section: rgba(0, 0, 0, 0.54);
-        --gp-section-bg: rgba(31, 31, 31, 0.032);
-        --gp-section-border: rgba(31, 31, 31, 0.09);
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
 
@@ -1368,8 +1366,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       #gp-panel-root {
         font-family: var(--gp-font);
-        padding-top: 8px;
-        padding-bottom: 6px;
+        padding-top: 14px;
+        padding-bottom: 24px;
       }
 
       :host(.dark) {
@@ -1377,8 +1375,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-tooltip-text: #1f1f1f;
         --gp-fg-muted: #bdc1c6;
         --gp-section: rgba(255, 255, 255, 0.62);
-        --gp-section-bg: rgba(255, 255, 255, 0.042);
-        --gp-section-border: rgba(255, 255, 255, 0.09);
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
       }
@@ -1391,11 +1387,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         display: flex;
         flex-direction: column;
         gap: var(--gp-spacing-row);
-        background: var(--gp-section-bg);
-        border: 1px solid var(--gp-section-border);
-        border-radius: 16px;
-        margin: 0 8px 10px;
-        padding: 6px 4px 8px;
+        background: transparent;
+        padding: 0;
         pointer-events: auto;
       }
 
@@ -1426,7 +1419,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         justify-content: flex-start;
         gap: 4px;
         margin: 0;
-        padding: 0 8px 0 12px;
+        padding: 0 8px 0 16px;
         height: 32px;
         color: inherit;
         white-space: nowrap;
