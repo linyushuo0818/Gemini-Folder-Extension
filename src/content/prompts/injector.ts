@@ -454,15 +454,26 @@ function tryInject() {
         return;
     }
     const root = findComposerRoot(composer);
+    let hiddenReusableButton: HTMLElement | null = null;
     if (currentButton && document.body.contains(currentButton)) {
-        if (root.contains(currentButton) && !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) {
-            currentComposerRoot = root;
-            return;
+        const inValidRoot =
+            root.contains(currentButton) &&
+            !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]');
+        if (inValidRoot) {
+            const buttonRect = currentButton.getBoundingClientRect();
+            if (buttonRect.width > 0 && buttonRect.height > 0) {
+                currentComposerRoot = root;
+                return;
+            }
+            // 同输入区内工具栏暂时隐藏时暂留旧按钮，仅在确认存在新的可见锚点后替换。
+            hiddenReusableButton = currentButton;
+        } else {
+            // Gemini 可能保留旧节点但把输入区换走，避免入口留在模式切换或旧输入区中。
+            buttonSizeObserver?.disconnect();
+            currentButton.remove();
+            currentButton = null;
+            currentComposerRoot = null;
         }
-        // Gemini 可能保留旧节点但把输入区换走，避免入口留在模式切换或旧输入区中。
-        currentButton.remove();
-        currentButton = null;
-        currentComposerRoot = null;
     }
 
     const anchorButton = findToolsAnchorByText(composer) || findAnchorNearComposer(composer);
@@ -481,6 +492,13 @@ function tryInject() {
     const insertion = resolveInsertionTarget(composer, anchorButton);
     const targetContainer = insertion.container || root;
     if (!targetContainer) return;
+
+    if (hiddenReusableButton) {
+        buttonSizeObserver?.disconnect();
+        hiddenReusableButton.remove();
+        currentButton = null;
+        currentComposerRoot = null;
+    }
 
     createAndInjectButton(targetContainer, insertion.sibling, anchorButton);
     currentComposerRoot = root;

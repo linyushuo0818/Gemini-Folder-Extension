@@ -26,6 +26,8 @@ const ROOT_KEY_ATTR = 'data-gp-rf-key';
 const BUTTON_BOUND_ATTR = 'data-gp-rf-bound';
 
 const EXCLUDED_ROOT_SELECTOR = '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root';
+const IGNORED_MUTATION_SELECTOR =
+  `${EXCLUDED_ROOT_SELECTOR}, [${UI_ATTR}], nav, aside, bard-sidenav, input-area-v2, [data-node-type="input-area"], .input-area, rich-textarea`;
 const DEFAULT_MIN_TEXT = 140;
 const DEFAULT_COLLAPSED_HEIGHT = 220;
 const TALL_RESPONSE_MIN_HEIGHT = 560;
@@ -227,13 +229,21 @@ function startObservers(): void {
     document.documentElement.dataset.gpRfTheme = theme;
   });
 
+  const hasMainBoundary = (nodes: NodeList): boolean => {
+    for (const node of Array.from(nodes)) {
+      if (node instanceof Element && (node.matches('main, [role="main"]') || node.querySelector('main, [role="main"]'))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   runtime.observer = new MutationObserver((mutations) => {
     if (!runtime.pendingRoots) return;
     const isUiNode = (node: Node) => node instanceof HTMLElement && node.hasAttribute(UI_ATTR);
     for (const mutation of mutations) {
       const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-      if (!target || target.closest(`${EXCLUDED_ROOT_SELECTOR}, [${UI_ATTR}], nav, aside, bard-sidenav`)) continue;
-      if (mutation.type === 'attributes' && !target.closest(`.${COLLAPSED_CLASS}`)) continue;
+      if (!target || target.closest(IGNORED_MUTATION_SELECTOR)) continue;
       if (mutation.type === 'childList' &&
           Array.from(mutation.addedNodes).every(isUiNode) &&
           Array.from(mutation.removedNodes).every(isUiNode)) continue;
@@ -246,7 +256,15 @@ function startObservers(): void {
         root = parent;
       }
       if (!root) {
-        if (mutation.type === 'characterData') continue;
+        if (mutation.type !== 'childList') continue;
+        // 仅在 main 内部结构变动或 main 本身挂载/移除时降级全量扫描，避免无关区域变更拖慢长对话。
+        if (
+          !target.closest('main, [role="main"]') &&
+          !hasMainBoundary(mutation.addedNodes) &&
+          !hasMainBoundary(mutation.removedNodes)
+        ) {
+          continue;
+        }
         scheduleScan();
         return;
       }

@@ -59,6 +59,25 @@
     original.hidden = true;
     await expectEventually(() => replacement.querySelector('#gp-prompt-btn'), 'Button stayed in hidden composer');
     if (document.querySelectorAll('#gp-prompt-btn').length !== 1) throw new Error('Duplicate prompt buttons');
+
+    const toolbar = replacement.querySelector('.leading-actions-wrapper');
+    const replacementToolbar = document.createElement('div');
+    replacementToolbar.className = 'leading-actions-wrapper';
+    replacementToolbar.innerHTML = '<button>Tools</button>';
+    toolbar.after(replacementToolbar);
+    toolbar.hidden = true;
+    await expectEventually(() => replacementToolbar.querySelector('#gp-prompt-btn'), 'Button stayed in hidden toolbar');
+    if (document.querySelectorAll('#gp-prompt-btn').length !== 1) throw new Error('Duplicate prompt buttons after toolbar swap');
+
+    const expandable = document.createElement('model-response');
+    expandable.innerHTML = '<article class="markdown"><p>Short</p><div hidden></div></article>';
+    expandable.querySelector('div').textContent = 'Expandable body '.repeat(300);
+    document.querySelector('main').append(expandable);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    if (expandable.querySelector('.gp-rf-button')) throw new Error('Short response folded unexpectedly');
+    expandable.querySelector('div').hidden = false;
+    await expectEventually(() => expandable.querySelector('.gp-rf-button'), 'Expanded response missed fold control');
+
     live.remove();
     await expectEventually(() => !live.querySelector('.gp-rf-button'), 'Detached controls were retained');
   }
