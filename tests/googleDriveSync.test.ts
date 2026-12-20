@@ -18,6 +18,8 @@ import {
   DRIVE_SYNC_FILENAME,
   DriveSyncEnvelopeV1,
   mergeSyncData,
+  pruneAndBoundTombstones,
+  SYNC_TOMBSTONE_TTL_MS,
   projectToSync,
   sanitizeLocalMeta,
   SYNC_LOCAL_META_KEY,
@@ -2241,4 +2243,24 @@ test('19. Decoupled sync preserves edits during restoreBackup, avoids default se
 
   devA.dispose();
   freshDev.dispose();
+});
+
+test('tombstones respect exact JSON boundaries, tie order and the first overflow', () => {
+  const now = 1800000000000;
+  const cutoff = now - SYNC_TOMBSTONE_TTL_MS;
+  const input = {
+    projects: { p: now, stale: cutoff - 1, 'invalid key': now + 1 },
+    chats: { b: now, a: now, c: cutoff },
+    prompts: { long_prompt_id: now - 0.5, x: now - 1 }
+  };
+  const prefix = { projects: { p: now }, chats: { a: now, b: now }, prompts: {} };
+  const bytes = Buffer.byteLength(JSON.stringify(prefix));
+  assert.deepEqual(pruneAndBoundTombstones(input, now, bytes - 1), {
+    projects: {}, chats: { a: now, b: now }, prompts: {}
+  });
+  assert.deepEqual(pruneAndBoundTombstones(input, now, bytes), prefix);
+  assert.deepEqual(pruneAndBoundTombstones(input, now, bytes + 22), prefix);
+  assert.deepEqual(pruneAndBoundTombstones(input, now), {
+    ...prefix, chats: input.chats, prompts: input.prompts
+  });
 });

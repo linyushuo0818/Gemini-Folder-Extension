@@ -34,7 +34,7 @@ const DEFAULT_ERROR_THRESHOLD = 3;
 const PERSIST_DELAY_MS = 180;
 const SCAN_THROTTLE_MS = 220;
 
-const RESPONSE_ROOT_SELECTORS = [
+const RESPONSE_ROOT_SELECTOR = [
   'main model-response',
   'main [data-message-author-role="assistant"]',
   'main [data-message-author-role="model"]',
@@ -42,7 +42,7 @@ const RESPONSE_ROOT_SELECTORS = [
   'main [data-testid*="model-response"]',
   'main [class*="model-response"]',
   'main [class*="assistant-response"]'
-];
+].join(', ');
 
 const RESPONSE_CONTENT_SELECTORS = [
   '.markdown',
@@ -87,6 +87,7 @@ interface RuntimeState {
   inFlightAdds: Set<string>;
   inFlightDeletes: Set<string>;
   persistTail: Promise<void>;
+  pendingRoots: Set<HTMLElement> | null;
   observedRoots: Set<HTMLElement>;
   contentByRoot: WeakMap<HTMLElement, HTMLElement>;
   observer: MutationObserver | null;
@@ -114,6 +115,7 @@ const runtime: RuntimeState = {
   inFlightAdds: new Set<string>(),
   inFlightDeletes: new Set<string>(),
   persistTail: Promise.resolve(),
+  pendingRoots: null,
   observedRoots: new Set<HTMLElement>(),
   contentByRoot: new WeakMap<HTMLElement, HTMLElement>(),
   observer: null,
@@ -226,28 +228,35 @@ function startObservers(): void {
   });
 
   runtime.observer = new MutationObserver((mutations) => {
+    if (!runtime.pendingRoots) return;
     const isUiNode = (node: Node) => node instanceof HTMLElement && node.hasAttribute(UI_ATTR);
-    const relevant = mutations.some((mutation) => {
-      if (mutation.target instanceof HTMLElement) {
-        if (
-          mutation.target.closest(EXCLUDED_ROOT_SELECTOR) ||
-          mutation.target.closest(`[${UI_ATTR}]`) ||
-          mutation.target.classList.contains(BUTTON_CLASS) ||
-          mutation.target.closest('nav, aside, bard-sidenav')
-        ) {
-          return false;
-        }
+    for (const mutation of mutations) {
+      const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+      if (!target || target.closest(`${EXCLUDED_ROOT_SELECTOR}, [${UI_ATTR}], nav, aside, bard-sidenav`)) continue;
+      if (mutation.type === 'attributes' && !target.closest(`.${COLLAPSED_CLASS}`)) continue;
+      if (mutation.type === 'childList' &&
+          Array.from(mutation.addedNodes).every(isUiNode) &&
+          Array.from(mutation.removedNodes).every(isUiNode)) continue;
+
+      // 同一批事件中，结构变化触发的完整扫描优先于单条回复更新。
+      let root = target.closest<HTMLElement>(RESPONSE_ROOT_SELECTOR);
+      while (root) {
+        const parent = root.parentElement?.closest<HTMLElement>(RESPONSE_ROOT_SELECTOR);
+        if (!parent) break;
+        root = parent;
       }
-      return (
-        Array.from(mutation.addedNodes).some((node) => !isUiNode(node)) ||
-        Array.from(mutation.removedNodes).some((node) => !isUiNode(node))
-      );
-    });
-    if (relevant) {
-      scheduleScan();
+      if (!root) {
+        if (mutation.type === 'characterData') continue;
+        scheduleScan();
+        return;
+      }
+      runtime.pendingRoots.add(root);
     }
+    if (runtime.pendingRoots.size) scheduleScan(SCAN_THROTTLE_MS, runtime.pendingRoots);
   });
-  runtime.observer.observe(document.body, { childList: true, subtree: true });
+  runtime.observer.observe(document.body, {
+    childList: true, subtree: true, characterData: true, attributeFilter: ['style', 'hidden']
+  });
 
   window.addEventListener('resize', onPassiveSignal, { passive: true });
   window.addEventListener('popstate', onPassiveSignal);
@@ -274,10 +283,11 @@ function onPassiveSignal(): void {
   scheduleScan();
 }
 
-function scheduleScan(delay = SCAN_THROTTLE_MS): void {
+function scheduleScan(delay = SCAN_THROTTLE_MS, roots: Set<HTMLElement> | null = null): void {
   if (runtime.tripped) {
     return;
   }
+  runtime.pendingRoots = roots;
   if (runtime.scanTimerId !== null) {
     if (delay > 0) return;
     window.clearTimeout(runtime.scanTimerId);
@@ -293,7 +303,10 @@ function scheduleScan(delay = SCAN_THROTTLE_MS): void {
 }
 
 function renderResponseFolding(): void {
-  const candidates = collectCandidates();
+  const roots = runtime.pendingRoots;
+  runtime.pendingRoots = new Set();
+  const candidates = collectCandidates(roots);
+  const collapsedContents: HTMLElement[] = [];
   const seenRoots = new Set<HTMLElement>();
 
   // 读写分批：先统一测量所有候选节点的折叠条件，再批量写 DOM，避免交替读写触发布局抖动。
@@ -306,6 +319,11 @@ function renderResponseFolding(): void {
   for (const { candidate, foldable, isTall } of measured) {
     seenRoots.add(candidate.root);
     runtime.observedRoots.add(candidate.root);
+    const previous = runtime.contentByRoot.get(candidate.root);
+    if (previous && previous !== candidate.content) {
+      previous.classList.remove(COLLAPSED_CLASS);
+      restoreClippedTabStops(previous);
+    }
     runtime.contentByRoot.set(candidate.root, candidate.content);
     if (candidate.root.getAttribute(ROOT_KEY_ATTR) !== candidate.key) {
       candidate.root.setAttribute(ROOT_KEY_ATTR, candidate.key);
@@ -320,36 +338,27 @@ function renderResponseFolding(): void {
     const controls = ensureFoldControls(candidate.root);
     const collapsed = runtime.foldState.has(candidate.key);
     applyCollapsedState(candidate.content, controls, collapsed, isTall);
+    if (collapsed) collapsedContents.push(candidate.content);
   }
 
-  for (const root of Array.from(runtime.observedRoots)) {
-    if (!seenRoots.has(root)) {
+  for (const root of roots ?? runtime.observedRoots) {
+    if (!seenRoots.has(root) && runtime.observedRoots.has(root)) {
       clearRootUi(root);
       runtime.observedRoots.delete(root);
       runtime.contentByRoot.delete(root);
     }
   }
+  syncClippedTabStops(collapsedContents);
 }
 
-function collectCandidates(): ResponseCandidate[] {
+function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[] {
   const main = document.querySelector<HTMLElement>('main, [role="main"]');
-  if (!main || isExcluded(main)) {
-    return [];
-  }
-
-  const rootSet = new Set<HTMLElement>();
-  for (const selector of RESPONSE_ROOT_SELECTORS) {
-    main.querySelectorAll<HTMLElement>(selector).forEach((node) => rootSet.add(node));
-  }
+  if (!main || isExcluded(main)) return [];
 
   const candidates: ResponseCandidate[] = [];
-  for (const root of rootSet) {
-    // Gemini's current response DOM matches both the outer <model-response>
-    // and nested content nodes whose class names also contain "model-response".
-    // Keep the outermost candidate so one response receives one toggle button.
-    if (Array.from(rootSet).some((other) => other !== root && other.contains(root))) {
-      continue;
-    }
+  const conversationId = getConversationId(window.location.href) || 'gemini-home';
+  for (const root of changed ?? main.querySelectorAll<HTMLElement>(RESPONSE_ROOT_SELECTOR)) {
+    if (!main.contains(root) || root.parentElement?.closest(RESPONSE_ROOT_SELECTOR)) continue;
     if (!isUsableNode(root)) {
       continue;
     }
@@ -367,7 +376,6 @@ function collectCandidates(): ResponseCandidate[] {
       continue;
     }
 
-    const conversationId = getConversationId(window.location.href) || 'gemini-home';
     candidates.push({
       root,
       content,
@@ -470,6 +478,7 @@ function bindToggleControl(control: HTMLButtonElement, root: HTMLElement): void 
       const isTall = !nextCollapsed && content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT;
       const controls = ensureFoldControls(root);
       applyCollapsedState(content, controls, nextCollapsed, isTall);
+      if (nextCollapsed) syncClippedTabStops([content]);
       if (wasFocused && control.hidden) {
         const nextFocus = nextCollapsed
           ? controls.expandPill
@@ -541,19 +550,17 @@ function restoreClippedTabStops(content: HTMLElement): void {
 }
 
 // 折叠后屏蔽裁切线以下不可见控件的顺序 Tab 聚焦，避免键盘焦点落入不可见区域或撑滚裁切容器。
-function syncClippedTabStops(content: HTMLElement, collapsed: boolean): void {
-  if (!collapsed) {
-    restoreClippedTabStops(content);
-    return;
+function syncClippedTabStops(contents: HTMLElement[]): void {
+  const measured: { el: HTMLElement; isClipped: boolean }[] = [];
+  for (const content of contents) {
+    const rect = content.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    for (const el of content.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)) {
+      if (el.closest(`[${UI_ATTR}]`)) continue;
+      measured.push({ el, isClipped: el.getBoundingClientRect().top >= rect.bottom - 2 });
+    }
   }
-  const contentRect = content.getBoundingClientRect();
-  if (contentRect.height <= 0) return;
-  const clipBottom = contentRect.bottom - 2;
-  const candidates = content.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR);
-  for (const el of Array.from(candidates)) {
-    if (el.hasAttribute(UI_ATTR) || el.closest(`[${UI_ATTR}]`)) continue;
-    const rect = el.getBoundingClientRect();
-    const isClipped = rect.top >= clipBottom;
+  for (const { el, isClipped } of measured) {
     if (isClipped) {
       if (!el.hasAttribute(PREV_TABINDEX_ATTR)) {
         const currentTabIndex = el.getAttribute('tabindex');
@@ -580,7 +587,7 @@ function applyCollapsedState(
   const nextLabel = collapsed ? labels.expand : labels.collapse;
   const nextExpanded = collapsed ? 'false' : 'true';
   content.classList.toggle(COLLAPSED_CLASS, collapsed);
-  syncClippedTabStops(content, collapsed);
+  if (!collapsed) restoreClippedTabStops(content);
   // 仅在状态变化时更新属性，避免无谓的 DOM 变更触发扫描。
   if (controls.topButton.title !== nextLabel) controls.topButton.title = nextLabel;
   if (controls.topButton.getAttribute('aria-label') !== nextLabel) controls.topButton.setAttribute('aria-label', nextLabel);
@@ -857,6 +864,7 @@ function removeInjectedUi(): void {
   for (const root of Array.from(runtime.observedRoots)) {
     clearRootUi(root);
   }
+  runtime.pendingRoots = null;
   runtime.observedRoots.clear();
   runtime.contentByRoot = new WeakMap<HTMLElement, HTMLElement>();
 }

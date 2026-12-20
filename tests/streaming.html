@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Run with the repository's Vite dev server at /tests/streaming.html in Chromium. -->
+<meta charset="utf-8">
+<title>Streaming and composer regression checks</title>
+<style>
+  model-response { display: block; width: 640px; }
+  .markdown { overflow-wrap: anywhere; }
+  .input-area { width: 480px; }
+  textarea { width: 100%; }
+</style>
+<output>Running</output>
+<div class="input-area">
+  <textarea aria-label="Message"></textarea>
+  <div class="leading-actions-wrapper"><button>Tools</button></div>
+</div>
+<main></main>
+<script type="module">
+  import { initGeminiResponseFolding } from '../src/content/gemini/responseFolding';
+  import { bootstrap } from '../src/content/prompts/index';
+
+  async function expectEventually(check, message) {
+    const deadline = performance.now() + 3000;
+    while (!check()) {
+      if (performance.now() > deadline) throw new Error(message);
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+  }
+
+  function addResponse(text) {
+    const root = document.createElement('model-response');
+    root.innerHTML = '<article class="markdown"><div></div><a href="#test">Link</a><p></p></article>';
+    root.querySelector('div').textContent = text;
+    root.querySelector('p').textContent = 'Sample body '.repeat(300);
+    document.querySelector('main').append(root);
+    return root;
+  }
+
+  async function run() {
+    const history = addResponse('History');
+    const live = addResponse('Streaming');
+    const original = document.querySelector('.input-area');
+    const replacement = original.cloneNode(true);
+    initGeminiResponseFolding();
+    bootstrap();
+    await expectEventually(() => live.querySelector('.gp-rf-button'), 'Missing fold control');
+    await expectEventually(() => original.querySelector('#gp-prompt-btn'), 'Missing prompt button');
+    history.querySelector('.gp-rf-button').click();
+    const link = history.querySelector('a');
+    const key = live.dataset.gpRfKey;
+    live.querySelector('div').firstChild.data += ' updated';
+    await expectEventually(() => live.dataset.gpRfKey !== key, 'Text edit retained the old fold key');
+    if (link.tabIndex !== 0) throw new Error('Visible link lost focusability');
+    history.querySelector('div').style.height = '350px';
+    await expectEventually(() => link.tabIndex === -1, 'Clipped link stayed focusable');
+    history.querySelector('.gp-rf-button').click();
+    if (link.tabIndex !== 0) throw new Error('Expanded link stayed disabled');
+
+    original.after(replacement);
+    original.hidden = true;
+    await expectEventually(() => replacement.querySelector('#gp-prompt-btn'), 'Button stayed in hidden composer');
+    if (document.querySelectorAll('#gp-prompt-btn').length !== 1) throw new Error('Duplicate prompt buttons');
+    live.remove();
+    await expectEventually(() => !live.querySelector('.gp-rf-button'), 'Detached controls were retained');
+  }
+
+  const result = document.querySelector('output');
+  run().then(() => { result.textContent = 'Passed'; }).catch(error => { result.textContent = error.message; });
+</script>

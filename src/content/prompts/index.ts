@@ -19,18 +19,14 @@ function installPromptTriggers() {
 
   document.addEventListener('beforeinput', (event) => {
     pendingSlash = null;
-    const composer = findComposer();
-    const targetInComposer = Boolean(composer && event.target instanceof Node && composer.contains(event.target));
-    const typedSlash = Boolean(
-      composer &&
-      slashKeyTarget instanceof Node &&
-      composer.contains(slashKeyTarget) &&
-      targetInComposer
-    );
+    const keyTarget = slashKeyTarget;
     slashKeyTarget = null;
-    if (!typedSlash || !(event instanceof InputEvent) || composing || event.isComposing ||
+    if (!(keyTarget instanceof Node) || !(event.target instanceof Node) ||
+        !(event instanceof InputEvent) || composing || event.isComposing ||
         event.inputType !== 'insertText' || event.data !== '/') return;
-    if (composer && !getComposerPlainText(composer).trim()) {
+
+    const composer = findComposer();
+    if (composer?.contains(keyTarget) && composer.contains(event.target) && !getComposerPlainText(composer).trim()) {
       pendingSlash = composer;
     }
   }, true);

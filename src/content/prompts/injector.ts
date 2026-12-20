@@ -21,6 +21,7 @@ const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406']
 const PROMPT_ICON_SVG = renderUiIcon('messageSquareText', 24);
 
 let observer: MutationObserver | null = null;
+let buttonSizeObserver: ResizeObserver | null = null;
 let currentButton: HTMLElement | null = null;
 let currentComposerRoot: HTMLElement | null = null;
 let onClickHandler: (() => void) | null = null;
@@ -417,11 +418,18 @@ function scheduleTryInject() {
 
 function startObserver() {
     if (observer) return;
+    // 让浏览器在布局完成后通知旧入口隐藏，流式输出期间只检查节点关系。
+    buttonSizeObserver = new ResizeObserver(entries => {
+        if (entries.some(({ target, contentRect }) =>
+            target === currentButton && !contentRect.width && !contentRect.height
+        )) {
+            currentComposerRoot = null;
+            scheduleTryInject();
+        }
+    });
     observer = new MutationObserver((mutations) => {
-        // 流式输出期间高频 DOM 变动先走 O(1) 短路；同时检查 offsetParent 防止旧输入区隐藏后卡死不重注。
         if (
             currentButton?.isConnected &&
-            currentButton.offsetParent !== null &&
             currentComposerRoot?.isConnected &&
             currentComposerRoot.contains(currentButton)
         ) {
@@ -579,6 +587,8 @@ function createAndInjectButton(container: HTMLElement, sibling: Element, anchorB
     if (!container.contains(btn)) {
         container.appendChild(btn);
     }
+    buttonSizeObserver?.disconnect();
     currentButton = btn;
+    buttonSizeObserver?.observe(btn);
 }
 

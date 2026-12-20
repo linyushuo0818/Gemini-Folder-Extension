@@ -270,12 +270,15 @@ export function pruneAndBoundTombstones(
   );
 
   const bounded = createEmptyTombstones();
-  for (const entry of entries) {
-    bounded[entry.bucket][entry.id] = entry.deletedAt;
-    if (utf8ByteLength(JSON.stringify(bounded)) > byteLimit) {
-      delete bounded[entry.bucket][entry.id];
-      break;
-    }
+  let remaining = byteLimit - utf8ByteLength(JSON.stringify(bounded));
+  const populated = new Set<keyof SyncTombstones>();
+  for (const { bucket, id, deletedAt } of entries) {
+    // isSafeId 只接受无需转义的 ASCII，额外计入双引号、冒号和同一桶内的逗号。
+    const bytes = id.length + 3 + String(deletedAt).length + (populated.has(bucket) ? 1 : 0);
+    if (bytes > remaining) break;
+    bounded[bucket][id] = deletedAt;
+    populated.add(bucket);
+    remaining -= bytes;
   }
 
   return {
