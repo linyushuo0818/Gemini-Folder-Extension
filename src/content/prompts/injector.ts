@@ -18,8 +18,6 @@ const MIC_HINTS = ['mic', 'microphone', 'dictate', 'voice', '\u9ea6\u514b\u98ce'
 const SPEED_HINTS = ['fast', 'quick', '\u5feb\u901f'];
 const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406'];
 
-const PROMPT_ICON_SVG = renderUiIcon('messageSquareText', 24);
-
 let observer: MutationObserver | null = null;
 let buttonSizeObserver: ResizeObserver | null = null;
 let currentButton: HTMLElement | null = null;
@@ -382,6 +380,9 @@ function ensurePromptButtonStyle() {
         outline: none !important;
         transition: background-color .18s ease, box-shadow .18s ease, transform .14s cubic-bezier(0.22, 1, 0.36, 1) !important;
       }
+      #gp-prompt-btn svg {
+        color: var(--gem-sys-color--primary, var(--bard-color-brand-text-gradient-stop-1, #1a73e8));
+      }
       #gp-prompt-btn:hover {
         background-color: color-mix(in srgb, currentColor 14%, transparent) !important;
         box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 5%, transparent) !important;
@@ -555,7 +556,7 @@ function createAndInjectButton(container: HTMLElement, sibling: Element, anchorB
         : 40;
     const width = `${iconButtonSize}px`;
     const height = `${iconButtonSize}px`;
-    const svgSize = iconButtonSize <= 34 ? 18 : 20;
+    const svgSize = iconButtonSize <= 34 ? 17 : 19;
 
     btn.style.setProperty('width', width, 'important');
     btn.style.setProperty('height', height, 'important');
@@ -579,13 +580,8 @@ function createAndInjectButton(container: HTMLElement, sibling: Element, anchorB
     // Check if source had a specific icon class we might want to mimic (size-wise)
     // but honestly, we forced the button to flex centered, so just inserting our SVG/Icon is safest.
 
-    // Always use SVG to avoid ligature text leaking (e.g. "library_books").
-    iconSpan.innerHTML = PROMPT_ICON_SVG.trim();
-    const svg = iconSpan.querySelector('svg');
-    if (svg) {
-        svg.setAttribute('width', String(svgSize));
-        svg.setAttribute('height', String(svgSize));
-    }
+    // 每次注入生成独立实例 ID，避免 Duotone 蒙版与裁切路径在短时重注窗口冲突。
+    iconSpan.innerHTML = renderUiIcon('stickyNotes', svgSize).trim();
 
     btn.appendChild(iconSpan);
 
