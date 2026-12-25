@@ -2,6 +2,7 @@ import type { CloudSyncStatus } from '../../shared/sync';
 import type { Project, RuntimeState } from '../../shared/types';
 import { findChatsSection, findSidebarRoot, injectProjectsSection } from '../dom/anchors';
 import { navigateToNativeConversation } from '../dom/chatDom';
+import { DELETED_CHAT_ALERT_SELECTOR } from '../dom/deletedChatAlert';
 import { attachChatMenuEnhancer } from '../dom/menus';
 import {
   createProjectsPanel,
@@ -41,6 +42,8 @@ export interface SidebarLifecycleDeps {
   onSyncPendingNewChat: () => void;
   onClearDragFeedback: () => void;
   onNativeMenuMoveChat: (conversationId: string, projectId: string | null, sourcePanel: ProjectsPanelHandle | null) => void;
+  hasPendingDeletedChatCheck?: () => boolean;
+  onAfterPanelRender?: () => void;
   runStage: (name: string, fn: () => void) => void;
 }
 
@@ -245,25 +248,53 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     deps.onSyncNativeChats();
     deps.onApplyNativeVisibility();
     panel?.render(state);
+    deps.onAfterPanelRender?.();
     deps.onSyncPendingNewChat();
+  }
+
+  function nodeHasAlertElement(node: Node): boolean {
+    if (!(node instanceof Element)) return false;
+    if (node.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host')) {
+      return false;
+    }
+    if (node.matches(DELETED_CHAT_ALERT_SELECTOR)) return true;
+    return Boolean(node.querySelector(DELETED_CHAT_ALERT_SELECTOR));
   }
 
   function observeDocumentForSidebar() {
     rootObserver?.disconnect();
     rootObserver = new MutationObserver((mutations) => {
-      const hasRelevantChange = mutations.some((mutation) => {
+      const checkPendingAlert = Boolean(deps.hasPendingDeletedChatCheck?.());
+      let hasRelevantChange = false;
+      let sawPendingAlert = false;
+      for (const mutation of mutations) {
+        if (checkPendingAlert && mutation.addedNodes.length > 0) {
+          const targetInsideAlert =
+            mutation.target instanceof Element &&
+            !mutation.target.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host') &&
+            Boolean(mutation.target.closest(DELETED_CHAT_ALERT_SELECTOR));
+          if (targetInsideAlert || Array.from(mutation.addedNodes).some(nodeHasAlertElement)) {
+            sawPendingAlert = true;
+            hasRelevantChange = true;
+            break;
+          }
+        }
         if (mutation.target instanceof HTMLElement) {
           if (mutation.target.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host')) {
-            return false;
+            continue;
           }
           // 流式输出在 main 区域频繁增删子节点，不影响侧栏结构时跳过。
           if (sidebarRoot && sidebarRoot.isConnected && mutation.target.closest('main, [role="main"]')) {
-            return false;
+            continue;
           }
         }
-        return mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0;
-      });
-      if (hasRelevantChange) {
+        if (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) {
+          hasRelevantChange = true;
+        }
+      }
+      if (sawPendingAlert) {
+        scheduleRescan(0);
+      } else if (hasRelevantChange) {
         scheduleRescan();
       }
     });

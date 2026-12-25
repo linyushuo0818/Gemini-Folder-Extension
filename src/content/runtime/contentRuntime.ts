@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types';
 import { getWebext, runtimeSendMessage } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
+import { navigateToNativeConversation } from '../dom/chatDom';
 import {
   disposeGeminiResponseFolding,
   initGeminiResponseFolding,
@@ -26,7 +27,9 @@ import {
 } from '../optimisticState';
 import * as prompts from '../prompts';
 import { createPromptStore, type PromptStore, type StorageChangedEventLike } from '../prompts/store';
+import { prefersReducedMotion } from '../ui/motion';
 import { showReviewPromptCard } from '../ui/reviewPromptCard';
+import { createDeletedChatOpenTracker } from './deletedChatOpenTracker';
 import { createDragCoordinator, DRAG_SOURCE_ATTR, DROP_UNASSIGN_ATTR } from './dragCoordinator';
 import { createNativeChatSync, HIDDEN_ATTR } from './nativeChatSync';
 import { createNewChatCoordinator } from './newChatCoordinator';
@@ -535,6 +538,20 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
   });
 
+  const deletedChatOpenTracker = createDeletedChatOpenTracker({
+    doc,
+    win,
+    state,
+    now,
+    isStateReady: () => stateReady,
+    isDisposed: () => disposed,
+    shouldDelayForFade: () => !prefersReducedMotion(),
+    onDetectedDeletedChat: (conversationId) => {
+      nativeChatSync.clearConversationTracking(conversationId);
+      void handleMoveChat(conversationId, null).catch(() => undefined);
+    }
+  });
+
   const newChatCoordinator = createNewChatCoordinator({
     doc,
     win,
@@ -568,7 +585,9 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       }).catch(showMoveError);
     },
     onRenderPanel: () => sidebarLifecycle.getPanel()?.render(state),
-    scheduleRescan: (delay) => sidebarLifecycle.scheduleRescan(delay)
+    scheduleRescan: (delay) => sidebarLifecycle.scheduleRescan(delay),
+    onUrlUpdated: (previousUrl, nextUrl) => deletedChatOpenTracker.syncFromUrl(previousUrl, nextUrl),
+    onClearPendingOpenChat: () => deletedChatOpenTracker.clear()
   });
 
   const dragCoordinator = createDragCoordinator({
@@ -610,6 +629,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       onCancelPendingNewChat: () => newChatCoordinator.clearPendingNewChat()
     },
     chatActions: {
+      onOpenChat: (conversationId, fallbackHref) => {
+        deletedChatOpenTracker.recordOpenChatAttempt(conversationId);
+        navigateToNativeConversation(conversationId, fallbackHref);
+      },
       onRemoveChatFromProject: async (conversationId) => { await handleMoveChat(conversationId, null); },
       onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
@@ -631,6 +654,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onSyncUrl: () => newChatCoordinator.syncActiveConversationFromUrl(),
     onSparkSurface: () => {
       newChatCoordinator.clearPendingNewChat();
+      deletedChatOpenTracker.clear();
       nativeChatSync.clearUnreadTracking();
       nativeChatSync.resetSilentDeleteTracking();
     },
@@ -641,6 +665,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onSyncPendingNewChat: () => newChatCoordinator.syncPendingNewChatProject(),
     onClearDragFeedback: () => dragCoordinator.clearDragFeedback(),
     onNativeMenuMoveChat: handleNativeMenuMoveChat,
+    hasPendingDeletedChatCheck: () => deletedChatOpenTracker.hasPending(),
+    onAfterPanelRender: () => deletedChatOpenTracker.reconcileAfterRender(),
     runStage
   });
 
@@ -755,6 +781,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     closeReviewPromptCard = null;
 
     newChatCoordinator.dispose();
+    deletedChatOpenTracker.dispose();
     dragCoordinator.dispose();
     sidebarLifecycle.dispose();
     nativeChatSync.dispose();

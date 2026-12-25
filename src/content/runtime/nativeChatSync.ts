@@ -60,6 +60,7 @@ export interface NativeChatSync {
   trackLeftActiveConversation(previousActiveId: string): void;
   clearUnreadTracking(): void;
   clearLatchedUnread(conversationId: string): void;
+  clearConversationTracking(conversationId: string): void;
   resetSilentDeleteTracking(): void;
   dispose(): void;
 }
@@ -595,6 +596,14 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     latchedUnreadConversationIds.delete(conversationId);
   }
 
+  function clearConversationTracking(conversationId: string) {
+    confirmedNativeDeletes.delete(conversationId);
+    pendingSilentDeletes.delete(conversationId);
+    inProgressConversationIds.delete(conversationId);
+    latchedUnreadConversationIds.delete(conversationId);
+    state.unreadConversationIds.delete(conversationId);
+  }
+
   function canRunNativeChatAction(conversationId: string): boolean {
     return hasNativeChatKebab(conversationId, chatsList);
   }
@@ -628,6 +637,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     trackLeftActiveConversation,
     clearUnreadTracking,
     clearLatchedUnread,
+    clearConversationTracking,
     resetSilentDeleteTracking,
     dispose
   };

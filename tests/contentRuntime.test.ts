@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { createBackgroundService } from '../src/background/service';
 import type { StorageAreaLike } from '../src/background/cloudSync';
 import { createContentRuntime } from '../src/content/runtime/contentRuntime';
+import {
+  PENDING_OPEN_CHAT_SESSION_KEY,
+  PENDING_OPEN_CHAT_TTL_MS,
+  POST_RENDER_FADE_DELAY_MS
+} from '../src/content/runtime/deletedChatOpenTracker';
 import { SILENT_DELETE_CONFIRM_MS } from '../src/content/runtime/nativeChatSync';
 import { PromptPicker } from '../src/content/prompts/picker';
 import { createPromptStore, type StorageChangedEventLike } from '../src/content/prompts/store';
@@ -19,6 +24,7 @@ import {
   FixtureEvent,
   FixtureInputElement,
   FixtureKeyboardEvent,
+  FixtureMouseEvent,
   FixtureTextAreaElement,
   restoreDomGlobals
 } from './helpers/domFixture';
@@ -851,4 +857,447 @@ test('ContentRuntime resets pending silent delete candidates across list clear, 
     ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
     ctx.runtime.rescanNow();
   });
+});
+
+const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
+
+function attachSessionStorage(
+  win: ReturnType<typeof createDomFixture>['window'],
+  seed?: Record<string, string>
+): Storage {
+  const store = new Map<string, string>(Object.entries(seed ?? {}));
+  const storage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(String(key)) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(String(key));
+    },
+    setItem(key: string, value: string) {
+      store.set(String(key), String(value));
+    }
+  };
+  Object.defineProperty(win, 'sessionStorage', {
+    configurable: true,
+    writable: true,
+    value: storage
+  });
+  return storage;
+}
+
+function buildBardVeJslog(conversationId: string): string {
+  const payload = Buffer.from(JSON.stringify([[null, `c_${conversationId}`, null]]), 'utf8').toString('base64');
+  return `235967;track:impression;BardVeMetadataKey:${payload}`;
+}
+
+function appendNativeAlertRegion(
+  body: FixtureElement,
+  text: string,
+  options: { jslog?: string; dataType?: string } = {}
+): FixtureElement {
+  const aside = addElement(body, 'aside', { role: 'region' });
+  const attrs: Record<string, string> = {
+    role: 'alert',
+    'aria-live': 'assertive'
+  };
+  if (options.dataType) attrs['data-type'] = options.dataType;
+  if (options.jslog) attrs.jslog = options.jslog;
+  addElement(aside, 'div', attrs, text);
+  return aside;
+}
+
+test('ContentRuntime persists pending open-chat across hard reload via sessionStorage, binds BardVeMetadataKey alert, and silently fades out after 60ms frame', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  let clock = 1_000;
+  await service.handleMessage({ type: 'upsertProject', project: makeProject('p-cross', 'Cross Device', 1), editing: false });
+  await service.handleMessage({
+    type: 'upsertChatRefs',
+    chats: [
+      { conversationId: 'chat-keep-1', title: 'Keep One', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/app/chat-keep-1` },
+      { conversationId: 'chat-deleted-mobile', title: 'Mobile Deleted', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/app/chat-deleted-mobile` },
+      { conversationId: 'chat-keep-2', title: 'Keep Two', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/app/chat-keep-2` }
+    ]
+  });
+  await service.handleMessage({ type: 'moveChat', conversationId: 'chat-keep-1', projectId: 'p-cross' });
+  await service.handleMessage({ type: 'moveChat', conversationId: 'chat-deleted-mobile', projectId: 'p-cross' });
+  await service.handleMessage({ type: 'moveChat', conversationId: 'chat-keep-2', projectId: 'p-cross' });
+
+  // First page session: click cross-device deleted chat not present in native sidebar DOM
+  const dom1 = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: false });
+  const session1 = attachSessionStorage(dom1.window);
+  const assignedUrls: string[] = [];
+  const rawAssign = dom1.window.location.assign;
+  dom1.window.location.assign = (url: string) => {
+    assignedUrls.push(url);
+    rawAssign(url);
+  };
+
+  buildGeminiSurface(dom1, [
+    { id: 'chat-keep-1', title: 'Keep One' },
+    { id: 'chat-keep-2', title: 'Keep Two' }
+  ]);
+
+  const runtime1 = createContentRuntime({
+    doc: dom1.document as unknown as Document,
+    win: dom1.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    now: () => clock
+  });
+  activeCleanups.push(() => runtime1.dispose());
+
+  await runtime1.start();
+  await flushTicks();
+  runtime1.rescanNow();
+
+  const panelShadow1 = dom1.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  panelShadow1.querySelector('.gp-project[data-gp-project-id="p-cross"] [data-gp-action="toggle-project"]')!.click();
+  const targetRow1 = panelShadow1.querySelector('.gp-chat-row[data-gp-chat-id="chat-deleted-mobile"]')!;
+  targetRow1.click();
+
+  assert.deepEqual(assignedUrls, [`${DEFAULT_GEMINI_ORIGIN}/app/chat-deleted-mobile`]);
+  const rawPending = session1.getItem(PENDING_OPEN_CHAT_SESSION_KEY);
+  assert.ok(rawPending);
+  const parsedPending = JSON.parse(rawPending) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsedPending).sort(), ['conversationId', 'projectId', 'startedAt', 'userSlot']);
+  assert.deepEqual(parsedPending, {
+    conversationId: 'chat-deleted-mobile',
+    projectId: 'p-cross',
+    userSlot: null,
+    startedAt: clock
+  });
+  const rawExpanded = session1.getItem(EXPANDED_PROJECTS_SESSION_KEY);
+  assert.ok(rawExpanded);
+
+  // Disposing before hard page reload must preserve sessionStorage pending intent
+  runtime1.dispose();
+  assert.equal(session1.getItem(PENDING_OPEN_CHAT_SESSION_KEY), rawPending);
+  assert.equal(session1.getItem(EXPANDED_PROJECTS_SESSION_KEY), rawExpanded);
+
+  // Second page session after hard reload onto /app with Gemini's native BardVeMetadataKey alert
+  clock += 500;
+  const dom2 = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: false });
+  const session2 = attachSessionStorage(dom2.window, {
+    [EXPANDED_PROJECTS_SESSION_KEY]: rawExpanded,
+    [PENDING_OPEN_CHAT_SESSION_KEY]: rawPending
+  });
+  buildGeminiSurface(dom2, [
+    { id: 'chat-keep-1', title: 'Keep One' },
+    { id: 'chat-keep-2', title: 'Keep Two' }
+  ]);
+  appendNativeAlertRegion(dom2.body, 'Не удалось загрузить этот чат.', {
+    dataType: 'error',
+    jslog: buildBardVeJslog('chat-deleted-mobile')
+  });
+
+  const runtime2 = createContentRuntime({
+    doc: dom2.document as unknown as Document,
+    win: dom2.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    now: () => clock
+  });
+  activeCleanups.push(() => runtime2.dispose());
+
+  await runtime2.start();
+  runtime2.rescanNow();
+
+  // Frame 0ms: deleted chat initially renders in expanded project before fade delay elapses
+  const panelShadow2 = dom2.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const overlayShadow2 = dom2.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+  const projectEl2 = panelShadow2.querySelector('.gp-project[data-gp-project-id="p-cross"]')!;
+  const keep1Row = panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-keep-1"]')!;
+  const deletedRow = panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-deleted-mobile"]')!;
+  const keep2Row = panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-keep-2"]')!;
+
+  assert.equal(projectEl2.querySelector('.gp-project-count')!.textContent, '3');
+  assert.equal(deletedRow.hasAttribute('data-gp-chat-exiting'), false);
+  assert.equal(deletedRow.classList.contains('gp-chat-exiting'), false);
+
+  await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+
+  const stateRes = await service.handleMessage({ type: 'getState' });
+  assert.equal(stateRes.ok, true);
+  assert.equal(stateRes.state?.chatIndex['chat-deleted-mobile']?.projectId, null);
+  assert.equal(runtime2.getStateSnapshot().chatIndex.get('chat-deleted-mobile')?.projectId, null);
+  assert.notEqual(overlayShadow2.querySelector('.gp-toast')?.dataset.gpMotionState, 'open');
+  assert.equal(projectEl2.querySelector('.gp-project-count')!.textContent, '2');
+
+  // Sibling DOM nodes remain identical while deleted row silently fades out
+  assert.equal(panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-keep-1"]'), keep1Row);
+  assert.equal(panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-keep-2"]'), keep2Row);
+  assert.equal(deletedRow.classList.contains('gp-chat-exiting'), true);
+  assert.equal(deletedRow.getAttribute('data-gp-chat-exiting'), 'true');
+  deletedRow.dispatchEvent(Object.assign(new FixtureEvent('transitionend'), { propertyName: 'height' }));
+  assert.equal(panelShadow2.querySelector('.gp-chat-row[data-gp-chat-id="chat-deleted-mobile"]'), null);
+  assert.equal(session2.getItem(PENDING_OPEN_CHAT_SESSION_KEY), null);
+});
+
+test('ContentRuntime detects SPA deleted-chat alerts in English and Chinese without jslog, clearing unread and fading immediately', async () => {
+  const runSpaAlertCase = async (options: {
+    projectId: string;
+    chatId: string;
+    alertText: string;
+    withUnread: boolean;
+  }) => {
+    const ctx = await setupSyncedRuntime({
+      url: `${DEFAULT_GEMINI_ORIGIN}/app/chat-other`,
+      reducedMotion: false,
+      projectId: options.projectId,
+      projectName: `SPA ${options.projectId}`,
+      nativeChats: [
+        { id: 'chat-other', title: 'Other Chat' },
+        { id: options.chatId, title: 'Deleted SPA Chat' },
+        { id: 'chat-keep', title: 'Keep Chat' }
+      ],
+      assignedChatIds: ['chat-other', options.chatId, 'chat-keep']
+    });
+    const session = attachSessionStorage(ctx.dom.window);
+    const panelShadow = ctx.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+    const overlayShadow = ctx.dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+
+    panelShadow.querySelector(`.gp-project[data-gp-project-id="${options.projectId}"] [data-gp-action="toggle-project"]`)!.click();
+    ctx.runtime.rescanNow();
+
+    if (options.withUnread) {
+      const badge = addElement(ctx.surface.rows[1].link, 'remy-goal-status-badge');
+      const spinner = addElement(badge, 'span', { class: 'badge-icon in-progress' });
+      ctx.runtime.rescanNow();
+      spinner.remove();
+      ctx.runtime.rescanNow();
+      assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has(options.chatId), true);
+    }
+
+    const projectRowEl = panelShadow.querySelector(`.gp-project[data-gp-project-id="${options.projectId}"] .gp-project-row`)!;
+    const chatRowEl = panelShadow.querySelector(`.gp-chat-row[data-gp-chat-id="${options.chatId}"]`)!;
+    if (options.withUnread) {
+      assert.equal(projectRowEl.classList.contains('has-unread'), true);
+    }
+
+    // Native link click triggers Gemini SPA route failure redirect back to /app
+    ctx.surface.rows[1].link.addEventListener('click', () => {
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+    });
+
+    chatRowEl.click();
+    assert.ok(session.getItem(PENDING_OPEN_CHAT_SESSION_KEY));
+    assert.equal(ctx.dom.window.location.href, `${DEFAULT_GEMINI_ORIGIN}/app`);
+
+    // Insert native alert without jslog and deliver mutation to rootObserver
+    const alertAside = appendNativeAlertRegion(ctx.dom.body, options.alertText);
+    FakeMutationObserver.flush([{ type: 'childList', target: ctx.dom.body, addedNodes: [alertAside] }]);
+
+    // Immediate exit (< POST_RENDER_FADE_DELAY_MS) since row was already rendered on this page
+    await flushTicks(30);
+
+    assert.equal(await ctx.getPersistedProjectId(options.chatId), null);
+    assert.equal(ctx.runtime.getStateSnapshot().chatIndex.get(options.chatId)?.projectId, null);
+    assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has(options.chatId), false);
+    assert.equal(projectRowEl.classList.contains('has-unread'), false);
+    assert.notEqual(overlayShadow.querySelector('.gp-toast')?.dataset.gpMotionState, 'open');
+    assert.equal(chatRowEl.classList.contains('gp-chat-exiting'), true);
+    assert.equal(chatRowEl.getAttribute('data-gp-chat-exiting'), 'true');
+    chatRowEl.dispatchEvent(Object.assign(new FixtureEvent('transitionend'), { propertyName: 'height' }));
+    assert.equal(panelShadow.querySelector(`.gp-chat-row[data-gp-chat-id="${options.chatId}"]`), null);
+    assert.equal(session.getItem(PENDING_OPEN_CHAT_SESSION_KEY), null);
+    ctx.runtime.dispose();
+    ctx.service.dispose();
+  };
+
+  await runSpaAlertCase({
+    projectId: 'p-spa-en',
+    chatId: 'chat-spa-del',
+    alertText: "Couldn’t load this chat. It doesn't exist or was deleted.",
+    withUnread: true
+  });
+
+  await runSpaAlertCase({
+    projectId: 'p-spa-zh',
+    chatId: 'chat-spa-zh',
+    alertText: '无法加载此对话。对话不存在或已被删除。',
+    withUnread: false
+  });
+});
+
+test('ContentRuntime never unassigns on generic network error, mismatched BardVeMetadataKey, expired TTL, slot/spark switch, New chat, or another chat navigation', async () => {
+  // 1. Generic network error and mismatched BardVeMetadataKey must not unassign
+  const ctxAlerts = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app`,
+    reducedMotion: false,
+    projectId: 'p-guard',
+    projectName: 'Guard Rail',
+    nativeChats: [{ id: 'chat-other', title: 'Other Chat' }],
+    extraAssignedChats: [{ id: 'chat-target', title: 'Target Chat' }],
+    assignedChatIds: ['chat-other', 'chat-target']
+  });
+  const sessionAlerts = attachSessionStorage(ctxAlerts.dom.window);
+  const panelShadowAlerts = ctxAlerts.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  panelShadowAlerts.querySelector('.gp-project[data-gp-project-id="p-guard"] [data-gp-action="toggle-project"]')!.click();
+
+  panelShadowAlerts.querySelector('.gp-chat-row[data-gp-chat-id="chat-target"]')!.click();
+  assert.ok(sessionAlerts.getItem(PENDING_OPEN_CHAT_SESSION_KEY));
+  ctxAlerts.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+
+  // 1a. Generic network error alert
+  const networkAlert = appendNativeAlertRegion(
+    ctxAlerts.dom.body,
+    'Something went wrong. Please check your connection.',
+    { dataType: 'error' }
+  );
+  FakeMutationObserver.flush([{ type: 'childList', target: ctxAlerts.dom.body, addedNodes: [networkAlert] }]);
+  ctxAlerts.runtime.rescanNow();
+  await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+  assert.equal(await ctxAlerts.getPersistedProjectId('chat-target'), 'p-guard');
+  networkAlert.remove();
+
+  // 1b. Mismatched BardVeMetadataKey belonging to another conversation
+  const mismatchAlert = appendNativeAlertRegion(
+    ctxAlerts.dom.body,
+    "Couldn’t load this chat. It doesn't exist or was deleted.",
+    { dataType: 'error', jslog: buildBardVeJslog('other-chat') }
+  );
+  FakeMutationObserver.flush([{ type: 'childList', target: ctxAlerts.dom.body, addedNodes: [mismatchAlert] }]);
+  ctxAlerts.runtime.rescanNow();
+  await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+  assert.equal(await ctxAlerts.getPersistedProjectId('chat-target'), 'p-guard');
+  mismatchAlert.remove();
+
+  // 2. Expired pending intent (> PENDING_OPEN_CHAT_TTL_MS) clears without unassigning
+  ctxAlerts.advanceClock(PENDING_OPEN_CHAT_TTL_MS + 1);
+  const targetAlertAfterTtl = appendNativeAlertRegion(
+    ctxAlerts.dom.body,
+    "Couldn’t load this chat. It doesn't exist or was deleted.",
+    { dataType: 'error', jslog: buildBardVeJslog('chat-target') }
+  );
+  FakeMutationObserver.flush([{ type: 'childList', target: ctxAlerts.dom.body, addedNodes: [targetAlertAfterTtl] }]);
+  ctxAlerts.runtime.rescanNow();
+  await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+  assert.equal(sessionAlerts.getItem(PENDING_OPEN_CHAT_SESSION_KEY), null);
+  assert.equal(await ctxAlerts.getPersistedProjectId('chat-target'), 'p-guard');
+
+  // 2b. Expired sessionStorage entry on fresh load is discarded immediately
+  const domExpired = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: false });
+  const sessionExpired = attachSessionStorage(domExpired.window, {
+    [PENDING_OPEN_CHAT_SESSION_KEY]: JSON.stringify({
+      conversationId: 'chat-target',
+      projectId: 'p-guard',
+      userSlot: null,
+      startedAt: 1_000
+    })
+  });
+  buildGeminiSurface(domExpired, [{ id: 'chat-other', title: 'Other Chat' }]);
+  appendNativeAlertRegion(
+    domExpired.body,
+    "Couldn’t load this chat. It doesn't exist or was deleted.",
+    { dataType: 'error', jslog: buildBardVeJslog('chat-target') }
+  );
+  const runtimeExpired = createContentRuntime({
+    doc: domExpired.document as unknown as Document,
+    win: domExpired.window as unknown as Window,
+    sendMessage: (msg) => ctxAlerts.service.handleMessage(msg),
+    storageChanged: ctxAlerts.local.onChanged,
+    now: () => 1_000 + PENDING_OPEN_CHAT_TTL_MS + 1
+  });
+  activeCleanups.push(() => runtimeExpired.dispose());
+  await runtimeExpired.start();
+  runtimeExpired.rescanNow();
+  await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+  assert.equal(sessionExpired.getItem(PENDING_OPEN_CHAT_SESSION_KEY), null);
+  assert.equal(await ctxAlerts.getPersistedProjectId('chat-target'), 'p-guard');
+  runtimeExpired.dispose();
+
+  // 3. Navigation/slot/surface transitions clear pending intent before any alert arrives
+  const verifyIntentClearedWithoutUnassign = async (
+    label: string,
+    initialUrl: string,
+    returnUrl: string,
+    triggerTransition: (ctx: Awaited<ReturnType<typeof setupSyncedRuntime>>) => void
+  ) => {
+    const ctx = await setupSyncedRuntime({
+      url: initialUrl,
+      reducedMotion: false,
+      projectId: 'p-nav',
+      projectName: `Nav ${label}`,
+      nativeChats: [{ id: 'chat-other', title: 'Other Chat' }],
+      extraAssignedChats: [{ id: 'chat-target', title: 'Target Chat' }],
+      assignedChatIds: ['chat-other', 'chat-target']
+    });
+    const session = attachSessionStorage(ctx.dom.window);
+    const panelShadow = ctx.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+    panelShadow.querySelector('.gp-project[data-gp-project-id="p-nav"] [data-gp-action="toggle-project"]')!.click();
+
+    panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-target"]')!.click();
+    assert.ok(session.getItem(PENDING_OPEN_CHAT_SESSION_KEY), `${label}: pending intent written`);
+
+    triggerTransition(ctx);
+    ctx.runtime.rescanNow();
+    assert.equal(session.getItem(PENDING_OPEN_CHAT_SESSION_KEY), null, `${label}: pending intent cleared`);
+
+    ctx.dom.window.location.href = returnUrl;
+    const alertAside = appendNativeAlertRegion(
+      ctx.dom.body,
+      "Couldn’t load this chat. It doesn't exist or was deleted.",
+      { dataType: 'error', jslog: buildBardVeJslog('chat-target') }
+    );
+    FakeMutationObserver.flush([{ type: 'childList', target: ctx.dom.body, addedNodes: [alertAside] }]);
+    ctx.runtime.rescanNow();
+    await flushTicks(POST_RENDER_FADE_DELAY_MS + 40);
+
+    assert.equal(await ctx.getPersistedProjectId('chat-target'), 'p-nav', `${label}: must not unassign`);
+    ctx.runtime.dispose();
+    ctx.service.dispose();
+  };
+
+  await verifyIntentClearedWithoutUnassign(
+    'account-slot',
+    `${DEFAULT_GEMINI_ORIGIN}/u/0/app`,
+    `${DEFAULT_GEMINI_ORIGIN}/u/0/app`,
+    (ctx) => {
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+    }
+  );
+
+  await verifyIntentClearedWithoutUnassign(
+    'spark-surface',
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    (ctx) => {
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/spark`;
+    }
+  );
+
+  await verifyIntentClearedWithoutUnassign(
+    'native-new-chat',
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    (ctx) => {
+      const trustedClick = Object.assign(
+        new FixtureMouseEvent('click', { bubbles: true, cancelable: true, composed: true, button: 0 }),
+        { isTrusted: true }
+      );
+      ctx.surface.newChatBtn.dispatchEvent(trustedClick);
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+    }
+  );
+
+  await verifyIntentClearedWithoutUnassign(
+    'other-chat',
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    `${DEFAULT_GEMINI_ORIGIN}/app`,
+    (ctx) => {
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app/chat-other`;
+    }
+  );
 });

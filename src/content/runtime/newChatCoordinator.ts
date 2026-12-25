@@ -33,6 +33,8 @@ export interface NewChatCoordinatorDeps {
   onAssignNewChat: (conversationId: string, project: Project, initialMetadata: NativeChatMetadata) => void;
   onRenderPanel: () => void;
   scheduleRescan: (delay?: number) => void;
+  onUrlUpdated?: (previousUrl: string, nextUrl: string) => void;
+  onClearPendingOpenChat?: () => void;
 }
 
 export interface NewChatCoordinator {
@@ -118,6 +120,7 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
   function handleNewChatInProject(projectId: string) {
     const project = state.projects.find((item) => item.id === projectId);
     if (!project) return;
+    deps.onClearPendingOpenChat?.();
     lastHistoryNavClickAt = 0;
     lastKnownUrl = win.location.href;
     clearPendingNewChatNavTimers();
@@ -166,6 +169,7 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
     if (!userSlotChanged && previousActiveId && previousActiveId !== nextId) {
       deps.trackLeftActiveConversation(previousActiveId);
     }
+    deps.onUrlUpdated?.(previousUrl, nextUrl);
 
     if (pendingNewChatTarget && userSlotChanged) {
       clearPendingNewChat();
@@ -232,12 +236,15 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
       clearPendingNewChat();
       return;
     }
-    if (!pendingNewChatTarget) return;
-    if (path.some((node) =>
+    const clickedNativeNewChat = path.some((node) =>
       node instanceof Element &&
       isNativeNewChatButtonElement(node, deps.getSidebarRoot(), deps.getChatsList(), win.location.origin)
-    )) {
-      clearPendingNewChat();
+    );
+    if (clickedNativeNewChat) {
+      deps.onClearPendingOpenChat?.();
+      if (pendingNewChatTarget) {
+        clearPendingNewChat();
+      }
     }
   }, { capture: true, signal });
 
