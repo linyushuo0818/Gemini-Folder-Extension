@@ -30,7 +30,6 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 - Collapsed projects show their chat counts. Expand a project to load its chats, newest first.
 - Move existing chats into projects (via menu or drag-and-drop)
 - Remove chats from a project while keeping them in Gemini
-- See when a project chat is missing because it was deleted from Gemini history on another device
 - Pick a project icon and choose a multicolor palette or a preset color
 - Set each project's icon style to Outline, Solid, or Duotone
 - Pin, edit, or delete projects from the project menu. Pinned projects appear first with a pin icon in both the sidebar and the **Move to Project** menus. Unpin a project to return it to its original position.

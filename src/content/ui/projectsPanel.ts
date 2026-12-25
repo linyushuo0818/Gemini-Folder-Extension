@@ -1,6 +1,6 @@
 import { ChatRef, DEFAULT_PROJECT_ICON_STYLE, Project, ProjectIcon, ProjectIconStyle, PROJECT_ICON_STYLES, RuntimeState } from '../../shared/types';
 import { exportAllData, triggerImport } from '../../shared/backup';
-import { isProjectIconStyle } from '../../shared/storage';
+import { isProjectIconStyle, normalizeChatUrl } from '../../shared/storage';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
 import {
   ADAPTIVE_PROJECT_COLOR, COLOR_OPTIONS, ICON_OPTIONS, MULTICOLOR_ICON_PALETTE,
@@ -18,7 +18,6 @@ import { SURFACE_THEME_CSS } from './surfaceTheme';
 import { RADIUS_TOKENS_CSS } from './radii';
 import { observeGeminiTheme } from './theme';
 import { moveMenuFocus } from '../dom/menus';
-import { getConversationId } from '../dom/anchors';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
 import { findComposer } from '../prompts/composer';
 
@@ -229,8 +228,13 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           }
           if (previous.chatKey !== row.chatKey) {
             updateProjectChats(element, row, animate);
-          } else if (previous.activeIndex !== row.activeIndex) {
-            updateActiveChat(element, row, previous.activeIndex);
+          } else {
+            if (previous.activeIndex !== row.activeIndex) {
+              updateActiveChat(element, row, previous.activeIndex);
+            }
+            if (previous.unreadKey !== row.unreadKey || previous.activeIndex !== row.activeIndex) {
+              updateProjectChatUnreads(element, row);
+            }
           }
         }
         if (element !== cursor) list.insertBefore(element, cursor);
@@ -899,7 +903,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   };
 }
 
-function prepareProjectRows(state: RuntimeState) {
+export function prepareProjectRows(state: RuntimeState) {
   const groups = new Map<string, ChatRef[]>();
   for (const chat of state.chatIndex.values()) {
     if (!chat.projectId) continue;
@@ -923,16 +927,18 @@ function prepareProjectRows(state: RuntimeState) {
         })
       : null;
     const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
-    return { project, pinned, count, hasUnread, headerKey, chats, activeIndex, chatKey: chats && JSON.stringify(chats) };
+    const chatKey = chats && JSON.stringify(chats.map(({ conversationId, title, lastUrl }) => [conversationId, title, lastUrl]));
+    const unreadKey = chats && JSON.stringify(chats.filter(chat => chat.unread).map(chat => chat.conversationId));
+    return { project, pinned, count, hasUnread, headerKey, chats, activeIndex, chatKey, unreadKey };
   });
 }
 
 type ProjectRow = ReturnType<typeof prepareProjectRows>[number];
 
-type RenderedProject = Pick<ProjectRow, 'pinned' | 'hasUnread' | 'headerKey' | 'chatKey' | 'activeIndex'> & { element: HTMLElement };
+type RenderedProject = Pick<ProjectRow, 'pinned' | 'hasUnread' | 'headerKey' | 'chatKey' | 'unreadKey' | 'activeIndex'> & { element: HTMLElement };
 
-function snapshotProject({ pinned, hasUnread, headerKey, chatKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
-  return { pinned, hasUnread, headerKey, chatKey, activeIndex, element };
+function snapshotProject({ pinned, hasUnread, headerKey, chatKey, unreadKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
+  return { pinned, hasUnread, headerKey, chatKey, unreadKey, activeIndex, element };
 }
 
 function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
@@ -941,18 +947,46 @@ function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: 
     if (index < 0) continue;
     const item = items[index] as HTMLElement | undefined;
     if (!item) continue;
-    const active = index === row.activeIndex;
-    item.classList.toggle('active', active);
+    item.classList.toggle('active', index === row.activeIndex);
+  }
+}
+
+export function updateProjectChatUnreads(element: HTMLElement, row: ProjectRow) {
+  if (!row.chats) return;
+  const chatMap = new Map(
+    row.chats.map((chat, index) => [chat.conversationId, { chat, isUnread: index !== row.activeIndex && chat.unread }])
+  );
+  const items = element.querySelectorAll<HTMLElement>('.gp-chat-row');
+  for (const item of Array.from(items)) {
+    const id = item.getAttribute('data-gp-chat-id');
+    if (!id) continue;
+    const entry = chatMap.get(id);
+    if (!entry) continue;
+    const { isUnread } = entry;
+    item.classList.toggle('unread', isUnread);
+    if (isUnread) item.setAttribute('data-gp-unread', 'true');
+    else item.removeAttribute('data-gp-unread');
+
     const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link');
-    if (active) {
-      item.classList.remove('unread');
-      item.removeAttribute('data-gp-unread');
-      item.querySelector('.gp-chat-unread')?.remove();
-      const ariaLabel = link?.getAttribute('aria-label');
-      if (ariaLabel?.endsWith(' (Unread)')) {
-        const stripped = ariaLabel.slice(0, -' (Unread)'.length);
-        if (stripped) link!.setAttribute('aria-label', stripped);
-        else link!.removeAttribute('aria-label');
+    if (link) {
+      if (isUnread) {
+        const chatTitle = entry.chat.title || 'Untitled chat';
+        link.setAttribute('aria-label', `${chatTitle} (Unread)`);
+      } else {
+        link.removeAttribute('aria-label');
+      }
+    }
+
+    const trailing = item.querySelector<HTMLElement>('.gp-chat-trailing');
+    if (trailing) {
+      const existingDot = trailing.querySelector('.gp-chat-unread');
+      if (isUnread && !existingDot) {
+        const dot = document.createElement('span');
+        dot.className = 'gp-chat-unread';
+        dot.setAttribute('aria-hidden', 'true');
+        trailing.insertBefore(dot, trailing.firstElementChild ?? trailing.firstChild);
+      } else if (!isUnread && existingDot) {
+        existingDot.remove();
       }
     }
   }
@@ -3752,6 +3786,7 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
   let currentProject: Project | null = null;
   let positionListeners: AbortController | null = null;
   let observedContainer: Element | null = null;
+  let observedMain: Element | null = null;
   let composerResizeObserver: ResizeObserver | null = null;
   let retryTimer: number | null = null;
   let retryDeadline = 0;
@@ -3787,12 +3822,16 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
     const liveComposer = composer?.isConnected ? composer : null;
     const container = liveComposer?.closest('input-area-v2, [data-node-type="input-area"], .input-area, form, input-area, rich-textarea') ?? liveComposer;
     const liveContainer = container?.isConnected ? container : null;
-    if (liveContainer !== observedContainer && typeof ResizeObserver !== 'undefined') {
+    const main = document.querySelector('main, [role="main"]');
+    const liveMain = main?.isConnected ? main : null;
+    if ((liveContainer !== observedContainer || liveMain !== observedMain) && typeof ResizeObserver !== 'undefined') {
       composerResizeObserver?.disconnect();
       observedContainer = liveContainer;
-      if (liveContainer) {
+      observedMain = liveMain;
+      if (liveContainer || liveMain) {
         composerResizeObserver ??= new ResizeObserver(position);
-        composerResizeObserver.observe(liveContainer);
+        if (liveContainer) composerResizeObserver.observe(liveContainer);
+        if (liveMain) composerResizeObserver.observe(liveMain);
       }
     }
     const rect = liveContainer?.getBoundingClientRect();
@@ -3811,10 +3850,15 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
       window.clearTimeout(retryTimer);
       retryTimer = null;
     }
-    const { width } = pill.getBoundingClientRect();
+    const { width, height } = pill.getBoundingClientRect();
     const left = clampOverlayOffset(rect.left + (rect.width - width) / 2, width, window.innerWidth);
+    const bottom = clampOverlayOffset(
+      window.innerHeight - rect.top + FLOATING_OVERLAY_MARGIN,
+      height,
+      window.innerHeight
+    );
     pill.style.left = `${left + width / 2}px`;
-    pill.style.bottom = `${window.innerHeight - rect.top + FLOATING_OVERLAY_MARGIN}px`;
+    pill.style.bottom = `${bottom}px`;
     pill.style.visibility = '';
   }
 
@@ -3830,18 +3874,16 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
       positionListeners = null;
       composerResizeObserver?.disconnect();
       observedContainer = null;
+      observedMain = null;
       return;
     }
-    cancelRetry();
-    const now = Date.now();
-    retryDeadline = now + 1500;
-    // 路由从已有对话切回空白 /app 时输入框宽高不变但会从底部上移到页面居中，短窗跟踪帧完成对齐。
-    settleDeadline = now + 500;
-    if (project.name !== currentProject?.name) name.textContent = project.name;
-    if (project.icon !== currentProject?.icon || project.color !== currentProject?.color ||
-        project.iconStyle !== currentProject?.iconStyle) {
-      icon.innerHTML = renderIconSvg(project.icon, project.iconStyle, project.color);
-    }
+    const projectChanged = currentProject?.id !== project.id;
+    const wasHidden = pill.hidden;
+    const nameChanged = project.name !== currentProject?.name;
+    const iconChanged = project.icon !== currentProject?.icon || project.color !== currentProject?.color ||
+      project.iconStyle !== currentProject?.iconStyle;
+    if (nameChanged) name.textContent = project.name;
+    if (iconChanged) icon.innerHTML = renderIconSvg(project.icon, project.iconStyle, project.color);
     currentProject = project;
     if (!positionListeners) {
       positionListeners = new AbortController();
@@ -3849,9 +3891,18 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
       window.addEventListener('resize', position, { signal });
       window.addEventListener('scroll', position, { capture: true, signal });
     }
-    pill.hidden = false;
-    position();
-    scheduleSettleTracking();
+    if (projectChanged || wasHidden) {
+      cancelRetry();
+      const now = Date.now();
+      retryDeadline = now + 1500;
+      // 仅在切换项目或从隐藏转为显示时启动短窗帧跟踪，避免每次 rescanSidebar 重复续期 500ms rAF。
+      settleDeadline = now + 500;
+      pill.hidden = false;
+      position();
+      scheduleSettleTracking();
+    } else if (nameChanged || iconChanged || pill.style.visibility === 'hidden') {
+      position();
+    }
   }
 
   return { setProject };
@@ -3878,11 +3929,11 @@ function navigateToProjectChat(conversationId: string, fallbackHref: string) {
   window.location.assign(targetUrl);
 }
 
-function findNativeChatLink(conversationId: string): HTMLAnchorElement | null {
+export function findNativeChatLink(conversationId: string): HTMLAnchorElement | null {
   const nativeLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]'));
   return nativeLinks.find((link) => {
     if (link.closest('#gemini-projects-host')) return false;
-    if (getConversationId(link.href) !== conversationId) return false;
+    if (!normalizeChatUrl(link.href, conversationId)) return false;
     if (!link.closest('bard-sidenav, nav, aside, [role="navigation"], [role="complementary"], side-nav, mat-sidenav')) return false;
     return true;
   }) || null;

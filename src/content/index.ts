@@ -15,9 +15,13 @@ import { attachChatMenuEnhancer } from './dom/menus';
 import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
 import {
+  ConversationDomStatus,
   isNativeChatInProgress,
+  isNativeChatNeedsInput,
   isNativeChatUnread,
   isRelevantUnreadMutation,
+  mergeMissingProjectUnreadIds,
+  reconcileConversationStatus,
   UNREAD_OBSERVED_ATTRIBUTES
 } from './dom/unread';
 import {
@@ -534,19 +538,26 @@ function syncActiveConversationFromUrl(triggeredByPopstate = false) {
   const nextUrl = window.location.href;
   lastKnownUrl = nextUrl;
   const nextId = getConversationId(nextUrl);
+  const strictAppId = extractAppConversationId(nextUrl, window.location.origin);
   const activeChanged = nextId !== previousActiveId;
   const userSlotChanged =
     previousUrl !== nextUrl &&
     extractUserSlot(previousUrl, window.location.origin) !== extractUserSlot(nextUrl, window.location.origin);
+  let clearedUnread = false;
   if (userSlotChanged) {
     inProgressConversationIds.clear();
     latchedUnreadConversationIds.clear();
+    if (state.unreadConversationIds.size > 0) {
+      state.unreadConversationIds.clear();
+      clearedUnread = true;
+    }
   }
   state.activeConversationId = nextId;
-  let clearedUnread = false;
-  if (nextId) {
-    latchedUnreadConversationIds.delete(nextId);
-    clearedUnread = state.unreadConversationIds.delete(nextId);
+  if (strictAppId) {
+    latchedUnreadConversationIds.delete(strictAppId);
+    if (state.unreadConversationIds.delete(strictAppId)) {
+      clearedUnread = true;
+    }
   }
   if (!userSlotChanged && previousActiveId && previousActiveId !== nextId) {
     const previousLink = findNativeLinkByConversationId(previousActiveId);
@@ -737,50 +748,44 @@ function ensurePanel() {
   return true;
 }
 
-function reconcileRowUnread(
-  conversationId: string,
-  link: HTMLAnchorElement,
-  activeId: string | null
-): { isUnread: boolean; transitionedToUnread: boolean } {
+function readRowStatus(conversationId: string, link: HTMLAnchorElement): ConversationDomStatus {
   const row = chatsList ? findChatRowElement(link, chatsList) : null;
   const scope = isSingleConversationRow(row, conversationId) ? row : link;
-  const inProgress = isNativeChatInProgress(scope, link);
-  const nativeUnread = isNativeChatUnread(scope, link);
-  let transitionedToUnread = false;
-
-  if (inProgress) {
-    inProgressConversationIds.add(conversationId);
-    latchedUnreadConversationIds.delete(conversationId);
-  } else {
-    const finished = inProgressConversationIds.delete(conversationId);
-    if (finished && conversationId !== activeId && !nativeUnread) {
-      latchedUnreadConversationIds.add(conversationId);
-      transitionedToUnread = true;
-    } else if (nativeUnread) {
-      latchedUnreadConversationIds.delete(conversationId);
-    }
-  }
-
-  if (conversationId === activeId) {
-    latchedUnreadConversationIds.delete(conversationId);
-  }
-
-  const isUnread =
-    conversationId !== activeId &&
-    !inProgress &&
-    (nativeUnread || latchedUnreadConversationIds.has(conversationId));
-  return { isUnread, transitionedToUnread };
+  return {
+    inProgress: isNativeChatInProgress(scope, link),
+    needsInput: isNativeChatNeedsInput(scope, link),
+    nativeUnread: isNativeChatUnread(scope, link)
+  };
 }
 
-function collectAffectedConversationLinks(mutation: MutationRecord, listRoot: HTMLElement): Map<string, HTMLAnchorElement> {
-  const affected = new Map<string, HTMLAnchorElement>();
+function aggregateConversationLinks(links: HTMLAnchorElement[]): Map<string, { links: HTMLAnchorElement[]; status: ConversationDomStatus }> {
+  const aggregated = new Map<string, { links: HTMLAnchorElement[]; status: ConversationDomStatus }>();
+  for (const link of links) {
+    const conversationId = getConversationId(link.href);
+    if (!conversationId) continue;
+    const rowStatus = readRowStatus(conversationId, link);
+    const entry = aggregated.get(conversationId);
+    if (entry) {
+      entry.links.push(link);
+      entry.status.inProgress = entry.status.inProgress || rowStatus.inProgress;
+      entry.status.needsInput = entry.status.needsInput || rowStatus.needsInput;
+      entry.status.nativeUnread = entry.status.nativeUnread || rowStatus.nativeUnread;
+    } else {
+      aggregated.set(conversationId, { links: [link], status: rowStatus });
+    }
+  }
+  return aggregated;
+}
+
+function collectAffectedConversationIds(mutation: MutationRecord, listRoot: HTMLElement): Set<string> {
+  const affected = new Set<string>();
   const targetElement = mutation.target instanceof Element ? mutation.target : null;
   if (targetElement && targetElement !== listRoot) {
     const directLink = targetElement.closest<HTMLAnchorElement>('a[href*="/app/"]');
     if (directLink && listRoot.contains(directLink) && !directLink.closest('#gemini-projects-host')) {
       const id = getConversationId(directLink.href);
       if (id && isSafeId(id) && normalizeChatUrl(directLink.href, id)) {
-        affected.set(id, directLink);
+        affected.add(id);
       }
     }
     const targetRow = findChatRowElement(targetElement, listRoot);
@@ -788,7 +793,7 @@ function collectAffectedConversationLinks(mutation: MutationRecord, listRoot: HT
       for (const link of collectNativeChatLinks(targetRow)) {
         const id = getConversationId(link.href);
         if (id && isSingleConversationRow(targetRow, id)) {
-          affected.set(id, link);
+          affected.add(id);
         }
       }
     }
@@ -797,11 +802,11 @@ function collectAffectedConversationLinks(mutation: MutationRecord, listRoot: HT
     if (!(node instanceof Element) || node.closest('#gemini-projects-host')) continue;
     if (node instanceof HTMLAnchorElement) {
       const id = getConversationId(node.href);
-      if (id && isSafeId(id) && normalizeChatUrl(node.href, id)) affected.set(id, node);
+      if (id && isSafeId(id) && normalizeChatUrl(node.href, id)) affected.add(id);
     }
     for (const link of collectNativeChatLinks(node)) {
       const id = getConversationId(link.href);
-      if (id) affected.set(id, link);
+      if (id) affected.add(id);
     }
   }
   return affected;
@@ -817,7 +822,7 @@ function ensureChatsList() {
     return;
   }
 
-  const list = findChatsListContainer(header);
+  const list = findChatsListContainer(header, sidebarRoot);
   if (!list) {
     clearDragFeedback();
     chatsList = null;
@@ -830,23 +835,34 @@ function ensureChatsList() {
   chatsList = list;
   chatsObserver?.disconnect();
   chatsObserver = new MutationObserver((mutations) => {
-    const currentActiveId = getConversationId(window.location.href);
+    const currentActiveId = extractAppConversationId(window.location.href, window.location.origin);
     let hasRelevant = false;
     let immediateUnreadChange = false;
-    const affectedLinks = new Map<string, HTMLAnchorElement>();
+    const affectedIds = new Set<string>();
 
     for (const mutation of mutations) {
       if (!isRelevantChatsMutation(mutation)) continue;
       hasRelevant = true;
-      for (const [id, link] of collectAffectedConversationLinks(mutation, list)) {
-        affectedLinks.set(id, link);
+      for (const id of collectAffectedConversationIds(mutation, list)) {
+        affectedIds.add(id);
       }
     }
 
-    for (const [conversationId, link] of affectedLinks) {
-      const { isUnread, transitionedToUnread } = reconcileRowUnread(conversationId, link, currentActiveId);
-      if (transitionedToUnread || isUnread !== state.unreadConversationIds.has(conversationId)) {
-        immediateUnreadChange = true;
+    if (affectedIds.size > 0) {
+      const aggregated = aggregateConversationLinks(collectNativeChatLinks(list));
+      for (const conversationId of affectedIds) {
+        const entry = aggregated.get(conversationId);
+        if (!entry) continue;
+        const { isUnread, transitionedToUnread } = reconcileConversationStatus(
+          conversationId,
+          entry.status,
+          currentActiveId,
+          inProgressConversationIds,
+          latchedUnreadConversationIds
+        );
+        if (transitionedToUnread || isUnread !== state.unreadConversationIds.has(conversationId)) {
+          immediateUnreadChange = true;
+        }
       }
     }
 
@@ -864,34 +880,49 @@ function ensureChatsList() {
 }
 
 function syncNativeChatsFromDom() {
-  if (!chatsList) {
-    state.nativeConversationIds = new Set();
-    state.unreadConversationIds = new Set();
-    reconcileConfirmedNativeDeletes();
-    return;
+  const activeAppId = extractAppConversationId(window.location.href, window.location.origin);
+  if (activeAppId) {
+    latchedUnreadConversationIds.delete(activeAppId);
   }
 
-  if (state.activeConversationId) {
-    latchedUnreadConversationIds.delete(state.activeConversationId);
+  if (!chatsList) {
+    state.nativeConversationIds = new Set();
+    state.unreadConversationIds = mergeMissingProjectUnreadIds(
+      new Set(),
+      latchedUnreadConversationIds,
+      inProgressConversationIds,
+      state.chatIndex,
+      activeAppId
+    );
+    reconcileConfirmedNativeDeletes();
+    return;
   }
 
   const updates: NativeChatMetadata[] = [];
   const nativeConversationIds = new Set<string>();
   const unreadConversationIds = new Set<string>();
-  for (const link of collectNativeChatLinks(chatsList)) {
-    const conversationId = getConversationId(link.href);
-    if (!conversationId) continue;
+  const aggregated = aggregateConversationLinks(collectNativeChatLinks(chatsList));
+  for (const [conversationId, { links, status }] of aggregated) {
     nativeConversationIds.add(conversationId);
 
-    const { isUnread } = reconcileRowUnread(conversationId, link, state.activeConversationId);
+    const { isUnread } = reconcileConversationStatus(
+      conversationId,
+      status,
+      activeAppId,
+      inProgressConversationIds,
+      latchedUnreadConversationIds
+    );
     if (isUnread) unreadConversationIds.add(conversationId);
 
-    const chat = readNativeMetadata(conversationId, link);
+    const metadataLink = links.find((link) => Boolean(link.querySelector('.title-text, [tooltiptruncationtext]'))) ?? links[0];
+    const chat = readNativeMetadata(conversationId, metadataLink);
     const existing = state.chatIndex.get(conversationId);
     if (existing?.title !== chat.title || existing?.lastUrl !== chat.lastUrl) updates.push(chat);
   }
   for (const id of Array.from(inProgressConversationIds)) {
-    if (!nativeConversationIds.has(id)) inProgressConversationIds.delete(id);
+    if (!nativeConversationIds.has(id) && !state.chatIndex.get(id)?.projectId) {
+      inProgressConversationIds.delete(id);
+    }
   }
   if (nativeConversationIds.size > 0) {
     for (const id of Array.from(latchedUnreadConversationIds)) {
@@ -900,6 +931,13 @@ function syncNativeChatsFromDom() {
       }
     }
   }
+  mergeMissingProjectUnreadIds(
+    unreadConversationIds,
+    latchedUnreadConversationIds,
+    inProgressConversationIds,
+    state.chatIndex,
+    activeAppId
+  );
   state.nativeConversationIds = nativeConversationIds;
   state.unreadConversationIds = unreadConversationIds;
   reconcileConfirmedNativeDeletes();

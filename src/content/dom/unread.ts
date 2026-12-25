@@ -36,8 +36,11 @@ const IN_PROGRESS_SELECTOR = [
   '[aria-busy="true"]'
 ].join(', ');
 
+const NEEDS_INPUT_SELECTOR = '.badge-icon.needs-input';
+
 export const UNREAD_OBSERVED_ATTRIBUTES = [
   'class',
+  'href',
   'data-unread',
   'data-status',
   'aria-busy',
@@ -47,8 +50,30 @@ export const UNREAD_OBSERVED_ATTRIBUTES = [
   'style'
 ] as const;
 
-const STATUS_CLASS_PATTERN = /(?:^|\s)(?:unread|unread-dot|unread-badge|soft-badge-dot|conversation-unread-status|xap-count-badge-dot|in-progress|pending-animation|pending-conversation-animation|pending)(?=\s|$)/;
-const VISIBILITY_CLASS_PATTERN = /(?:^|\s)(?:mat-badge-hidden|hidden|removed)(?=\s|$)/;
+const STATUS_CLASSES = new Set([
+  'unread',
+  'unread-dot',
+  'unread-badge',
+  'soft-badge-dot',
+  'conversation-unread-status',
+  'xap-count-badge-dot',
+  'in-progress',
+  'pending-animation',
+  'pending-conversation-animation',
+  'pending',
+  'needs-input'
+]);
+const VISIBILITY_CLASSES = new Set(['mat-badge-hidden', 'hidden', 'removed']);
+
+export interface ConversationDomStatus {
+  inProgress: boolean;
+  needsInput: boolean;
+  nativeUnread: boolean;
+}
+
+function extractClasses(value: string, targetSet: ReadonlySet<string>): string {
+  return Array.from(new Set(value.split(/\s+/).filter((name) => targetSet.has(name)))).sort().join(' ');
+}
 
 function isIgnoredElement(el: Element): boolean {
   return Boolean(el.closest(IGNORED_ANCESTOR_SELECTOR) || el.closest(TITLE_SELECTOR));
@@ -125,17 +150,86 @@ export function isNativeChatInProgress(row: Element | null, link?: Element | nul
   return false;
 }
 
+export function isNativeChatNeedsInput(row: Element | null, link?: Element | null): boolean {
+  const scope = row ?? link;
+  if (!scope || scope.closest('#gemini-projects-host')) return false;
+  if (
+    (row && !isIgnoredElement(row) && row.getAttribute('hidden') === null && row.matches(NEEDS_INPUT_SELECTOR)) ||
+    (link && !isIgnoredElement(link) && link.getAttribute('hidden') === null && link.matches(NEEDS_INPUT_SELECTOR))
+  ) {
+    return true;
+  }
+  for (const badge of Array.from(scope.querySelectorAll(NEEDS_INPUT_SELECTOR))) {
+    if (isConversationLink(badge) || isIgnoredElement(badge)) continue;
+    if (!isHiddenBelowScope(badge, scope)) return true;
+  }
+  return false;
+}
+
+export function reconcileConversationStatus(
+  conversationId: string,
+  status: ConversationDomStatus,
+  activeId: string | null,
+  inProgressIds: Set<string>,
+  latchedUnreadIds: Set<string>
+): { isUnread: boolean; transitionedToUnread: boolean } {
+  let transitionedToUnread = false;
+
+  if (status.inProgress) {
+    inProgressIds.add(conversationId);
+    latchedUnreadIds.delete(conversationId);
+  } else if (status.needsInput) {
+    // needs-input 属于等待用户输入状态，不视为生成完成未读。
+    inProgressIds.delete(conversationId);
+    latchedUnreadIds.delete(conversationId);
+  } else {
+    const finished = inProgressIds.delete(conversationId);
+    if (finished && conversationId !== activeId && !status.nativeUnread) {
+      latchedUnreadIds.add(conversationId);
+      transitionedToUnread = true;
+    } else if (status.nativeUnread) {
+      latchedUnreadIds.delete(conversationId);
+    }
+  }
+
+  if (conversationId === activeId) {
+    latchedUnreadIds.delete(conversationId);
+  }
+
+  const isUnread =
+    conversationId !== activeId &&
+    !status.inProgress &&
+    !status.needsInput &&
+    (status.nativeUnread || latchedUnreadIds.has(conversationId));
+  return { isUnread, transitionedToUnread };
+}
+
+export function mergeMissingProjectUnreadIds(
+  unreadIds: Set<string>,
+  latchedUnreadIds: ReadonlySet<string>,
+  inProgressIds: ReadonlySet<string>,
+  chatIndex: ReadonlyMap<string, { projectId?: string | null }>,
+  activeId: string | null
+): Set<string> {
+  for (const id of latchedUnreadIds) {
+    if (id !== activeId && !inProgressIds.has(id) && chatIndex.get(id)?.projectId) {
+      unreadIds.add(id);
+    }
+  }
+  return unreadIds;
+}
+
 function isStatusElement(el: Element): boolean {
   if (isIgnoredElement(el)) return false;
   if (el.tagName.toLowerCase() === 'remy-goal-status-badge') return true;
-  if (!isConversationLink(el) && el.matches(UNREAD_BADGE_SELECTOR)) return true;
+  if (!isConversationLink(el) && (el.matches(UNREAD_BADGE_SELECTOR) || el.matches(NEEDS_INPUT_SELECTOR))) return true;
   return hasDirectInProgressMarker(el) || (!isConversationLink(el) && el.matches(IN_PROGRESS_SELECTOR));
 }
 
 function nodeHasStatusElement(node: Node): boolean {
   if (!(node instanceof Element) || isIgnoredElement(node)) return false;
   if (isStatusElement(node)) return true;
-  for (const el of Array.from(node.querySelectorAll(`remy-goal-status-badge, ${UNREAD_BADGE_SELECTOR}, ${IN_PROGRESS_SELECTOR}`))) {
+  for (const el of Array.from(node.querySelectorAll(`remy-goal-status-badge, ${UNREAD_BADGE_SELECTOR}, ${IN_PROGRESS_SELECTOR}, ${NEEDS_INPUT_SELECTOR}`))) {
     if (isStatusElement(el)) return true;
   }
   return false;
@@ -162,11 +256,15 @@ export function isRelevantUnreadMutation(mutation: MutationRecord): boolean {
     case 'data-unread':
     case 'data-status':
       return true;
+    case 'href':
+      return target.tagName.toLowerCase() === 'a';
     case 'class': {
       const nextClass = target.getAttribute('class') || '';
       const prevClass = mutation.oldValue || '';
-      if (STATUS_CLASS_PATTERN.test(nextClass) || STATUS_CLASS_PATTERN.test(prevClass)) return true;
-      if (VISIBILITY_CLASS_PATTERN.test(nextClass) || VISIBILITY_CLASS_PATTERN.test(prevClass)) {
+      if (extractClasses(nextClass, STATUS_CLASSES) !== extractClasses(prevClass, STATUS_CLASSES)) {
+        return true;
+      }
+      if (extractClasses(nextClass, VISIBILITY_CLASSES) !== extractClasses(prevClass, VISIBILITY_CLASSES)) {
         return nodeHasStatusElement(target);
       }
       return false;

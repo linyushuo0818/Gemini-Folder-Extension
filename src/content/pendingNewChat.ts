@@ -63,7 +63,7 @@ function isUsableNewChatControl(
   // 新版 Gemini Base UI 将 bard-sidenav 包在 main 内，因此仅对侧栏外元素排除 main 区域。
   if (!(sidebarRoot && sidebarRoot.contains(el)) && el.closest('main, [role="main"]')) return false;
   if (chatsList?.contains(el)) return false;
-  if (el.getAttribute('disabled') !== null || (el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
+  if ((el as HTMLButtonElement).disabled || el.closest('[disabled], [aria-disabled="true"]')) {
     return false;
   }
   if (el.getAttribute('hidden') !== null) return false;
@@ -87,10 +87,11 @@ function resolveTestIdControl(
   if (match.matches(CLICKABLE_SELECTOR)) {
     return isUsableNewChatControl(match, sidebarRoot, chatsList) ? match : null;
   }
-  const inner = Array.from(match.querySelectorAll(CLICKABLE_SELECTOR)).find((el) =>
-    isUsableNewChatControl(el, sidebarRoot, chatsList)
-  );
-  if (inner) return inner as HTMLElement;
+  const innerClickables = Array.from(match.querySelectorAll(CLICKABLE_SELECTOR));
+  if (innerClickables.length > 0) {
+    const inner = innerClickables.find((el) => isUsableNewChatControl(el, sidebarRoot, chatsList));
+    return (inner as HTMLElement | undefined) ?? null;
+  }
   return isUsableNewChatControl(match, sidebarRoot, chatsList) ? match : null;
 }
 

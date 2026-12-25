@@ -109,7 +109,7 @@ function isRowInChatsList(row: HTMLElement | null): boolean {
   }
   const chatsHeader = findChatsSection(sidebarRoot);
   if (!chatsHeader) return false;
-  const chatsList = findChatsListContainer(chatsHeader);
+  const chatsList = findChatsListContainer(chatsHeader, sidebarRoot);
   if (!chatsList) return false;
   return chatsList.contains(row);
 }
@@ -1287,7 +1287,7 @@ function ensureSubmenuStyles(shadow: ShadowRoot) {
 function findChatRowFromTarget(target: HTMLElement): HTMLElement | null {
   const sidebarRoot = findSidebarRoot();
   const chatsHeader = sidebarRoot ? findChatsSection(sidebarRoot) : null;
-  const chatsList = findChatsListContainer(chatsHeader);
+  const chatsList = findChatsListContainer(chatsHeader, sidebarRoot);
   const resolved = findChatRowElement(target, chatsList);
   if (resolved) return resolved;
 

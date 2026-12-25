@@ -129,7 +129,7 @@ export function findSidebarRoot(): HTMLElement | null {
     if (
       (includesAnyLabel(text, gemLabels) && includesAnyLabel(text, chatLabels)) ||
       hasConversationLinks(candidate) ||
-      candidate.querySelector('a[data-test-id="new-chat-button"], button[data-test-id="new-chat-button"]')
+      candidate.querySelector('[data-test-id="new-chat-button"], [data-testid="new-chat-button"]')
     ) {
       return candidate;
     }
@@ -138,13 +138,30 @@ export function findSidebarRoot(): HTMLElement | null {
   return findSidebarByLandmarks();
 }
 
+function isNonChatNavAnchor(anchor: HTMLAnchorElement | null): boolean {
+  if (!anchor?.href) return false;
+  try {
+    const url = new URL(anchor.href, window.location.origin);
+    return url.origin === window.location.origin && /^\/(?:u\/\d+\/)?(?:gems?|notebooks?)(?:\/|$)/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function isConversationElement(element: HTMLElement): boolean {
   if (element.closest('#' + PROJECTS_HOST_ID)) return true;
   if (element.closest(CONVERSATION_ROW_SELECTOR)) return true;
-  if (element instanceof HTMLAnchorElement && Boolean(getConversationId(element.href))) return true;
+  if (element instanceof HTMLAnchorElement && (Boolean(getConversationId(element.href)) || isNonChatNavAnchor(element))) {
+    return true;
+  }
   const enclosingAnchor = element.closest<HTMLAnchorElement>('a[href]');
-  if (enclosingAnchor && Boolean(getConversationId(enclosingAnchor.href))) return true;
-  return hasConversationLinks(element);
+  if (enclosingAnchor && (Boolean(getConversationId(enclosingAnchor.href)) || isNonChatNavAnchor(enclosingAnchor))) {
+    return true;
+  }
+  return (
+    hasConversationLinks(element) ||
+    Array.from(element.querySelectorAll<HTMLAnchorElement>('a[href]')).some(isNonChatNavAnchor)
+  );
 }
 
 function findSectionByTexts(root: HTMLElement, labels: string[]): HTMLElement | null {
@@ -240,6 +257,9 @@ export function findChatsSection(root: HTMLElement): HTMLElement | null {
   const toggles = Array.from(root.querySelectorAll<HTMLElement>('[data-test-id="expandable-section-toggle"], button[aria-label]'));
   const chatLabels = mergeLabels(labels.chatsPrimary, labels.chatsFallback);
   for (const toggle of toggles) {
+    if (isConversationElement(toggle)) {
+      continue;
+    }
     const label = toggle.getAttribute('aria-label') || '';
     const text = toggle.textContent || '';
     if (isPrimaryNavAction(normalizeText(label)) || isPrimaryNavAction(normalizeText(text))) {
@@ -263,7 +283,7 @@ function findConversationSectionHeader(conversationList: HTMLElement, root: HTML
   const chatLabels = mergeLabels(labels.chatsPrimary, labels.chatsFallback);
   const listRect = conversationList.getBoundingClientRect();
   const candidates = Array.from(root.querySelectorAll<HTMLElement>('a, div, span, h1, h2, h3, h4, button, p'))
-    .filter(isVisibleElement)
+    .filter((element) => isVisibleElement(element) && !isConversationElement(element))
     .filter((element) => {
       if (element.contains(conversationList)) return false;
       if (conversationList.contains(element)) return false;
@@ -281,38 +301,50 @@ function findConversationSectionHeader(conversationList: HTMLElement, root: HTML
   return candidates[0] || null;
 }
 
-export function findChatsListContainer(chatsHeader: HTMLElement | null): HTMLElement | null {
+export function findChatsListContainer(
+  chatsHeader: HTMLElement | null,
+  sidebarRoot?: HTMLElement | null
+): HTMLElement | null {
   if (!chatsHeader) {
+    return null;
+  }
+  const boundary = sidebarRoot === undefined ? findSidebarRoot() : sidebarRoot;
+  if (!boundary || !boundary.contains(chatsHeader)) {
     return null;
   }
   if (hasConversationLinks(chatsHeader)) {
     return chatsHeader;
   }
 
-  let sibling = chatsHeader.nextElementSibling as HTMLElement | null;
-  while (sibling) {
-    if (hasConversationLinks(sibling)) {
-      return sibling;
+  if (chatsHeader !== boundary) {
+    let sibling = chatsHeader.nextElementSibling as HTMLElement | null;
+    while (sibling) {
+      if (hasConversationLinks(sibling)) {
+        return sibling;
+      }
+      sibling = sibling.nextElementSibling as HTMLElement | null;
     }
-    sibling = sibling.nextElementSibling as HTMLElement | null;
+
+    let parent = chatsHeader.parentElement;
+    for (let depth = 0; parent && depth < 5 && parent !== document.body && boundary.contains(parent); depth += 1) {
+      const children = Array.from(parent.children) as HTMLElement[];
+      const headerIndex = children.indexOf(chatsHeader);
+      const afterHeader = headerIndex >= 0 ? children.slice(headerIndex + 1) : children;
+      const siblingList = afterHeader.find((child) => hasConversationLinks(child));
+      if (siblingList) {
+        return siblingList;
+      }
+      if (hasConversationLinks(parent)) {
+        return parent;
+      }
+      if (parent === boundary) {
+        break;
+      }
+      parent = parent.parentElement;
+    }
   }
 
-  let parent = chatsHeader.parentElement;
-  for (let depth = 0; parent && depth < 5; depth += 1) {
-    const children = Array.from(parent.children) as HTMLElement[];
-    const headerIndex = children.indexOf(chatsHeader);
-    const afterHeader = headerIndex >= 0 ? children.slice(headerIndex + 1) : children;
-    const siblingList = afterHeader.find((child) => hasConversationLinks(child));
-    if (siblingList) {
-      return siblingList;
-    }
-    if (hasConversationLinks(parent) && parent !== document.body) {
-      return parent;
-    }
-    parent = parent.parentElement;
-  }
-
-  return findFirstConversationList(findSidebarRoot() || document.body);
+  return findFirstConversationList(boundary);
 }
 
 function findFirstConversationList(root: ParentNode): HTMLElement | null {
@@ -683,7 +715,8 @@ export function findChatRowElement(target: Element | null, listRoot?: HTMLElemen
 
   const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
   let current: HTMLElement | null = (anchor?.parentElement || target.closest('div') || target) as HTMLElement | null;
-  const boundary = listRoot || findChatsListContainer(findChatsSection(findSidebarRoot() || document.body));
+  const sidebar = findSidebarRoot();
+  const boundary = listRoot || findChatsListContainer(sidebar ? findChatsSection(sidebar) : null, sidebar);
 
   while (current && current !== document.body) {
     if (boundary && !boundary.contains(current) && current !== boundary) {

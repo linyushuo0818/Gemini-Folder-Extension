@@ -210,7 +210,7 @@ function selectTextAt(composer: HTMLElement, start: number, text: string) {
 
 export const PROMPT_PICKER_MARGIN = 12;
 export const PROMPT_PICKER_GAP = 10;
-const MIN_PROMPT_PICKER_SIDE_HEIGHT = 180;
+export const MIN_PROMPT_PICKER_SIDE_HEIGHT = 250;
 
 export function computePromptPickerPlacement(input: {
   anchorTop: number;
@@ -227,8 +227,8 @@ export function computePromptPickerPlacement(input: {
   const placeAbove = input.desiredHeight <= above || above >= below;
   const sideSpace = placeAbove ? above : below;
 
-  // 单侧空间足够时收紧卡片最大高度并允许列表滚动，避免浮层压住输入框。
-  if (sideSpace >= MIN_PROMPT_PICKER_SIDE_HEIGHT) {
+  // 单侧空间足以容纳完整卡片或至少一条候选项时收紧高度并启用列表滚动，避免列表区被压近 0px。
+  if (input.desiredHeight <= sideSpace || sideSpace >= MIN_PROMPT_PICKER_SIDE_HEIGHT) {
     const height = Math.min(input.desiredHeight, sideSpace);
     const top = Math.round(placeAbove ? input.anchorTop - gap - height : input.anchorBottom + gap);
     return { placeAbove, maxHeight: sideSpace, height, top };
