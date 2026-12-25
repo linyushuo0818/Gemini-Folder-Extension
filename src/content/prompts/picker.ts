@@ -1,5 +1,15 @@
 import { Prompt, promptStore } from './store';
-import { captureComposer, ComposerSession, insertPrompt, isCurrentComposer, restoreComposerFocus, tokenizePromptPreview } from './composer';
+import {
+  captureComposer,
+  ComposerSession,
+  computePromptPickerPlacement,
+  insertPrompt,
+  isCurrentComposer,
+  PROMPT_PICKER_GAP,
+  PROMPT_PICKER_MARGIN,
+  restoreComposerFocus,
+  tokenizePromptPreview
+} from './composer';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
@@ -50,6 +60,7 @@ export class PromptPicker {
   private positionResizeObserver: ResizeObserver | null = null;
   private livenessTimer: number | null = null;
   private geometry = '';
+  private desiredHeight = 0;
   private lockedHeight: number | null = null;
   private loadError = false;
   private selectedPromptId: string | null = null;
@@ -305,8 +316,8 @@ export class PromptPicker {
       composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ??
       composer;
     const rect = anchorEl.getBoundingClientRect();
-    const margin = 12;
-    const gap = 10;
+    const margin = PROMPT_PICKER_MARGIN;
+    const gap = PROMPT_PICKER_GAP;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const width = Math.max(0, Math.min(400, viewportWidth - margin * 2));
@@ -319,26 +330,31 @@ export class PromptPicker {
       picker.style.width = `${width}px`;
       this.lockedHeight = null;
     }
-    if (widthChanged || !this.geometry) this.applyDynamicHeight(picker);
+    if (widthChanged || !this.geometry || !this.desiredHeight) {
+      this.desiredHeight = this.measureDesiredHeight(picker);
+    }
     this.geometry = geometry;
 
-    const height = picker.offsetHeight;
-    const above = rect.top - gap - margin;
-    const below = viewportHeight - rect.bottom - gap - margin;
-    const placeAbove = height <= above || above >= below;
-    const anchoredTop = placeAbove ? rect.top - gap - height : rect.bottom + gap;
-    // 两侧都放不下时让浮层向视口内移动，只有视口高度不足时才滚动。
-    const top = Math.round(Math.max(margin, Math.min(anchoredTop, viewportHeight - margin - height)));
+    const placement = computePromptPickerPlacement({
+      anchorTop: rect.top,
+      anchorBottom: rect.bottom,
+      desiredHeight: this.desiredHeight,
+      viewportHeight,
+      margin,
+      gap
+    });
+    picker.style.maxHeight = `${placement.maxHeight}px`;
+    picker.style.height = `${placement.height}px`;
+    const top = placement.top;
     this.host.style.left = `${left}px`;
     this.host.style.top = `${top}px`;
     setSurfaceOrigin(picker, rect, left, top);
     this.syncListScrollFade(picker.querySelector<HTMLElement>('.list'));
   }
 
-  private applyDynamicHeight(picker: HTMLElement) {
+  private measureDesiredHeight(picker: HTMLElement): number {
     if (this.searchQuery !== '' && this.lockedHeight !== null) {
-      picker.style.height = `${this.lockedHeight}px`;
-      return;
+      return this.lockedHeight;
     }
     const header = picker.querySelector<HTMLElement>('.header')!;
     const list = picker.querySelector<HTMLElement>('.list')!;
@@ -354,10 +370,10 @@ export class PromptPicker {
     const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
     const borders = picker.offsetHeight - picker.clientHeight;
     const height = Math.ceil(header.offsetHeight + listHeight + footer.offsetHeight + borders);
-    picker.style.height = `${height}px`;
     if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
       this.lockedHeight = height;
     }
+    return height;
   }
 
   private getStyles(): string {

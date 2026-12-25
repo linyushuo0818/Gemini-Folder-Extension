@@ -207,3 +207,36 @@ function selectTextAt(composer: HTMLElement, start: number, text: string) {
     offset = end;
   }
 }
+
+export const PROMPT_PICKER_MARGIN = 12;
+export const PROMPT_PICKER_GAP = 10;
+const MIN_PROMPT_PICKER_SIDE_HEIGHT = 180;
+
+export function computePromptPickerPlacement(input: {
+  anchorTop: number;
+  anchorBottom: number;
+  desiredHeight: number;
+  viewportHeight: number;
+  margin?: number;
+  gap?: number;
+}): { placeAbove: boolean; maxHeight: number; height: number; top: number } {
+  const margin = input.margin ?? PROMPT_PICKER_MARGIN;
+  const gap = input.gap ?? PROMPT_PICKER_GAP;
+  const above = Math.max(0, Math.floor(input.anchorTop - gap - margin));
+  const below = Math.max(0, Math.floor(input.viewportHeight - input.anchorBottom - gap - margin));
+  const placeAbove = input.desiredHeight <= above || above >= below;
+  const sideSpace = placeAbove ? above : below;
+
+  // 单侧空间足够时收紧卡片最大高度并允许列表滚动，避免浮层压住输入框。
+  if (sideSpace >= MIN_PROMPT_PICKER_SIDE_HEIGHT) {
+    const height = Math.min(input.desiredHeight, sideSpace);
+    const top = Math.round(placeAbove ? input.anchorTop - gap - height : input.anchorBottom + gap);
+    return { placeAbove, maxHeight: sideSpace, height, top };
+  }
+
+  const maxHeight = Math.max(0, Math.floor(input.viewportHeight - margin * 2));
+  const height = Math.min(input.desiredHeight, maxHeight);
+  const anchoredTop = placeAbove ? input.anchorTop - gap - height : input.anchorBottom + gap;
+  const top = Math.round(Math.max(margin, Math.min(anchoredTop, input.viewportHeight - margin - height)));
+  return { placeAbove, maxHeight, height, top };
+}

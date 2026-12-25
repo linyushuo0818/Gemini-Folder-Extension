@@ -18,6 +18,7 @@ import { SURFACE_THEME_CSS } from './surfaceTheme';
 import { RADIUS_TOKENS_CSS } from './radii';
 import { observeGeminiTheme } from './theme';
 import { moveMenuFocus } from '../dom/menus';
+import { getConversationId } from '../dom/anchors';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
 import { findComposer } from '../prompts/composer';
 
@@ -223,6 +224,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
           }
         } else {
           element = previous.element;
+          if (previous.hasUnread !== row.hasUnread) {
+            updateProjectUnread(element, row);
+          }
           if (previous.chatKey !== row.chatKey) {
             updateProjectChats(element, row, animate);
           } else if (previous.activeIndex !== row.activeIndex) {
@@ -234,9 +238,18 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         rendered.set(row.project.id, snapshotProject(row, element));
       }
     }
+    const anyUnread = rows.some((row) => row.hasUnread);
+    const sectionTitle = panelRoot.querySelector<HTMLElement>('[data-gp-action="toggle-section"]');
     if (collapsed !== state.uiPrefs.projectsCollapsed) {
       collapsed = state.uiPrefs.projectsCollapsed;
       setPanelCollapsed(collapsed);
+    }
+    if (sectionTitle) {
+      sectionTitle.classList.toggle('has-unread', anyUnread);
+      if (anyUnread) sectionTitle.setAttribute('data-gp-unread', 'true');
+      else sectionTitle.removeAttribute('data-gp-unread');
+      if (collapsed && anyUnread) sectionTitle.setAttribute('aria-label', 'Projects (Unread)');
+      else sectionTitle.removeAttribute('aria-label');
     }
     newChatTooltip.reconcile();
     const focusTarget = restoreFocus?.();
@@ -586,6 +599,13 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     const container = panelRoot.querySelector<HTMLElement>('[data-gp-list-container]');
     title?.classList.toggle('collapsed', collapsed);
     title?.setAttribute('aria-expanded', String(!collapsed));
+    if (title) {
+      if (collapsed && title.classList.contains('has-unread')) {
+        title.setAttribute('aria-label', 'Projects (Unread)');
+      } else {
+        title.removeAttribute('aria-label');
+      }
+    }
     container?.toggleAttribute('data-gp-motion-instant', !shouldAnimateMotion());
     title?.toggleAttribute('data-gp-motion-instant', !shouldAnimateMotion());
     container?.classList.toggle('collapsed', collapsed);
@@ -892,24 +912,28 @@ function prepareProjectRows(state: RuntimeState) {
     const group = groups.get(project.id) ?? [];
     const pinned = project.isPinned === true;
     const count = group.length;
+    const hasUnread = group.some(
+      (chat) => chat.conversationId !== state.activeConversationId && state.unreadConversationIds.has(chat.conversationId)
+    );
     const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
     const chats = state.expandedProjectIds.has(project.id)
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
           const absent = state.nativeChatsReady && !state.nativeConversationIds.has(chat.conversationId);
-          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent };
+          const unread = chat.conversationId !== state.activeConversationId && state.unreadConversationIds.has(chat.conversationId);
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent, unread };
         })
       : null;
     const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
-    return { project, pinned, count, headerKey, chats, activeIndex, chatKey: chats && JSON.stringify(chats) };
+    return { project, pinned, count, hasUnread, headerKey, chats, activeIndex, chatKey: chats && JSON.stringify(chats) };
   });
 }
 
 type ProjectRow = ReturnType<typeof prepareProjectRows>[number];
 
-type RenderedProject = Pick<ProjectRow, 'pinned' | 'headerKey' | 'chatKey' | 'activeIndex'> & { element: HTMLElement };
+type RenderedProject = Pick<ProjectRow, 'pinned' | 'hasUnread' | 'headerKey' | 'chatKey' | 'activeIndex'> & { element: HTMLElement };
 
-function snapshotProject({ pinned, headerKey, chatKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
-  return { pinned, headerKey, chatKey, activeIndex, element };
+function snapshotProject({ pinned, hasUnread, headerKey, chatKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
+  return { pinned, hasUnread, headerKey, chatKey, activeIndex, element };
 }
 
 const MISSING_CHAT_TITLE = 'Not in currently loaded history — click to open';
@@ -919,18 +943,30 @@ function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: 
   const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
   for (const index of [previousIndex, row.activeIndex]) {
     if (index < 0) continue;
-    const item = items[index];
+    const item = items[index] as HTMLElement | undefined;
+    if (!item) continue;
     const active = index === row.activeIndex;
     item.classList.toggle('active', active);
-    if (!row.chats?.[index].absent) continue;
-    const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link')!;
+    const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link');
+    if (active) {
+      item.classList.remove('unread');
+      item.removeAttribute('data-gp-unread');
+      item.querySelector('.gp-chat-unread')?.remove();
+      const ariaLabel = link?.getAttribute('aria-label');
+      if (ariaLabel?.endsWith(' (Unread)')) {
+        const stripped = ariaLabel.slice(0, -' (Unread)'.length);
+        if (stripped) link!.setAttribute('aria-label', stripped);
+        else link!.removeAttribute('aria-label');
+      }
+    }
+    if (!row.chats?.[index]?.absent || !link) continue;
     item.classList.toggle('missing', !active);
     if (active) {
       link.removeAttribute('title');
       link.querySelector('.gp-chat-missing')?.remove();
     } else {
       link.title = MISSING_CHAT_TITLE;
-      link.insertAdjacentHTML('beforeend', MISSING_CHAT_BADGE);
+      if (!link.querySelector('.gp-chat-missing')) link.insertAdjacentHTML('beforeend', MISSING_CHAT_BADGE);
     }
   }
 }
@@ -941,17 +977,35 @@ function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
   return chats.map((chat, index) => {
     const isActive = index === activeIndex;
     const isMissing = !isActive && chat.absent;
+    const isUnread = !isActive && chat.unread;
+    const chatTitle = chat.title || 'Untitled chat';
     return `
-      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}" ${isMissing ? `title="${MISSING_CHAT_TITLE}"` : ''}>
+      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}"${isUnread ? ` aria-label="${escapeAttr(`${chatTitle} (Unread)`)}"` : ''}${isMissing ? ` title="${MISSING_CHAT_TITLE}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
-          <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
+          <span class="gp-chat-title">${escapeHtml(chatTitle)}</span>
           ${isMissing ? MISSING_CHAT_BADGE : ''}
         </a>
-        <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
+        <span class="gp-chat-trailing">
+          ${isUnread ? '<span class="gp-chat-unread" aria-hidden="true"></span>' : ''}
+          <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
+        </span>
       </div>
     `;
   }).join('');
+}
+
+function updateProjectUnread(element: HTMLElement, row: ProjectRow) {
+  const toggle = element.querySelector<HTMLElement>('.gp-project-row');
+  if (!toggle) return;
+  toggle.classList.toggle('has-unread', row.hasUnread);
+  if (row.hasUnread) {
+    toggle.setAttribute('data-gp-unread', 'true');
+    toggle.setAttribute('aria-label', `${row.project.name} (Unread)`);
+  } else {
+    toggle.removeAttribute('data-gp-unread');
+    toggle.setAttribute('aria-label', row.project.name);
+  }
 }
 
 function updateProjectChats(element: HTMLElement, row: ProjectRow, animate: boolean) {
@@ -979,11 +1033,12 @@ function updateProjectChats(element: HTMLElement, row: ProjectRow, animate: bool
 }
 
 function renderProjectRow(row: ProjectRow): string {
-  const { project, count } = row;
+  const { project, count, hasUnread } = row;
   const isExpanded = row.chats !== null;
+  const projectAriaLabel = hasUnread ? `${project.name} (Unread)` : project.name;
   return `
     <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(project.name)}" aria-expanded="${isExpanded}">
+      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}${hasUnread ? ' has-unread' : ''}"${hasUnread ? ' data-gp-unread="true"' : ''} data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(projectAriaLabel)}" aria-expanded="${isExpanded}">
         <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
         <span class="gp-label">${escapeHtml(project.name)}</span>
         ${renderProjectPin(project)}
@@ -1026,6 +1081,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-section: rgba(0, 0, 0, 0.54);
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
+        --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #3186ff);
 
         --gp-spacing-row: 0px;
 
@@ -1049,6 +1105,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-section: rgba(255, 255, 255, 0.62);
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
+        --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #a8c7fa);
       }
 
       * {
@@ -1194,6 +1251,26 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         transform: rotate(-90deg);
       }
 
+      @keyframes gp-unread-in {
+        from { opacity: 0; transform: scale(0.5); }
+        to { opacity: 1; transform: scale(1); }
+      }
+
+      .gp-section-unread {
+        width: 7px;
+        height: 7px;
+        margin-inline-start: 4px;
+        border-radius: var(--gp-radius-circle);
+        background: var(--gp-unread);
+        flex: 0 0 7px;
+        display: none;
+      }
+
+      .gp-title.collapsed.has-unread .gp-section-unread {
+        display: inline-block;
+        animation: gp-unread-in 180ms var(--gp-motion-ease) both;
+      }
+
       .gp-list-container {
         display: grid;
         grid-template-rows: 1fr;
@@ -1229,9 +1306,13 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-new-chat:focus-visible, .gp-kebab:focus-visible, .gp-chat-kebab:focus-visible, .gp-chat-link:focus-visible {
         outline: 2px solid var(--gp-fg-muted); outline-offset: -2px;
       }
-      [data-gp-motion-instant], [data-gp-motion-instant] .gp-chevron { transition: none !important; }
+      [data-gp-motion-instant], [data-gp-motion-instant] .gp-chevron,
+      [data-gp-motion-instant] .gp-row-trailing::after,
+      [data-gp-motion-instant] .gp-chat-unread,
+      [data-gp-motion-instant] .gp-section-unread { transition: none !important; animation: none !important; }
       @media (prefers-reduced-motion: reduce) {
-        .gp-project-collapse, .gp-list-container, .gp-chevron { transition: none; }
+        .gp-project-collapse, .gp-list-container, .gp-chevron,
+        .gp-row-trailing::after, .gp-chat-unread, .gp-section-unread { transition: none; animation: none; }
       }
 
       .gp-row {
@@ -1284,6 +1365,13 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+
+      .gp-project-row.has-unread:not(.active) .gp-label {
+        font-weight: 500;
+        font-variation-settings: "ROND" 0, "slnt" 0,
+          var(--gem-sys-typography-type-scale--body-s-font-width, "wdth" 92),
+          "wght" 500;
       }
 
       .gp-new .gp-icon {
@@ -1350,8 +1438,36 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       .gp-row:focus-within .gp-project-count,
       .gp-row:hover .gp-project-count,
-      .gp-row.gp-force-hover .gp-project-count {
+      .gp-row.gp-force-hover .gp-project-count,
+      .gp-project-row.has-unread:not(.active) .gp-project-count {
         opacity: 0;
+      }
+
+      .gp-row-trailing::after {
+        content: '';
+        position: absolute;
+        inset-inline-end: 12px;
+        top: 12px;
+        width: 8px;
+        height: 8px;
+        border-radius: var(--gp-radius-circle);
+        background: var(--gp-unread);
+        opacity: 0;
+        transform: scale(0.6);
+        transition: opacity 0.15s ease, transform 180ms var(--gp-motion-ease);
+        pointer-events: none;
+      }
+
+      .gp-project-row.has-unread:not(.active) .gp-row-trailing::after {
+        opacity: 1;
+        transform: scale(1);
+      }
+
+      .gp-project-row.has-unread:not(.active):hover .gp-row-trailing::after,
+      .gp-project-row.has-unread:not(.active):focus-within .gp-row-trailing::after,
+      .gp-project-row.has-unread:not(.active).gp-force-hover .gp-row-trailing::after {
+        opacity: 0;
+        transform: scale(0.6);
       }
 
       .gp-new-chat {
@@ -1459,6 +1575,11 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         color: var(--gp-fg);
       }
 
+      .gp-chat-row.unread:not(.active) {
+        color: var(--gp-fg);
+        font-weight: 500;
+      }
+
       .gp-chat-row.gp-force-hover {
         background: var(--gp-bg-hover);
       }
@@ -1529,6 +1650,36 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         background: rgba(189, 193, 198, 0.1);
       }
 
+      .gp-chat-trailing {
+        position: relative;
+        width: 24px;
+        height: 24px;
+        margin-inline-end: -4px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .gp-chat-unread {
+        position: absolute;
+        width: 8px;
+        height: 8px;
+        border-radius: var(--gp-radius-circle);
+        background: var(--gp-unread);
+        pointer-events: none;
+        opacity: 1;
+        transform: scale(1);
+        transition: opacity 0.15s ease, transform 180ms var(--gp-motion-ease);
+      }
+
+      .gp-chat-row:focus-within .gp-chat-unread,
+      .gp-chat-row:hover .gp-chat-unread,
+      .gp-chat-row.gp-force-hover .gp-chat-unread {
+        opacity: 0;
+        transform: scale(0.6);
+      }
+
       .gp-chat-kebab {
         position: relative;
         width: 24px;
@@ -1543,7 +1694,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         cursor: pointer;
         opacity: 0;
         transition: background 0.15s ease, opacity 0.15s ease;
-        margin-right: -4px;
         flex-shrink: 0;
       }
       /* 视觉保持 24px 克制尺寸，透明热区扩展至 32px 以对齐行高（菲茨定律）。 */
@@ -1605,6 +1755,7 @@ function formatDriveStatusLabel(status: CloudSyncStatus): string {
 export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
   const collapsed = state.uiPrefs.projectsCollapsed;
   const hasProjects = state.projects.length > 0;
+  const anyUnread = rows.some((row) => row.hasUnread);
   const chevronSvg = renderUiIcon('chevronDown', 13);
   const warningTitle = getSyncWarningTitle(syncStatus);
 
@@ -1612,9 +1763,10 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
     <div class="gp-panel">
       <!-- Header with Chevron and Section Options -->
       <div class="gp-header">
-        <div class="gp-title ${collapsed ? 'collapsed' : ''}" data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
+        <div class="gp-title ${collapsed ? 'collapsed' : ''}${anyUnread ? ' has-unread' : ''}"${anyUnread ? ' data-gp-unread="true"' : ''}${collapsed && anyUnread ? ' aria-label="Projects (Unread)"' : ''} data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
           <span>Projects</span>
           <span class="gp-chevron">${chevronSvg}</span>
+          <span class="gp-section-unread" aria-hidden="true"></span>
         </div>
         ${hasProjects ? `
           <button class="gp-header-menu gp-create" type="button" data-gp-action="new-project" aria-label="New Project">
@@ -3644,41 +3796,90 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
   let positionListeners: AbortController | null = null;
   let observedContainer: Element | null = null;
   let composerResizeObserver: ResizeObserver | null = null;
+  let retryTimer: number | null = null;
+  let retryDeadline = 0;
+  let settleRaf: number | null = null;
+  let settleDeadline = 0;
+
+  function cancelRetry() {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (settleRaf !== null) {
+      window.cancelAnimationFrame(settleRaf);
+      settleRaf = null;
+    }
+  }
+
+  function scheduleSettleTracking() {
+    if (!currentProject || settleRaf !== null || typeof window.requestAnimationFrame !== 'function') return;
+    if (Date.now() >= settleDeadline) return;
+    settleRaf = window.requestAnimationFrame(() => {
+      settleRaf = null;
+      position();
+      if (currentProject && Date.now() < settleDeadline) {
+        scheduleSettleTracking();
+      }
+    });
+  }
 
   function position() {
     if (!currentProject) return;
     const composer = findComposer();
-    const container = composer?.closest('input-area-v2, [data-node-type="input-area"], .input-area, form, input-area, rich-textarea') ?? composer;
-    if (container !== observedContainer && typeof ResizeObserver !== 'undefined') {
+    const liveComposer = composer?.isConnected ? composer : null;
+    const container = liveComposer?.closest('input-area-v2, [data-node-type="input-area"], .input-area, form, input-area, rich-textarea') ?? liveComposer;
+    const liveContainer = container?.isConnected ? container : null;
+    if (liveContainer !== observedContainer && typeof ResizeObserver !== 'undefined') {
       composerResizeObserver?.disconnect();
-      observedContainer = container;
-      if (container) {
+      observedContainer = liveContainer;
+      if (liveContainer) {
         composerResizeObserver ??= new ResizeObserver(position);
-        composerResizeObserver.observe(container);
+        composerResizeObserver.observe(liveContainer);
       }
     }
-    const rect = container?.getBoundingClientRect();
-    if (!rect) {
-      pill.style.left = '';
-      pill.style.bottom = '';
+    const rect = liveContainer?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      // 输入框尚未完成布局时保持不可见，避免先在默认位置闪现再跳位。
+      pill.style.visibility = 'hidden';
+      if (retryTimer === null && Date.now() < retryDeadline) {
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          position();
+        }, 80);
+      }
       return;
+    }
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
     }
     const { width } = pill.getBoundingClientRect();
     const left = clampOverlayOffset(rect.left + (rect.width - width) / 2, width, window.innerWidth);
     pill.style.left = `${left + width / 2}px`;
     pill.style.bottom = `${window.innerHeight - rect.top + FLOATING_OVERLAY_MARGIN}px`;
+    pill.style.visibility = '';
   }
 
   function setProject(project: Project | null) {
     if (!project) {
+      cancelRetry();
+      retryDeadline = 0;
+      settleDeadline = 0;
       currentProject = null;
       pill.hidden = true;
+      pill.style.visibility = '';
       positionListeners?.abort();
       positionListeners = null;
       composerResizeObserver?.disconnect();
       observedContainer = null;
       return;
     }
+    cancelRetry();
+    const now = Date.now();
+    retryDeadline = now + 1500;
+    // 路由从已有对话切回空白 /app 时输入框宽高不变但会从底部上移到页面居中，短窗跟踪帧完成对齐。
+    settleDeadline = now + 500;
     if (project.name !== currentProject?.name) name.textContent = project.name;
     if (project.icon !== currentProject?.icon || project.color !== currentProject?.color ||
         project.iconStyle !== currentProject?.iconStyle) {
@@ -3693,6 +3894,7 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
     }
     pill.hidden = false;
     position();
+    scheduleSettleTracking();
   }
 
   return { setProject };
@@ -3722,8 +3924,9 @@ function navigateToProjectChat(conversationId: string, fallbackHref: string) {
 function findNativeChatLink(conversationId: string): HTMLAnchorElement | null {
   const nativeLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]'));
   return nativeLinks.find((link) => {
-    if (!link.href.includes(`/app/${conversationId}`)) return false;
-    if (!link.closest('nav, aside, [role="navigation"], [role="complementary"]')) return false;
+    if (link.closest('#gemini-projects-host')) return false;
+    if (getConversationId(link.href) !== conversationId) return false;
+    if (!link.closest('bard-sidenav, nav, aside, [role="navigation"], [role="complementary"], side-nav, mat-sidenav')) return false;
     return true;
   }) || null;
 }

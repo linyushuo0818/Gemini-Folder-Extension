@@ -12,7 +12,7 @@ import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { evaluatePendingNewChatTransition, extractAppConversationId, isBlankNewChatUrl } from '../src/content/pendingNewChat';
 import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
-import { tokenizePromptPreview } from '../src/content/prompts/composer';
+import { computePromptPickerPlacement, tokenizePromptPreview } from '../src/content/prompts/composer';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, computeNewChatTooltipPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
@@ -265,6 +265,7 @@ function createPanelState(): RuntimeState {
     chatIndex: new Map(),
     expandedProjectIds: new Set(),
     nativeConversationIds: new Set(),
+    unreadConversationIds: new Set(),
     nativeChatsReady: true,
     activeConversationId: null,
     ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
@@ -640,4 +641,74 @@ test('new chat tooltip flips below near the top and stays within both viewport e
   assert.deepEqual(computeNewChatTooltipPosition(
     { left: 290, width: 28, top: 120, bottom: 148 }, tooltip, viewport
   ), { left: 180, top: 88 });
+});
+
+test('computePromptPickerPlacement clamps card height to side space so it never overlaps a centered composer', () => {
+  // 还原空白 /app 首页居中输入框（viewport 746px，输入框 top=341 bottom=405）
+  const centered = computePromptPickerPlacement({
+    anchorTop: 341,
+    anchorBottom: 405,
+    desiredHeight: 356,
+    viewportHeight: 746
+  });
+  assert.equal(centered.placeAbove, true);
+  assert.equal(centered.maxHeight, 319);
+  assert.equal(centered.height, 319);
+  assert.equal(centered.top, 12);
+  assert.equal(centered.top + centered.height, 331); // 严格停在 anchorTop - 10
+
+  // 底部输入框上方空间充足时保持完整内容高度
+  const bottomComposer = computePromptPickerPlacement({
+    anchorTop: 640,
+    anchorBottom: 704,
+    desiredHeight: 356,
+    viewportHeight: 746
+  });
+  assert.equal(bottomComposer.placeAbove, true);
+  assert.equal(bottomComposer.height, 356);
+  assert.equal(bottomComposer.top, 640 - 10 - 356);
+
+  // 视口极矮时回退到视口高度约束
+  const tiny = computePromptPickerPlacement({
+    anchorTop: 150,
+    anchorBottom: 214,
+    desiredHeight: 300,
+    viewportHeight: 320
+  });
+  assert.equal(tiny.maxHeight, 296);
+  assert.equal(tiny.top, 12);
+});
+
+test('3-level unread markup highlights unread chats, folders, and collapsed section header while suppressing active chat', () => {
+  const state = createPanelState();
+  state.projects.push(
+    { id: 'p1', name: 'Research', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 0 },
+    { id: 'p2', name: 'Notes', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 2, updatedAt: 2, sortIndex: 1 }
+  );
+  state.chatIndex.set('c1', { conversationId: 'c1', title: 'Paper Summary', projectId: 'p1', updatedAt: 10 });
+  state.chatIndex.set('c2', { conversationId: 'c2', title: 'Read Chat', projectId: 'p1', updatedAt: 5 });
+  state.chatIndex.set('c3', { conversationId: 'c3', title: 'Collapsed Unread', projectId: 'p2', updatedAt: 8 });
+  state.nativeConversationIds = new Set(['c1', 'c2', 'c3']);
+  state.unreadConversationIds = new Set(['c1', 'c3']);
+  state.expandedProjectIds.add('p1');
+  state.uiPrefs.projectsCollapsed = true;
+
+  const markup = buildPanelMarkup(state, createDefaultSyncStatus());
+  assert.match(markup, /class="gp-title collapsed has-unread"\s+data-gp-unread="true"\s+aria-label="Projects \(Unread\)"[^>]*>[\s\S]*?<span class="gp-section-unread"/);
+  assert.match(markup, /data-gp-project-id="p1"[\s\S]*?gp-project-row active has-unread"\s+data-gp-unread="true"[^>]*aria-label="Research \(Unread\)"/);
+  assert.match(markup, /data-gp-project-id="p2"[\s\S]*?gp-project-row  has-unread"\s+data-gp-unread="true"[^>]*aria-label="Notes \(Unread\)"/);
+  assert.match(markup, /gp-chat-row\s+unread"\s+data-gp-unread="true"[^>]*data-gp-chat-id="c1"[\s\S]*?<span class="gp-chat-trailing">\s*<span class="gp-chat-unread" aria-hidden="true"><\/span>/);
+  assert.doesNotMatch(markup, /data-gp-chat-id="c2"[\s\S]*?gp-chat-unread/);
+
+  // 展开分区移除折叠专用的 aria-label
+  state.uiPrefs.projectsCollapsed = false;
+  assert.doesNotMatch(buildPanelMarkup(state, createDefaultSyncStatus()), /aria-label="Projects \(Unread\)"/);
+  state.uiPrefs.projectsCollapsed = true;
+
+  // 打开 c1 立即清除 c1 与 p1 的未读状态
+  state.activeConversationId = 'c1';
+  const afterOpen = buildPanelMarkup(state, createDefaultSyncStatus());
+  assert.doesNotMatch(afterOpen, /data-gp-project-id="p1"[^>]*has-unread/);
+  assert.doesNotMatch(afterOpen, /data-gp-chat-id="c1"[\s\S]*?gp-chat-unread/);
+  assert.match(afterOpen, /data-gp-project-id="p2"[\s\S]*?has-unread/);
 });

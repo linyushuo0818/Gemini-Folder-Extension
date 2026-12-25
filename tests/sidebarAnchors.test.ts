@@ -9,6 +9,8 @@ import {
   injectProjectsSection
 } from '../src/content/dom/anchors';
 import { findMenuListContainer, isGeminiChatMenu } from '../src/content/dom/menus';
+import { isNativeChatInProgress, isNativeChatUnread, isRelevantUnreadMutation } from '../src/content/dom/unread';
+import { findNativeNewChatButton, isNativeNewChatButtonElement } from '../src/content/pendingNewChat';
 
 const GEMINI_ORIGIN = 'https://gemini.google.com';
 const PROJECTS_HOST_ID = 'gemini-projects-host';
@@ -74,6 +76,13 @@ class FixtureElement {
     return this.shadowRoot;
   }
 
+  get classList() {
+    const classes = () => (this.getAttribute('class') || '').split(/\s+/).filter(Boolean);
+    return {
+      contains: (name: string) => classes().includes(name)
+    };
+  }
+
   contains(node: FixtureElement): boolean {
     return node === this || this.children.some((child) => child.contains(node));
   }
@@ -82,12 +91,16 @@ class FixtureElement {
     return selectors.split(',').some((selector) => {
       const parts = selector.trim().split(/\s+/);
       const compound = parts.pop()!;
-      const match = /^([\w*-]+)?(?:#([\w-]+))?(?:\.([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(compound);
+      const match = /^([\w*-]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(compound);
       assert.ok(match, `Unsupported fixture selector ${compound}`);
-      const [, tag, id, className, attribute, value] = match;
+      const [, tag, id, classPart, attribute, value] = match;
       if (tag && tag !== '*' && this.tagName.toLowerCase() !== tag) return false;
       if (id && this.id !== id) return false;
-      if (className && !this.getAttribute('class')?.split(/\s+/).includes(className)) return false;
+      if (classPart) {
+        const classes = this.getAttribute('class')?.split(/\s+/) ?? [];
+        const required = classPart.slice(1).split('.');
+        if (!required.every((name) => classes.includes(name))) return false;
+      }
       if (attribute && (value === undefined ? this.getAttribute(attribute) === null : this.getAttribute(attribute) !== value)) {
         return false;
       }
@@ -176,7 +189,8 @@ function createDocument(lang: string) {
     },
     navigator: { language: lang, languages: [lang] },
     HTMLElement: FixtureElement,
-    HTMLAnchorElement: FixtureAnchor
+    HTMLAnchorElement: FixtureAnchor,
+    Element: FixtureElement
   };
   for (const [name, value] of Object.entries(globals)) {
     originalGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -432,4 +446,88 @@ test('Injected menu items and their descendants do not count as native chat acti
   const deleteItem = addElement(menu, 'button', { 'data-test-id': 'delete-button' }, 'Eliminar');
   assert.equal(isGeminiChatMenu(root), true);
   assert.equal(findMenuListContainer(root).deleteItem, deleteItem);
+});
+
+test('unread and in-progress detection handles hidden project rows, ancestor visibility toggles, and ignores hover churn', () => {
+  const { rows } = createBaseSidebar('en', 4);
+  const [r1, r2, r3, r4] = rows;
+
+  // 归入项目被隐藏的原生行仍可检测原生未读点
+  r1.row.attributes['data-gp-native-hidden'] = 'true';
+  const badge1 = addElement(r1.link, 'remy-goal-status-badge');
+  addElement(badge1, 'span', { class: 'badge-icon unread', 'aria-hidden': 'true' });
+  assert.equal(isNativeChatUnread(r1.row as unknown as Element, r1.link as unknown as Element), true);
+  assert.equal(isNativeChatInProgress(r1.row as unknown as Element, r1.link as unknown as Element), false);
+
+  // 生成中状态不应误判为未读
+  const badge2 = addElement(r2.link, 'remy-goal-status-badge');
+  const spinner = addElement(badge2, 'span', { class: 'badge-icon in-progress' });
+  assert.equal(isNativeChatUnread(r2.row as unknown as Element, r2.link as unknown as Element), false);
+  assert.equal(isNativeChatInProgress(r2.row as unknown as Element, r2.link as unknown as Element), true);
+  assert.equal(isRelevantUnreadMutation({
+    type: 'attributes',
+    attributeName: 'class',
+    target: spinner as unknown as Node,
+    oldValue: 'badge-icon in-progress'
+  } as unknown as MutationRecord), true);
+
+  // 父容器隐藏状态切换应被 observer 捕获
+  const wrapper = addElement(r3.link, 'div', { class: 'badge-wrapper', hidden: '' });
+  addElement(wrapper, 'span', { class: 'soft-badge-dot' });
+  assert.equal(isNativeChatUnread(r3.row as unknown as Element, r3.link as unknown as Element), false);
+  delete wrapper.attributes.hidden;
+  assert.equal(isNativeChatUnread(r3.row as unknown as Element, r3.link as unknown as Element), true);
+  assert.equal(isRelevantUnreadMutation({
+    type: 'attributes',
+    attributeName: 'hidden',
+    target: wrapper as unknown as Node,
+    oldValue: ''
+  } as unknown as MutationRecord), true);
+
+  // Hover 菜单按钮增删与标题文本不应触发未读或重扫
+  addElement(r4.link, 'span', { class: 'title-text' }, 'Unread');
+  const actionsContainer = addElement(r4.row, 'div', { class: 'conversation-actions-container' });
+  const kebab = addElement(actionsContainer, 'button', { 'data-test-id': 'actions-menu-button' });
+  assert.equal(isNativeChatUnread(r4.row as unknown as Element, r4.link as unknown as Element), false);
+  assert.equal(isRelevantUnreadMutation({
+    type: 'childList',
+    target: actionsContainer as unknown as Node,
+    addedNodes: [kebab] as unknown as NodeList,
+    removedNodes: [] as unknown as NodeList
+  } as unknown as MutationRecord), false);
+});
+
+test('findNativeNewChatButton resolves direct test-id, wrapped buttons, and /u/N/app links without hard reload', () => {
+  const { nav, list } = createBaseSidebar('en', 2, 'a');
+  const direct = findNativeNewChatButton(nav as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN);
+  assert.equal(direct?.getAttribute('data-test-id'), 'new-chat-button');
+  assert.equal(isNativeNewChatButtonElement(direct as unknown as Element, nav as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN), true);
+
+  // 外层 wrapper 包裹内部 button 的场景
+  const body = createDocument('en');
+  const sidebar = addElement(body, 'bard-sidenav');
+  const wrapper = addElement(sidebar, 'div', { 'data-testid': 'new-chat-button' });
+  const innerBtn = addElement(wrapper, 'button', {}, 'New chat');
+  const resolvedWrapped = findNativeNewChatButton(sidebar as unknown as HTMLElement, null, GEMINI_ORIGIN);
+  assert.equal(resolvedWrapped, innerBtn as unknown as HTMLElement);
+  assert.equal(isNativeNewChatButtonElement(innerBtn as unknown as Element, sidebar as unknown as HTMLElement, null, GEMINI_ORIGIN), true);
+  assert.equal(isNativeNewChatButtonElement(body as unknown as Element, sidebar as unknown as HTMLElement, null, GEMINI_ORIGIN), false);
+
+  // 无 test-id 时回退到侧栏内 /u/2/app 链接
+  const body2 = createDocument('en');
+  const sidebar2 = addElement(body2, 'bard-sidenav');
+  const nav2 = addElement(sidebar2, 'nav');
+  const fallbackLink = addElement(nav2, 'a', { href: '/u/2/app' }, 'New chat');
+  const resolvedFallback = findNativeNewChatButton(sidebar2 as unknown as HTMLElement, null, GEMINI_ORIGIN);
+  assert.equal(resolvedFallback, fallbackLink as unknown as HTMLElement);
+
+  // 新版 Base UI 将 bard-sidenav 嵌套在 main 内时仍能定位侧栏内的 new-chat-button
+  const body3 = createDocument('en');
+  const main3 = addElement(body3, 'main');
+  const sidebar3 = addElement(main3, 'bard-sidenav');
+  const baseUiNewChat = addElement(sidebar3, 'a', { 'data-test-id': 'new-chat-button', href: '/app' }, 'New chat');
+  assert.equal(
+    findNativeNewChatButton(sidebar3 as unknown as HTMLElement, null, GEMINI_ORIGIN),
+    baseUiNewChat as unknown as HTMLElement
+  );
 });

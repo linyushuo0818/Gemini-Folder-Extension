@@ -419,15 +419,17 @@ function scheduleTryInject() {
 
 function startObserver() {
     if (observer) return;
-    // 让浏览器在布局完成后通知旧入口隐藏，流式输出期间只检查节点关系。
-    buttonSizeObserver = new ResizeObserver(entries => {
-        if (entries.some(({ target, contentRect }) =>
-            target === currentButton && !contentRect.width && !contentRect.height
-        )) {
-            currentComposerRoot = null;
-            scheduleTryInject();
-        }
-    });
+    if (typeof ResizeObserver !== 'undefined') {
+        // 让浏览器在布局完成后通知旧入口隐藏，流式输出期间只检查节点关系。
+        buttonSizeObserver = new ResizeObserver(entries => {
+            if (entries.some(({ target, contentRect }) =>
+                target === currentButton && !contentRect.width && !contentRect.height
+            )) {
+                currentComposerRoot = null;
+                scheduleTryInject();
+            }
+        });
+    }
     observer = new MutationObserver((mutations) => {
         if (
             currentButton?.isConnected &&
