@@ -89,11 +89,6 @@ const state: RuntimeState = {
   nativeConversationIds: new Set(),
   unreadConversationIds: new Set(),
   activeConversationId: getConversationId(window.location.href),
-  ui: {
-    createModalOpen: false,
-    contextMenuOpen: false,
-    pendingMoveConversationId: null
-  },
   uiPrefs: createEmptyState().uiPrefs
 };
 

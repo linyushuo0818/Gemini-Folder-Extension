@@ -7,8 +7,12 @@ const globalApi = globalThis as typeof globalThis & {
 
 export const webext = globalApi.chrome ?? globalApi.browser;
 
+export function getWebext() {
+  return globalApi.chrome ?? globalApi.browser ?? webext;
+}
+
 function requireWebext() {
-  const api = globalApi.chrome ?? globalApi.browser ?? webext;
+  const api = getWebext();
   if (!api) {
     throw new Error('WebExtension API is not available in this environment.');
   }

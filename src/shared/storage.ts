@@ -1,5 +1,4 @@
 import { ChatRef, DEFAULT_PROJECT_ICON_STYLE, Project, ProjectIcon, ProjectIconStyle, PROJECT_ICONS, PROJECT_ICON_STYLES, StoredState } from './types';
-import { storageLocalGet, storageLocalSet } from './webext';
 
 export const STORAGE_KEY = 'gemini_projects_v1';
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -160,17 +159,4 @@ export function normalizeProjectsState(raw: unknown, strict = false): StoredStat
       iconMotionEnabled: raw.uiPrefs?.iconMotionEnabled !== false
     }
   };
-}
-
-export async function loadState(): Promise<StoredState> {
-  const result = await storageLocalGet<Record<string, unknown>>(STORAGE_KEY);
-  const raw = result[STORAGE_KEY];
-  if (raw === undefined) return createEmptyState();
-  const state = normalizeProjectsState(raw);
-  if (!state) throw new Error('Could not read projects data.');
-  return state;
-}
-
-export async function saveState(state: StoredState): Promise<void> {
-  await storageLocalSet({ [STORAGE_KEY]: state });
 }

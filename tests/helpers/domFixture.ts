@@ -505,6 +505,12 @@ export class FixtureNode extends FixtureEventTarget {
     return child;
   }
 
+  removeChild<T extends FixtureNode>(child: T): T {
+    assert.equal(child.parentNode, this, 'Node to remove is not a child of this parent');
+    child.remove();
+    return child;
+  }
+
   remove(): void {
     if (!this.parentNode) return;
     const index = this.parentNode.childNodes.indexOf(this);
@@ -694,12 +700,7 @@ export class FixtureDocumentFragment extends FixtureNode {
   }
 
   querySelectorAll<E extends FixtureElement = FixtureElement>(selector: string): E[] {
-    const matches: E[] = [];
-    for (const child of this.children) {
-      if (child.matches(selector)) matches.push(child as E);
-      matches.push(...child.querySelectorAll<E>(selector));
-    }
-    return matches;
+    return collectMatchingDescendants<E>(this, this, selector);
   }
 }
 
@@ -981,12 +982,7 @@ export class FixtureElement extends FixtureNode {
   }
 
   querySelectorAll<E extends FixtureElement = FixtureElement>(selector: string): E[] {
-    const matches: E[] = [];
-    for (const child of this.children) {
-      if (child.matches(selector)) matches.push(child as E);
-      matches.push(...child.querySelectorAll<E>(selector));
-    }
-    return matches;
+    return collectMatchingDescendants<E>(this, this, selector);
   }
 
   focus(_options?: { preventScroll?: boolean }): void {
@@ -1052,6 +1048,20 @@ export class FixtureElement extends FixtureNode {
   get offsetHeight(): number {
     return this.getBoundingClientRect().height;
   }
+
+  get clientWidth(): number {
+    return this.getBoundingClientRect().width;
+  }
+
+  get clientHeight(): number {
+    return this.getBoundingClientRect().height;
+  }
+
+  get scrollHeight(): number {
+    return this.getBoundingClientRect().height;
+  }
+
+  scrollIntoView(_options?: unknown): void {}
 
   getBoundingClientRect() {
     if (this.hidden || this.style.getPropertyValue('display') === 'none') {
@@ -1840,7 +1850,7 @@ function readIdent(source: string, start: number): { value: string; next: number
   return { value: unescapeCss(raw), next: i };
 }
 
-function matchesCompound(el: FixtureElement, compound: string): boolean {
+function matchesCompound(el: FixtureElement, compound: string, scopeNode?: FixtureNode | null): boolean {
   assert.ok(compound.length > 0, 'Empty compound selector');
   let i = 0;
 
@@ -1948,8 +1958,10 @@ function matchesCompound(el: FixtureElement, compound: string): boolean {
       } else if (pseudo === 'focus' || pseudo === 'focus-visible') {
         const root = el.getRootNode() as { activeElement?: FixtureElement | null };
         if (root.activeElement !== el) return false;
+      } else if (pseudo === 'scope') {
+        if (el !== scopeNode) return false;
       } else if (pseudo === 'not') {
-        if (matchesSelectorList(el, arg)) return false;
+        if (matchesSelectorList(el, arg, scopeNode)) return false;
       } else if (pseudo === 'nth-child') {
         const siblings = el.parentElement?.children;
         const index = siblings ? siblings.indexOf(el) + 1 : 0;
@@ -1964,28 +1976,50 @@ function matchesCompound(el: FixtureElement, compound: string): boolean {
   return true;
 }
 
-function matchesSteps(el: FixtureElement, steps: SelectorStep[], stepIdx: number): boolean {
-  if (!matchesCompound(el, steps[stepIdx].compound)) return false;
+function matchesSteps(
+  el: FixtureElement,
+  steps: SelectorStep[],
+  stepIdx: number,
+  scopeNode?: FixtureNode | null
+): boolean {
+  if (!matchesCompound(el, steps[stepIdx].compound, scopeNode)) return false;
   if (stepIdx === 0) return true;
   const combinator = steps[stepIdx - 1].combinatorToNext;
   if (combinator === '>') {
-    return el.parentElement !== null && matchesSteps(el.parentElement, steps, stepIdx - 1);
+    return el.parentElement !== null && matchesSteps(el.parentElement, steps, stepIdx - 1, scopeNode);
   }
   let ancestor = el.parentElement;
   while (ancestor) {
-    if (matchesSteps(ancestor, steps, stepIdx - 1)) return true;
+    if (matchesSteps(ancestor, steps, stepIdx - 1, scopeNode)) return true;
     ancestor = ancestor.parentElement;
   }
   return false;
 }
 
-export function matchesSelectorList(el: FixtureElement, selectors: string): boolean {
+export function matchesSelectorList(
+  el: FixtureElement,
+  selectors: string,
+  scopeNode: FixtureNode | null = el
+): boolean {
   const list = splitSelectorList(selectors);
   assert.ok(list.length > 0, `Empty selector "${selectors}"`);
   return list.some((branch) => {
     const steps = tokenizeComplexSelector(branch);
-    return steps.length > 0 && matchesSteps(el, steps, steps.length - 1);
+    return steps.length > 0 && matchesSteps(el, steps, steps.length - 1, scopeNode);
   });
+}
+
+function collectMatchingDescendants<E extends FixtureElement>(
+  container: FixtureElement | FixtureDocumentFragment,
+  scopeNode: FixtureNode,
+  selector: string,
+  out: E[] = []
+): E[] {
+  for (const child of container.children) {
+    if (matchesSelectorList(child, selector, scopeNode)) out.push(child as E);
+    collectMatchingDescendants<E>(child, scopeNode, selector, out);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

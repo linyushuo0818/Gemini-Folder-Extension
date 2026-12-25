@@ -1,6 +1,6 @@
-import { mergeFoldDelta, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
+import { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
 import type { BackgroundResponse } from '../../shared/types';
-import { runtimeSendMessage, storageLocalGet, storageLocalSet, webext } from '../../shared/webext';
+import { getWebext, runtimeSendMessage } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
@@ -9,10 +9,9 @@ import { UI_FONT_STACK } from '../ui/typography';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const STYLE_ID = 'gp-response-fold-style';
-const FEATURE_ENABLED_KEY = 'gp_feature_response_folding_enabled';
+const FEATURE_ENABLED_KEY = RESPONSE_FOLDING_ENABLED_KEY;
 const FOLDS_KEY = RESPONSE_FOLDS_KEY;
-export const RESPONSE_FOLDING_ENABLED_KEY = FEATURE_ENABLED_KEY;
-export { mergeFoldDelta };
+export { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY };
 const PREV_TABINDEX_ATTR = 'data-gp-rf-prev-tabindex';
 const TABBABLE_SELECTOR = 'a[href], button, input, textarea, select, summary, [tabindex], [contenteditable="true"]';
 
@@ -62,8 +61,6 @@ const USER_ROOT_SELECTORS = [
   '[class*="user-query"]',
   '[class*="user-message"]'
 ];
-
-type FoldMap = Record<string, 1>;
 
 interface ResponseFoldingOptions {
   minTextLength?: number;
@@ -142,7 +139,13 @@ export function isResponseFoldingEnabled(): Promise<boolean> {
 
 export async function setResponseFoldingEnabled(enabled: boolean): Promise<void> {
   runtime.desiredEnabled = enabled;
-  await storageLocalSet({ [FEATURE_ENABLED_KEY]: enabled });
+  const response = await runtimeSendMessage<BackgroundResponse>({
+    type: 'setResponseFoldingEnabled',
+    enabled
+  });
+  if (!response?.ok) {
+    throw new Error(response?.error || 'Could not update response folding preference.');
+  }
   if (runtime.initialized) {
     await guardedAsync('setEnabled', () => applyFeatureEnabledState(enabled));
   }
@@ -170,7 +173,8 @@ export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}):
 }
 
 function ensureFeatureToggleListener(): void {
-  if (runtime.featureToggleListener || !webext.storage?.onChanged?.addListener) {
+  const storageOnChanged = getWebext()?.storage?.onChanged;
+  if (runtime.featureToggleListener || !storageOnChanged?.addListener) {
     return;
   }
   runtime.featureToggleListener = (changes, area) => {
@@ -179,7 +183,7 @@ function ensureFeatureToggleListener(): void {
     runtime.desiredEnabled = nextEnabled;
     void guardedAsync('featureToggle', () => applyFeatureEnabledState(nextEnabled));
   };
-  webext.storage.onChanged.addListener(runtime.featureToggleListener);
+  storageOnChanged.addListener(runtime.featureToggleListener);
 }
 
 async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
@@ -213,8 +217,8 @@ async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
 
 async function readFeatureEnabled(): Promise<boolean> {
   try {
-    const result = await storageLocalGet<Record<string, unknown>>([FEATURE_ENABLED_KEY]);
-    return result?.[FEATURE_ENABLED_KEY] !== false;
+    const response = await runtimeSendMessage<BackgroundResponse>({ type: 'getResponseFoldingState' });
+    return response?.ok ? response.responseFoldingEnabled !== false : true;
   } catch {
     return true;
   }
@@ -282,7 +286,8 @@ function startObservers(): void {
   const nav = (window as Window & { navigation?: EventTarget }).navigation;
   nav?.addEventListener?.('currententrychange', onPassiveSignal);
 
-  if (!runtime.storageChangeListener && webext.storage?.onChanged?.addListener) {
+  const storageOnChanged = getWebext()?.storage?.onChanged;
+  if (!runtime.storageChangeListener && storageOnChanged?.addListener) {
     runtime.storageChangeListener = (changes, area) => {
       if (area !== 'local' || !changes[FOLDS_KEY]) return;
       const raw = changes[FOLDS_KEY].newValue;
@@ -293,7 +298,7 @@ function startObservers(): void {
       );
       scheduleScan(0);
     };
-    webext.storage.onChanged.addListener(runtime.storageChangeListener);
+    storageOnChanged.addListener(runtime.storageChangeListener);
   }
 }
 
@@ -717,14 +722,13 @@ function rememberFoldedKey(key: string): void {
 
 async function loadFoldState(): Promise<void> {
   try {
-    const result = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-    const raw = result?.[FOLDS_KEY];
-    if (!raw || typeof raw !== 'object') {
+    const response = await runtimeSendMessage<BackgroundResponse>({ type: 'getResponseFoldingState' });
+    if (!response?.ok || !Array.isArray(response.foldedKeys)) {
       runtime.foldState = new Set<string>();
       return;
     }
 
-    const keys = Object.keys(raw as Record<string, unknown>).filter(Boolean);
+    const keys = response.foldedKeys.filter(Boolean);
     runtime.foldState = new Set<string>(keys);
 
     while (runtime.foldState.size > runtime.maxRemembered) {
@@ -748,7 +752,7 @@ function flushPendingPersist(): void {
   runtime.pendingDeletes.clear();
   if (!batchAdds.length && !batchDeletes.length) return;
 
-  // 串行读取最新 storage 并按增量合并，防止多标签页同时折叠不同回复时互相覆盖。
+  // 经由后台单写者串行队列原子合并增量，防止多标签页同时折叠不同回复时互相覆盖。
   const task = async () => {
     batchAdds.forEach((key) => {
       runtime.inFlightDeletes.delete(key);
@@ -760,38 +764,17 @@ function flushPendingPersist(): void {
     });
     try {
       await guardedAsync('persist', async () => {
-        // 优先经由后台 Service Worker 的串行队列原子合并增量，避免双标签页同时读取旧快照后互相覆盖。
-        let mergedKeys: string[] | null = null;
-        if (webext.runtime?.sendMessage) {
-          try {
-            const response = await runtimeSendMessage<BackgroundResponse>({
-              type: 'mergeResponseFolds',
-              adds: batchAdds,
-              deletes: batchDeletes,
-              maxRemembered: runtime.maxRemembered
-            });
-            if (response?.ok && Array.isArray(response.foldedKeys)) {
-              mergedKeys = response.foldedKeys;
-            }
-          } catch {
-            mergedKeys = null;
-          }
-        }
-        if (mergedKeys === null) {
-          const current = await storageLocalGet<Record<string, unknown>>(FOLDS_KEY);
-          const raw = current?.[FOLDS_KEY];
-          const persistedKeys = raw && typeof raw === 'object'
-            ? Object.keys(raw as Record<string, unknown>).filter(Boolean)
-            : [];
-          mergedKeys = mergeFoldDelta(persistedKeys, batchAdds, batchDeletes, runtime.maxRemembered);
-          const payload: FoldMap = {};
-          for (const key of mergedKeys) {
-            payload[key] = 1;
-          }
-          await storageLocalSet({ [FOLDS_KEY]: payload });
+        const response = await runtimeSendMessage<BackgroundResponse>({
+          type: 'mergeResponseFolds',
+          adds: batchAdds,
+          deletes: batchDeletes,
+          maxRemembered: runtime.maxRemembered
+        });
+        if (!response?.ok || !Array.isArray(response.foldedKeys)) {
+          throw new Error(response && !response.ok ? response.error : 'Could not save response fold state.');
         }
         runtime.foldState = new Set(
-          mergeFoldDelta(mergedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+          mergeFoldDelta(response.foldedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
         );
       });
     } finally {
@@ -836,8 +819,9 @@ async function tripCircuit(stage: string, error: unknown): Promise<void> {
   // 熔断仅作用于当前页面会话，刷新后可自动恢复，避免偶发异常永久关闭功能。
   runtime.tripped = true;
   runtime.active = false;
-  if (runtime.featureToggleListener && webext.storage?.onChanged?.removeListener) {
-    webext.storage.onChanged.removeListener(runtime.featureToggleListener);
+  const storageOnChanged = getWebext()?.storage?.onChanged;
+  if (runtime.featureToggleListener && storageOnChanged?.removeListener) {
+    storageOnChanged.removeListener(runtime.featureToggleListener);
     runtime.featureToggleListener = null;
   }
   stopRuntime();
@@ -872,8 +856,9 @@ function stopRuntime(): void {
   const nav = (window as Window & { navigation?: EventTarget }).navigation;
   nav?.removeEventListener?.('currententrychange', onPassiveSignal);
 
-  if (runtime.storageChangeListener && webext.storage?.onChanged?.removeListener) {
-    webext.storage.onChanged.removeListener(runtime.storageChangeListener);
+  const storageOnChanged = getWebext()?.storage?.onChanged;
+  if (runtime.storageChangeListener && storageOnChanged?.removeListener) {
+    storageOnChanged.removeListener(runtime.storageChangeListener);
     runtime.storageChangeListener = null;
   }
 }

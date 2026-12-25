@@ -682,6 +682,114 @@ export class CloudSyncManager {
     return this.disposed || generation !== this.syncGeneration || !this.localMeta?.enabled;
   }
 
+  private buildEnvelopeUpload(
+    meta: SyncLocalMeta,
+    snapshot: SyncSnapshot,
+    baseRev: number,
+    now: number,
+    precomputedHash?: string
+  ): { kind: 'upload'; json: string; nextRev: number; hash: string; now: number } {
+    const hash = precomputedHash ?? computeSnapshotHash(snapshot);
+    const nextRev = baseRev + 1;
+    const envelope: DriveSyncEnvelopeV1 = {
+      v: 1,
+      clientId: meta.clientId,
+      rev: nextRev,
+      updatedAt: now,
+      hash,
+      snapshot
+    };
+    return {
+      kind: 'upload',
+      json: JSON.stringify(envelope),
+      nextRev,
+      hash,
+      now
+    };
+  }
+
+  private commitUploadedFileMeta(
+    generation: number,
+    file: { id: string; modifiedTime?: string; version?: string },
+    prepared: { json: string; nextRev: number; hash: string; now: number }
+  ): Promise<SyncActionResult> {
+    return this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+      meta.driveFileId = file.id;
+      meta.driveLastModifiedTime = file.modifiedTime;
+      meta.driveLastVersion = file.version;
+      meta.lastSyncedRev = prepared.nextRev;
+      meta.lastSyncedHash = prepared.hash;
+      meta.lastSyncedAt = prepared.now;
+      meta.status = this.buildStatus(meta, 'synced', {
+        lastSyncedAt: prepared.now,
+        bytesUsed: utf8ByteLength(prepared.json)
+      });
+      await this.persistMeta(meta);
+      return { ok: true, status: { ...meta.status } };
+    });
+  }
+
+  private async updateOrCreateDriveFile(
+    fileId: string,
+    json: string
+  ): Promise<{ id: string; modifiedTime?: string; version?: string }> {
+    const patchRes = await this.drive!.updateSyncFile(fileId, json);
+    if (patchRes.notFound) {
+      const created = await this.drive!.createSyncFile(json);
+      return { id: created.id, modifiedTime: created.modifiedTime, version: created.version };
+    }
+    return { id: fileId, modifiedTime: patchRes.modifiedTime, version: patchRes.version };
+  }
+
+  private async clearCachedDriveFileMeta(generation: number): Promise<void> {
+    await this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) return;
+      meta.driveFileId = undefined;
+      meta.driveLastModifiedTime = undefined;
+      meta.driveLastVersion = undefined;
+    });
+  }
+
+  private recordSyncErrorStatus(
+    generation: number,
+    reason: string,
+    state: 'auth_expired' | 'error' = 'error'
+  ): Promise<SyncActionResult> {
+    return this.hooks.runSerialized(async () => {
+      const meta = await this.ensureMetaLoaded();
+      if (this.isSyncStale(generation)) {
+        return { ok: false, error: reason, status: { ...meta.status } };
+      }
+      meta.status = this.buildStatus(meta, state, {
+        lastError: reason,
+        bytesUsed: meta.status.bytesUsed
+      });
+      await this.persistMeta(meta);
+      return { ok: false, error: reason, status: { ...meta.status } };
+    });
+  }
+
+  private async applyMergedRemoteDataIfNeeded(
+    localData: LocalDataSnapshot,
+    merged: { state: StoredState; prompts: PromptsData; stateChanged: boolean; promptsChanged: boolean }
+  ): Promise<void> {
+    const writeState =
+      merged.stateChanged ||
+      (!localData.hasLocalProjects &&
+        (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
+    // 冷启动连接 Google Drive 时远端已有数据，必须落盘 PROMPTS_KEY 阻止生成重复默认提示词。
+    const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
+    if (writeState || writePrompts) {
+      await this.hooks.applyPulledData({
+        state: writeState ? merged.state : undefined,
+        prompts: writePrompts ? merged.prompts : undefined
+      });
+    }
+  }
+
   private async reconcileWithDrive(
     mode: 'init' | 'connect' | 'manual' | 'stale' | 'push'
   ): Promise<SyncActionResult> {
@@ -743,23 +851,7 @@ export class CloudSyncManager {
             now,
             DRIVE_TOMBSTONES_BYTE_LIMIT
           );
-          const hash = computeSnapshotHash(snapshot);
-          const nextRev = meta.lastSyncedRev + 1;
-          const envelope: DriveSyncEnvelopeV1 = {
-            v: 1,
-            clientId: meta.clientId,
-            rev: nextRev,
-            updatedAt: now,
-            hash,
-            snapshot
-          };
-          return {
-            kind: 'upload' as const,
-            json: JSON.stringify(envelope),
-            nextRev,
-            hash,
-            now
-          };
+          return this.buildEnvelopeUpload(meta, snapshot, meta.lastSyncedRev, now);
         });
 
         if (prepared.kind !== 'upload') {
@@ -767,22 +859,7 @@ export class CloudSyncManager {
         }
 
         const created = await this.drive!.createSyncFile(prepared.json);
-        return this.finishReconcile(await this.hooks.runSerialized(async () => {
-          const meta = await this.ensureMetaLoaded();
-          if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
-          meta.driveFileId = created.id;
-          meta.driveLastModifiedTime = created.modifiedTime;
-          meta.driveLastVersion = created.version;
-          meta.lastSyncedRev = prepared.nextRev;
-          meta.lastSyncedHash = prepared.hash;
-          meta.lastSyncedAt = prepared.now;
-          meta.status = this.buildStatus(meta, 'synced', {
-            lastSyncedAt: prepared.now,
-            bytesUsed: utf8ByteLength(prepared.json)
-          });
-          await this.persistMeta(meta);
-          return { ok: true, status: { ...meta.status } };
-        }));
+        return this.finishReconcile(await this.commitUploadedFileMeta(generation, created, prepared));
       }
 
       // 焦点轻量检查：若单文件 modifiedTime 与 version 均未变且本地快照哈希与上次一致，跳过下载。
@@ -835,18 +912,9 @@ export class CloudSyncManager {
       return this.finishReconcile(await this.healDuplicateDriveFiles(files, generation));
     } catch (error) {
       const classified = classifyDriveError(error);
-      return this.finishReconcile(await this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) {
-          return { ok: false, error: classified.message, status: { ...meta.status } };
-        }
-        meta.status = this.buildStatus(meta, classified.state, {
-          lastError: classified.message,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: classified.message, status: { ...meta.status } };
-      }));
+      return this.finishReconcile(
+        await this.recordSyncErrorStatus(generation, classified.message, classified.state)
+      );
     }
   }
 
@@ -859,40 +927,16 @@ export class CloudSyncManager {
       return { ok: true, status: await this.getStatus() };
     }
     if (readRes.kind === 'not_found') {
-      await this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return;
-        meta.driveFileId = undefined;
-        meta.driveLastModifiedTime = undefined;
-        meta.driveLastVersion = undefined;
-      });
+      await this.clearCachedDriveFileMeta(generation);
       return null;
     }
     if (readRes.kind === 'corrupt') {
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: false, error: readRes.reason, status: { ...meta.status } };
-        meta.status = this.buildStatus(meta, 'error', {
-          lastError: readRes.reason,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: readRes.reason, status: { ...meta.status } };
-      });
+      return this.recordSyncErrorStatus(generation, readRes.reason);
     }
 
     const parsed = parseDriveSyncEnvelope(readRes.content);
     if (parsed.kind === 'invalid') {
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: false, error: parsed.reason, status: { ...meta.status } };
-        meta.status = this.buildStatus(meta, 'error', {
-          lastError: parsed.reason,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: parsed.reason, status: { ...meta.status } };
-      });
+      return this.recordSyncErrorStatus(generation, parsed.reason);
     }
 
     const remoteEnv = parsed.envelope;
@@ -920,17 +964,7 @@ export class CloudSyncManager {
           now,
           DRIVE_TOMBSTONES_BYTE_LIMIT
         );
-        const writeState =
-          merged.stateChanged ||
-          (!localData.hasLocalProjects &&
-            (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
-        const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
-        if (writeState || writePrompts) {
-          await this.hooks.applyPulledData({
-            state: writeState ? merged.state : undefined,
-            prompts: writePrompts ? merged.prompts : undefined
-          });
-        }
+        await this.applyMergedRemoteDataIfNeeded(localData, merged);
         meta.tombstones = merged.tombstones;
         await this.persistMeta(meta);
         stateToPush = merged.state;
@@ -960,22 +994,7 @@ export class CloudSyncManager {
         return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
       }
 
-      const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
-      const nextEnvelope: DriveSyncEnvelopeV1 = {
-        v: 1,
-        clientId: meta.clientId,
-        rev: nextRev,
-        updatedAt: now,
-        hash,
-        snapshot
-      };
-      return {
-        kind: 'upload' as const,
-        json: JSON.stringify(nextEnvelope),
-        nextRev,
-        hash,
-        now
-      };
+      return this.buildEnvelopeUpload(meta, snapshot, Math.max(meta.lastSyncedRev, remoteEnv.rev), now, hash);
     });
 
     if (prepared.kind === 'done') {
@@ -984,32 +1003,15 @@ export class CloudSyncManager {
 
     const patchRes = await this.drive!.updateSyncFile(fileId, prepared.json);
     if (patchRes.notFound) {
-      await this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return;
-        meta.driveFileId = undefined;
-        meta.driveLastModifiedTime = undefined;
-        meta.driveLastVersion = undefined;
-      });
+      await this.clearCachedDriveFileMeta(generation);
       return null;
     }
 
-    return this.hooks.runSerialized(async () => {
-      const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
-      meta.driveFileId = fileId;
-      meta.driveLastModifiedTime = patchRes.modifiedTime;
-      meta.driveLastVersion = patchRes.version;
-      meta.lastSyncedRev = prepared.nextRev;
-      meta.lastSyncedHash = prepared.hash;
-      meta.lastSyncedAt = prepared.now;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: prepared.now,
-        bytesUsed: utf8ByteLength(prepared.json)
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
-    });
+    return this.commitUploadedFileMeta(
+      generation,
+      { id: fileId, modifiedTime: patchRes.modifiedTime, version: patchRes.version },
+      prepared
+    );
   }
 
   private async reconcileSingleDriveFile(
@@ -1033,63 +1035,20 @@ export class CloudSyncManager {
           now,
           DRIVE_TOMBSTONES_BYTE_LIMIT
         );
-        const hash = computeSnapshotHash(snapshot);
-        const nextRev = meta.lastSyncedRev + 1;
-        const envelope: DriveSyncEnvelopeV1 = {
-          v: 1,
-          clientId: meta.clientId,
-          rev: nextRev,
-          updatedAt: now,
-          hash,
-          snapshot
-        };
-        return { kind: 'upload' as const, json: JSON.stringify(envelope), nextRev, hash, now };
+        return this.buildEnvelopeUpload(meta, snapshot, meta.lastSyncedRev, now);
       });
       if (prepared.kind === 'done') return { ok: true, status: prepared.status };
       const created = await this.drive!.createSyncFile(prepared.json);
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
-        meta.driveFileId = created.id;
-        meta.driveLastModifiedTime = created.modifiedTime;
-        meta.driveLastVersion = created.version;
-        meta.lastSyncedRev = prepared.nextRev;
-        meta.lastSyncedHash = prepared.hash;
-        meta.lastSyncedAt = prepared.now;
-        meta.status = this.buildStatus(meta, 'synced', {
-          lastSyncedAt: prepared.now,
-          bytesUsed: utf8ByteLength(prepared.json)
-        });
-        await this.persistMeta(meta);
-        return { ok: true, status: { ...meta.status } };
-      });
+      return this.commitUploadedFileMeta(generation, created, prepared);
     }
 
     if (readRes.kind === 'corrupt') {
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: false, error: readRes.reason, status: { ...meta.status } };
-        meta.status = this.buildStatus(meta, 'error', {
-          lastError: readRes.reason,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: readRes.reason, status: { ...meta.status } };
-      });
+      return this.recordSyncErrorStatus(generation, readRes.reason);
     }
 
     const parsed = parseDriveSyncEnvelope(readRes.content);
     if (parsed.kind === 'invalid') {
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: false, error: parsed.reason, status: { ...meta.status } };
-        meta.status = this.buildStatus(meta, 'error', {
-          lastError: parsed.reason,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: parsed.reason, status: { ...meta.status } };
-      });
+      return this.recordSyncErrorStatus(generation, parsed.reason);
     }
 
     const remoteEnv = parsed.envelope;
@@ -1107,19 +1066,7 @@ export class CloudSyncManager {
         now,
         DRIVE_TOMBSTONES_BYTE_LIMIT
       );
-      const writeState =
-        merged.stateChanged ||
-        (!localData.hasLocalProjects &&
-          (merged.state.projects.length > 0 || Object.keys(merged.state.chatIndex).length > 0));
-      // 冷启动连接 Google Drive 时远端已有数据，必须落盘 PROMPTS_KEY 阻止生成重复默认提示词。
-      const writePrompts = merged.promptsChanged || !localData.hasLocalPrompts;
-
-      if (writeState || writePrompts) {
-        await this.hooks.applyPulledData({
-          state: writeState ? merged.state : undefined,
-          prompts: writePrompts ? merged.prompts : undefined
-        });
-      }
+      await this.applyMergedRemoteDataIfNeeded(localData, merged);
 
       const mergedSnapshot = extractSyncSnapshot(
         merged.state,
@@ -1149,56 +1096,21 @@ export class CloudSyncManager {
       meta.tombstones = mergedSnapshot.tombstones;
       await this.persistMeta(meta);
 
-      const nextRev = Math.max(meta.lastSyncedRev, remoteEnv.rev) + 1;
-      const nextEnvelope: DriveSyncEnvelopeV1 = {
-        v: 1,
-        clientId: meta.clientId,
-        rev: nextRev,
-        updatedAt: now,
-        hash,
-        snapshot: mergedSnapshot
-      };
-      return {
-        kind: 'upload' as const,
-        json: JSON.stringify(nextEnvelope),
-        nextRev,
-        hash,
-        now
-      };
+      return this.buildEnvelopeUpload(
+        meta,
+        mergedSnapshot,
+        Math.max(meta.lastSyncedRev, remoteEnv.rev),
+        now,
+        hash
+      );
     });
 
     if (prepared.kind === 'done') {
       return prepared.result;
     }
 
-    const patchRes = await this.drive!.updateSyncFile(primary.id, prepared.json);
-
-    let finalFileId = primary.id;
-    let finalModifiedTime = patchRes.notFound ? undefined : patchRes.modifiedTime;
-    let finalVersion = patchRes.notFound ? undefined : patchRes.version;
-    if (patchRes.notFound) {
-      const created = await this.drive!.createSyncFile(prepared.json);
-      finalFileId = created.id;
-      finalModifiedTime = created.modifiedTime;
-      finalVersion = created.version;
-    }
-
-    return this.hooks.runSerialized(async () => {
-      const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
-      meta.driveFileId = finalFileId;
-      meta.driveLastModifiedTime = finalModifiedTime;
-      meta.driveLastVersion = finalVersion;
-      meta.lastSyncedRev = prepared.nextRev;
-      meta.lastSyncedHash = prepared.hash;
-      meta.lastSyncedAt = prepared.now;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: prepared.now,
-        bytesUsed: utf8ByteLength(prepared.json)
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
-    });
+    const finalFile = await this.updateOrCreateDriveFile(primary.id, prepared.json);
+    return this.commitUploadedFileMeta(generation, finalFile, prepared);
   }
 
   private async healDuplicateDriveFiles(
@@ -1222,17 +1134,7 @@ export class CloudSyncManager {
     }
 
     if (validEnvelopes.length === 0) {
-      const reason = 'Google Drive sync files are corrupted.';
-      return this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { ok: false, error: reason, status: { ...meta.status } };
-        meta.status = this.buildStatus(meta, 'error', {
-          lastError: reason,
-          bytesUsed: meta.status.bytesUsed
-        });
-        await this.persistMeta(meta);
-        return { ok: false, error: reason, status: { ...meta.status } };
-      });
+      return this.recordSyncErrorStatus(generation, 'Google Drive sync files are corrupted.');
     }
 
     const prepared = await this.hooks.runSerialized(async () => {
@@ -1265,18 +1167,12 @@ export class CloudSyncManager {
         if (merged.promptsChanged) anyPromptsChanged = true;
       }
 
-      const writeState =
-        anyStateChanged ||
-        (!localData.hasLocalProjects &&
-          (currentState.projects.length > 0 || Object.keys(currentState.chatIndex).length > 0));
-      const writePrompts = anyPromptsChanged || !localData.hasLocalPrompts;
-
-      if (writeState || writePrompts) {
-        await this.hooks.applyPulledData({
-          state: writeState ? currentState : undefined,
-          prompts: writePrompts ? currentPrompts : undefined
-        });
-      }
+      await this.applyMergedRemoteDataIfNeeded(localData, {
+        state: currentState,
+        prompts: currentPrompts,
+        stateChanged: anyStateChanged,
+        promptsChanged: anyPromptsChanged
+      });
 
       const mergedSnapshot = extractSyncSnapshot(
         currentState,
@@ -1288,33 +1184,19 @@ export class CloudSyncManager {
       meta.tombstones = mergedSnapshot.tombstones;
       await this.persistMeta(meta);
 
-      const hash = computeSnapshotHash(mergedSnapshot);
-      const nextRev = Math.max(meta.lastSyncedRev, maxRemoteRev) + 1;
-      const nextEnvelope: DriveSyncEnvelopeV1 = {
-        v: 1,
-        clientId: meta.clientId,
-        rev: nextRev,
-        updatedAt: now,
-        hash,
-        snapshot: mergedSnapshot
-      };
-      return { kind: 'upload' as const, json: JSON.stringify(nextEnvelope), nextRev, hash, now };
+      return this.buildEnvelopeUpload(
+        meta,
+        mergedSnapshot,
+        Math.max(meta.lastSyncedRev, maxRemoteRev),
+        now
+      );
     });
 
     if (prepared.kind === 'done') {
       return { ok: true, status: prepared.status };
     }
 
-    const patchRes = await this.drive!.updateSyncFile(primary.id, prepared.json);
-    let finalFileId = primary.id;
-    let finalModifiedTime = patchRes.notFound ? undefined : patchRes.modifiedTime;
-    let finalVersion = patchRes.notFound ? undefined : patchRes.version;
-    if (patchRes.notFound) {
-      const created = await this.drive!.createSyncFile(prepared.json);
-      finalFileId = created.id;
-      finalModifiedTime = created.modifiedTime;
-      finalVersion = created.version;
-    }
+    const finalFile = await this.updateOrCreateDriveFile(primary.id, prepared.json);
 
     for (const duplicate of duplicates) {
       try {
@@ -1324,22 +1206,7 @@ export class CloudSyncManager {
       }
     }
 
-    return this.hooks.runSerialized(async () => {
-      const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
-      meta.driveFileId = finalFileId;
-      meta.driveLastModifiedTime = finalModifiedTime;
-      meta.driveLastVersion = finalVersion;
-      meta.lastSyncedRev = prepared.nextRev;
-      meta.lastSyncedHash = prepared.hash;
-      meta.lastSyncedAt = prepared.now;
-      meta.status = this.buildStatus(meta, 'synced', {
-        lastSyncedAt: prepared.now,
-        bytesUsed: utf8ByteLength(prepared.json)
-      });
-      await this.persistMeta(meta);
-      return { ok: true, status: { ...meta.status } };
-    });
+    return this.commitUploadedFileMeta(generation, finalFile, prepared);
   }
 
   public dispose(): void {

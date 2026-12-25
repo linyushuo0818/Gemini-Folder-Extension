@@ -1,8 +1,8 @@
 // 扩展本地数据的备份与恢复工具。
-import { isRecord, normalizeProjectsState, STORAGE_KEY as PROJECTS_KEY } from './storage';
-import { normalizePromptsData, PROMPTS_KEY, PromptsData } from './prompts';
+import { isRecord, normalizeProjectsState } from './storage';
+import { normalizePromptsData, PromptsData } from './prompts';
 import { BackgroundResponse, StoredState } from './types';
-import { storageLocalGet, runtimeSendMessage } from './webext';
+import { runtimeSendMessage } from './webext';
 
 const BACKUP_VERSION = 1;
 
@@ -31,14 +31,21 @@ export function validateBackup(raw: unknown): { projects?: StoredState; prompts?
   return { projects, prompts };
 }
 
-export async function exportAllData(): Promise<void> {
-  const result = await storageLocalGet<Record<string, unknown>>([PROJECTS_KEY, PROMPTS_KEY]);
-  const payload: BackupData = {
+export async function fetchBackupPayload(): Promise<BackupData> {
+  const response = await runtimeSendMessage<BackgroundResponse>({ type: 'exportBackupSnapshot' });
+  if (!response?.ok || !response.backupSnapshot) {
+    throw new Error(response && !response.ok ? response.error : 'Could not export backup data.');
+  }
+  return {
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
-    projects: result[PROJECTS_KEY] ?? null,
-    prompts: result[PROMPTS_KEY] ?? null
+    projects: response.backupSnapshot.projects ?? null,
+    prompts: response.backupSnapshot.prompts ?? null
   };
+}
+
+export async function exportAllData(): Promise<void> {
+  const payload = await fetchBackupPayload();
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);

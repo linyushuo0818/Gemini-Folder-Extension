@@ -76,12 +76,6 @@ export interface StoredState {
   uiPrefs: UiPrefs;
 }
 
-export interface UiState {
-  createModalOpen: boolean;
-  contextMenuOpen: boolean;
-  pendingMoveConversationId: string | null;
-}
-
 export interface RuntimeState {
   projects: Project[];
   chatIndex: Map<string, ChatRef>;
@@ -89,7 +83,6 @@ export interface RuntimeState {
   nativeConversationIds: Set<string>;
   unreadConversationIds: Set<string>;
   activeConversationId: string | null;
-  ui: UiState;
   uiPrefs: UiPrefs;
 }
 
@@ -112,11 +105,14 @@ export type BackgroundRequest =
   | { type: 'getPrompts' }
   | { type: 'savePrompt'; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
   | { type: 'deletePrompt' | 'trackPromptUsage'; id: string }
+  | { type: 'exportBackupSnapshot' }
   | { type: 'restoreBackup'; data: unknown }
   | { type: 'getSyncStatus' }
   | { type: 'syncNow' }
   | { type: 'connectGoogleDrive' }
   | { type: 'disconnectGoogleDrive' }
+  | { type: 'getResponseFoldingState' }
+  | { type: 'setResponseFoldingEnabled'; enabled: boolean }
   | { type: 'mergeResponseFolds'; adds: string[]; deletes: string[]; maxRemembered: number }
   | { type: 'syncIfStale'; bypassBackoff?: boolean };
 
@@ -126,9 +122,11 @@ export type BackgroundResponse =
       shouldShowReviewPrompt?: boolean;
       state?: StoredState;
       prompts?: PromptsData;
+      backupSnapshot?: { projects: unknown; prompts: unknown };
       syncStatus?: CloudSyncStatus;
       warning?: string;
       conflict?: boolean;
+      responseFoldingEnabled?: boolean;
       foldedKeys?: string[];
     }
   | { ok: false; error: string; syncStatus?: CloudSyncStatus };

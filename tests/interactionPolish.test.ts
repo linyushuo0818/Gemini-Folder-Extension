@@ -11,7 +11,15 @@ import {
 import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { evaluatePendingNewChatTransition, extractAppConversationId, extractUserSlot, isBlankNewChatUrl } from '../src/content/pendingNewChat';
-import { mergeFoldDelta } from '../src/content/gemini/responseFolding';
+import {
+  initGeminiResponseFolding,
+  isResponseFoldingEnabled,
+  mergeFoldDelta,
+  RESPONSE_FOLDING_ENABLED_KEY,
+  setResponseFoldingEnabled
+} from '../src/content/gemini/responseFolding';
+import { exportAllData, fetchBackupPayload, importData } from '../src/shared/backup';
+import { addElement, createDomFixture, restoreDomGlobals } from './helpers/domFixture';
 import { computePromptPickerPlacement, tokenizePromptPreview } from '../src/content/prompts/composer';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, computeNewChatTooltipPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
@@ -21,7 +29,7 @@ import { renderUiIcon } from '../src/content/ui/uiIcons';
 import { createBackgroundService } from '../src/background/service';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { createDefaultSyncStatus } from '../src/shared/sync';
-import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
+import type { BackgroundRequest, ChatRef, Project, RuntimeState } from '../src/shared/types';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
 const LEFT_SUBMENU = { left: 20, top: 100, right: 240, bottom: 320 };
@@ -267,7 +275,6 @@ function createPanelState(): RuntimeState {
     nativeConversationIds: new Set(),
     unreadConversationIds: new Set(),
     activeConversationId: null,
-    ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
     uiPrefs: { projectsCollapsed: false }
   };
 }
@@ -752,4 +759,149 @@ test('3-level unread markup highlights unread chats, folders, and collapsed sect
   assert.doesNotMatch(afterOpen, /data-gp-project-id="p1"[^>]*has-unread/);
   assert.doesNotMatch(afterOpen, /data-gp-chat-id="c1"[\s\S]*?gp-chat-unread/);
   assert.match(afterOpen, /data-gp-project-id="p2"[\s\S]*?has-unread/);
+});
+
+test('backup export/import and response folding preference route exclusively through background single-writer messages', async () => {
+  const store = new Map<string, unknown>();
+  const local = {
+    async get(keys?: string | string[] | Record<string, unknown> | null) {
+      if (keys == null) return Object.fromEntries(store);
+      const list = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+      const result: Record<string, unknown> = {};
+      for (const k of list) {
+        if (store.has(k)) result[k] = structuredClone(store.get(k));
+        else if (!Array.isArray(keys) && typeof keys === 'object' && k in keys) result[k] = keys[k];
+      }
+      return result;
+    },
+    async set(items: Record<string, unknown>) {
+      for (const [k, v] of Object.entries(items)) store.set(k, structuredClone(v));
+    },
+    async remove(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
+    }
+  };
+
+  const service = createBackgroundService({ local });
+  const observedMessages: BackgroundRequest['type'][] = [];
+  const prevChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+
+  Object.defineProperty(globalThis, 'chrome', {
+    configurable: true,
+    writable: true,
+    value: {
+      runtime: {
+        lastError: null,
+        sendMessage: (msg: BackgroundRequest) => {
+          observedMessages.push(msg.type);
+          return service.handleMessage(msg);
+        }
+      },
+      storage: {
+        local: {
+          get: () => { throw new Error('Direct content storage.local.get is forbidden'); },
+          set: () => { throw new Error('Direct content storage.local.set is forbidden'); },
+          remove: () => { throw new Error('Direct content storage.local.remove is forbidden'); }
+        }
+      }
+    }
+  });
+
+  try {
+    // 1. Seed project and prompt through background writer
+    await service.handleMessage({
+      type: 'upsertProject',
+      editing: false,
+      project: {
+        id: 'p-bkp',
+        name: 'Backed Up Project',
+        icon: 'coding',
+        iconStyle: 'duotone',
+        isPinned: true,
+        createdAt: 100,
+        updatedAt: 100,
+        sortIndex: 100
+      }
+    });
+    await service.handleMessage({
+      type: 'savePrompt',
+      prompt: { title: 'Audit Prompt', content: 'Check {{module}}' }
+    });
+
+    // 2. Frontend backup exportAllData & fetchBackupPayload read exclusively via exportBackupSnapshot message
+    createDomFixture({ lang: 'en', url: 'https://gemini.google.com/app/conv-1' });
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    let createdBlob: Blob | null = null;
+    URL.createObjectURL = (obj: Blob | MediaSource) => {
+      createdBlob = obj as Blob;
+      return 'blob:https://gemini.google.com/mock-backup';
+    };
+    URL.revokeObjectURL = () => {};
+    try {
+      await exportAllData();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+    assert.ok(createdBlob);
+    const exportedText = await (createdBlob as Blob).text();
+    const exported = JSON.parse(exportedText);
+    assert.equal(observedMessages.includes('exportBackupSnapshot'), true);
+    assert.equal(exported.version, 1);
+    const directPayload = await fetchBackupPayload();
+    assert.deepEqual(directPayload.projects, exported.projects);
+
+    // Delete project locally, then restore from exported payload via importData()
+    await service.handleMessage({ type: 'deleteProject', projectId: 'p-bkp' });
+    const backupFile = {
+      text: async () => exportedText
+    } as unknown as File;
+    const restored = await importData(backupFile);
+    assert.equal(restored.success, true);
+    assert.equal(observedMessages.includes('restoreBackup'), true);
+
+    const stateAfterRestore = await service.handleMessage({ type: 'getState' });
+    assert.equal(stateAfterRestore.ok && stateAfterRestore.state?.projects[0]?.name, 'Backed Up Project');
+
+    // 3. Response folding DOM observer + toggle + fold delta persist exclusively through background queue
+    const main = addElement(document.body as unknown as Parameters<typeof addElement>[0], 'main');
+    const respRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-real-1' });
+    const markdown = addElement(respRoot, 'div', { class: 'markdown' }, 'A'.repeat(240));
+    respRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
+    markdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
+
+    initGeminiResponseFolding({ minTextLength: 40 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const foldButton = respRoot.querySelector('.gp-rf-button');
+    assert.ok(foldButton, 'Response folding control must inject on qualifying response');
+    (foldButton as HTMLElement).click();
+
+    // Disabling response folding flushes pending fold deltas via mergeResponseFolds without direct storage writes
+    assert.equal(await isResponseFoldingEnabled(), true);
+    await setResponseFoldingEnabled(false);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(store.get(RESPONSE_FOLDING_ENABLED_KEY), false);
+    assert.equal(await isResponseFoldingEnabled(), false);
+    assert.equal(observedMessages.includes('mergeResponseFolds'), true);
+    assert.equal(observedMessages.includes('getResponseFoldingState'), true);
+    assert.equal(observedMessages.includes('setResponseFoldingEnabled'), true);
+
+    const foldState = await service.handleMessage({ type: 'getResponseFoldingState' });
+    assert.equal(foldState.ok, true);
+    if (foldState.ok) {
+      assert.deepEqual(foldState.foldedKeys, ['conv-1::id:resp-real-1']);
+      assert.equal(foldState.responseFoldingEnabled, false);
+    }
+
+    await setResponseFoldingEnabled(true);
+    assert.equal(store.get(RESPONSE_FOLDING_ENABLED_KEY), true);
+  } finally {
+    restoreDomGlobals();
+    service.dispose();
+    if (prevChrome) Object.defineProperty(globalThis, 'chrome', prevChrome);
+    else Reflect.deleteProperty(globalThis, 'chrome');
+  }
 });

@@ -1,4 +1,5 @@
 export const RESPONSE_FOLDS_KEY = 'gp_gemini_response_folds_v1';
+export const RESPONSE_FOLDING_ENABLED_KEY = 'gp_feature_response_folding_enabled';
 
 export function mergeFoldDelta(
   persistedKeys: Iterable<string>,

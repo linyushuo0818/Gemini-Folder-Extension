@@ -105,11 +105,6 @@ async function createPanelHarness(options: PanelHarnessOptions = {}) {
       nativeConversationIds,
       unreadConversationIds,
       activeConversationId,
-      ui: {
-        createModalOpen: false,
-        contextMenuOpen: false,
-        pendingMoveConversationId: null
-      },
       uiPrefs: stored.uiPrefs
     };
   }

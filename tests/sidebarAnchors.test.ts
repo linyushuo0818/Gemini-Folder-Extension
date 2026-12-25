@@ -519,7 +519,6 @@ test('updateProjectChatUnreads updates unread UI in place without replacing exis
     nativeConversationIds: new Set(['cA', 'cB']),
     unreadConversationIds: new Set(),
     activeConversationId: null,
-    ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
     uiPrefs: { projectsCollapsed: false }
   };
   const [beforeRow] = prepareProjectRows(state);
