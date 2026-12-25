@@ -425,7 +425,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         sectionMenu.close();
         projectMenu.close();
         const chatRow = chatMenuButton.closest<HTMLElement>('[data-gp-chat-id]');
-        if (!chatRow) return;
+        if (!chatRow || chatRow.hasAttribute('data-gp-chat-exiting')) return;
         const chatId = chatRow.dataset.gpChatId as string;
         const chatProjectId = chatRow.dataset.gpProjectId as string;
         const project = state.projects.find((p) => p.id === chatProjectId);
@@ -474,6 +474,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
 
       const chatRow = target.closest<HTMLElement>('[data-gp-chat-id]');
       if (chatRow) {
+        if (chatRow.hasAttribute('data-gp-chat-exiting')) return;
         const mouseEvent = event as MouseEvent;
         if (mouseEvent.button !== 0 || mouseEvent.metaKey || mouseEvent.ctrlKey || mouseEvent.shiftKey || mouseEvent.altKey) {
           return;
@@ -549,7 +550,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     panelRoot.addEventListener('dragstart', (event) => {
       const target = event.target as HTMLElement | null;
       const chatRow = target?.closest<HTMLElement>('[data-gp-chat-id]');
-      if (!chatRow || target?.closest('[data-gp-action="chat-menu"]')) return;
+      if (!chatRow || chatRow.hasAttribute('data-gp-chat-exiting') || target?.closest('[data-gp-action="chat-menu"]')) return;
       const conversationId = chatRow.dataset.gpChatId;
       const sourceProjectId = chatRow.dataset.gpProjectId || null;
       if (!conversationId) return;
@@ -634,6 +635,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   function destroy() {
     clearDragFeedback();
     closeAllOverlays();
+    listView.dispose();
     pendingNewChat.setProject(null);
     lifecycleController.abort();
     overlayLayer.replaceChildren();

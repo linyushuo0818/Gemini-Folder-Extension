@@ -26,6 +26,7 @@ import {
 import { extractAppConversationId } from '../pendingNewChat';
 
 export const HIDDEN_ATTR = 'data-gp-native-hidden';
+export const SILENT_DELETE_CONFIRM_MS = 350;
 const CONFIRMED_DELETE_TTL_MS = 20_000;
 const RESCAN_DELAY_MS = 350;
 
@@ -42,6 +43,8 @@ export interface NativeChatSyncDeps {
   scheduleRescan: (delay?: number) => void;
   clearDragFeedback: () => void;
   onConfirmedNativeDelete: (conversationId: string) => void;
+  onSilentNativeDelete: (conversationId: string) => void;
+  isPendingChatMove?: (conversationId: string) => boolean;
 }
 
 export interface NativeChatSync {
@@ -57,7 +60,30 @@ export interface NativeChatSync {
   trackLeftActiveConversation(previousActiveId: string): void;
   clearUnreadTracking(): void;
   clearLatchedUnread(conversationId: string): void;
+  resetSilentDeleteTracking(): void;
   dispose(): void;
+}
+
+interface PendingSilentDelete {
+  detectedAt: number;
+  olderAnchorIds: string[];
+  hadNewerAnchor: boolean;
+}
+
+function hasNewOlderTail(
+  prevOrder: readonly string[],
+  currOrder: readonly string[],
+  prevSet: ReadonlySet<string>
+): boolean {
+  if (prevOrder.length === 0 || currOrder.length === 0) return false;
+  let lastPrevIdx = -1;
+  for (let i = currOrder.length - 1; i >= 0; i -= 1) {
+    if (prevSet.has(currOrder[i])) {
+      lastPrevIdx = i;
+      break;
+    }
+  }
+  return lastPrevIdx >= 0 && lastPrevIdx < currOrder.length - 1;
 }
 
 function normalizeTitle(value: string): string {
@@ -74,9 +100,26 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
   let chatsObserver: MutationObserver | null = null;
   let scanPending = false;
   const confirmedNativeDeletes = new Map<string, number>();
+  let previousNativeOrder: string[] = [];
+  const pendingSilentDeletes = new Map<string, PendingSilentDelete>();
   // 纯内存态：追踪后台流式生成中的对话，以及无原生 unread 标记时的生成完成未读锁存。
   const inProgressConversationIds = new Set<string>();
   const latchedUnreadConversationIds = new Set<string>();
+
+  function resetSilentDeleteTracking() {
+    previousNativeOrder = [];
+    pendingSilentDeletes.clear();
+  }
+
+  function isAtListTop(listRoot: HTMLElement, sidebarRoot: HTMLElement | null): boolean {
+    let current: HTMLElement | null = listRoot;
+    while (current && current !== doc.body) {
+      if ((current.scrollTop || 0) > 2) return false;
+      if (current === sidebarRoot) break;
+      current = current.parentElement;
+    }
+    return true;
+  }
 
   function isSingleConversationRow(row: HTMLElement | null, expectedId: string): row is HTMLElement {
     const sidebarRoot = deps.getSidebarRoot();
@@ -230,6 +273,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     chatsList = null;
     chatsObserver?.disconnect();
     chatsObserver = null;
+    resetSilentDeleteTracking();
   }
 
   function ensureChatsList() {
@@ -251,6 +295,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     if (list === chatsList) return;
 
     if (chatsList) deps.clearDragFeedback();
+    resetSilentDeleteTracking();
     chatsList = list;
     chatsObserver?.disconnect();
     chatsObserver = new MutationObserver((mutations) => {
@@ -313,8 +358,10 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
         queryVerifiedNativeChatLinks(sidebarRoot).some((link) => extractVerifiedConversationId(link) === conversationId);
       if (!stillInSidebar) {
         confirmedNativeDeletes.delete(conversationId);
+        pendingSilentDeletes.delete(conversationId);
         inProgressConversationIds.delete(conversationId);
         latchedUnreadConversationIds.delete(conversationId);
+        state.unreadConversationIds.delete(conversationId);
         if (state.chatIndex.get(conversationId)?.projectId) {
           deps.onConfirmedNativeDelete(conversationId);
         }
@@ -338,6 +385,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     }
 
     if (!chatsList) {
+      resetSilentDeleteTracking();
       state.nativeConversationIds = new Set();
       state.unreadConversationIds = mergeMissingProjectUnreadIds(
         new Set(),
@@ -354,6 +402,8 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     const nativeConversationIds = new Set<string>();
     const unreadConversationIds = new Set<string>();
     const aggregated = aggregateConversationLinks(queryVerifiedNativeChatLinks(chatsList));
+    const currOrder = Array.from(aggregated.keys());
+    const currSet = nativeConversationIds;
     for (const [conversationId, { links, status }] of aggregated) {
       nativeConversationIds.add(conversationId);
 
@@ -371,6 +421,89 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
       const existing = state.chatIndex.get(conversationId);
       if (existing?.title !== chat.title || existing?.lastUrl !== chat.lastUrl) updates.push(chat);
     }
+
+    // 窗口跃迁安全检测：仅在侧栏展开且存在稳定更旧锚点时静默解除跨端/原生侧栏已删对话归属。
+    const sidebarRoot = deps.getSidebarRoot();
+    const confirmedSilentDeletes: string[] = [];
+    let nextConfirmDelay: number | null = null;
+    if (
+      !chatsList.isConnected ||
+      !sidebarRoot?.isConnected ||
+      !deps.isSidebarExpanded(sidebarRoot) ||
+      currOrder.length === 0
+    ) {
+      resetSilentDeleteTracking();
+    } else if (!deps.isStateReady() || deps.isDisposed()) {
+      pendingSilentDeletes.clear();
+      previousNativeOrder = [];
+    } else {
+      for (const id of Array.from(pendingSilentDeletes.keys())) {
+        if (
+          currSet.has(id) ||
+          confirmedNativeDeletes.has(id) ||
+          !state.chatIndex.get(id)?.projectId ||
+          deps.isPendingChatMove?.(id)
+        ) {
+          pendingSilentDeletes.delete(id);
+        }
+      }
+
+      const prevSet = new Set(previousNativeOrder);
+      const newOlderTail =
+        previousNativeOrder.length > 0 &&
+        hasNewOlderTail(previousNativeOrder, currOrder, prevSet);
+      const atListTop = isAtListTop(chatsList, sidebarRoot);
+      const now = deps.now();
+
+      if (previousNativeOrder.length > 0) {
+        for (let i = 0; i < previousNativeOrder.length; i += 1) {
+          const id = previousNativeOrder[i];
+          if (
+            currSet.has(id) ||
+            pendingSilentDeletes.has(id) ||
+            confirmedNativeDeletes.has(id) ||
+            deps.isPendingChatMove?.(id) ||
+            !state.chatIndex.get(id)?.projectId
+          ) {
+            continue;
+          }
+          const olderAnchorIds = previousNativeOrder.slice(i + 1).filter((anchorId) => currSet.has(anchorId));
+          const hadNewerAnchor = previousNativeOrder.slice(0, i).some((anchorId) => currSet.has(anchorId));
+          if (olderAnchorIds.length > 0 && (hadNewerAnchor || (!newOlderTail && atListTop))) {
+            pendingSilentDeletes.set(id, { detectedAt: now, olderAnchorIds, hadNewerAnchor });
+          }
+        }
+      }
+
+      for (const [id, candidate] of Array.from(pendingSilentDeletes.entries())) {
+        const stillHasOlderAnchor = candidate.olderAnchorIds.some((anchorId) => currSet.has(anchorId));
+        if (!stillHasOlderAnchor || (!candidate.hadNewerAnchor && (newOlderTail || !atListTop))) {
+          pendingSilentDeletes.delete(id);
+          continue;
+        }
+        const elapsed = now - candidate.detectedAt;
+        if (elapsed < SILENT_DELETE_CONFIRM_MS) {
+          const remaining = Math.max(16, SILENT_DELETE_CONFIRM_MS - elapsed);
+          nextConfirmDelay = nextConfirmDelay === null ? remaining : Math.min(nextConfirmDelay, remaining);
+          continue;
+        }
+        const stillInSidebar = queryVerifiedNativeChatLinks(sidebarRoot).some(
+          (link) => extractVerifiedConversationId(link) === id
+        );
+        if (stillInSidebar) {
+          pendingSilentDeletes.delete(id);
+          continue;
+        }
+        pendingSilentDeletes.delete(id);
+        inProgressConversationIds.delete(id);
+        latchedUnreadConversationIds.delete(id);
+        unreadConversationIds.delete(id);
+        confirmedSilentDeletes.push(id);
+      }
+
+      previousNativeOrder = currOrder;
+    }
+
     for (const id of Array.from(inProgressConversationIds)) {
       if (!nativeConversationIds.has(id) && !state.chatIndex.get(id)?.projectId) {
         inProgressConversationIds.delete(id);
@@ -393,6 +526,13 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     state.nativeConversationIds = nativeConversationIds;
     state.unreadConversationIds = unreadConversationIds;
     reconcileConfirmedNativeDeletes();
+
+    if (nextConfirmDelay !== null) {
+      deps.scheduleRescan(nextConfirmDelay);
+    }
+    for (const id of confirmedSilentDeletes) {
+      deps.onSilentNativeDelete(id);
+    }
 
     if (!deps.isStateReady() || scanPending || !updates.length || deps.isDisposed()) return;
     scanPending = true;
@@ -488,6 +628,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     trackLeftActiveConversation,
     clearUnreadTracking,
     clearLatchedUnread,
+    resetSilentDeleteTracking,
     dispose
   };
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createBackgroundService } from '../src/background/service';
 import type { StorageAreaLike } from '../src/background/cloudSync';
 import { createContentRuntime } from '../src/content/runtime/contentRuntime';
+import { SILENT_DELETE_CONFIRM_MS } from '../src/content/runtime/nativeChatSync';
 import { PromptPicker } from '../src/content/prompts/picker';
 import { createPromptStore, type StorageChangedEventLike } from '../src/content/prompts/store';
 import { STORAGE_KEY } from '../src/shared/storage';
@@ -452,4 +453,402 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   assert.equal(FakeMutationObserver.instances.size, 0);
   assert.equal(FakeResizeObserver.instances.size, 0);
   assert.equal(local.listeners.size, 0);
+});
+
+function createNativeChatRow(
+  parent: FixtureElement,
+  id: string,
+  title: string,
+  before?: FixtureElement | null
+): { id: string; row: FixtureElement; link: FixtureElement } {
+  const row = addElement(parent, 'div', { 'data-test-id': 'conversation' });
+  row.setBoundingClientRect({ left: 0, top: 100, width: 240, height: 36 });
+  const link = addElement(row, 'a', { href: `/app/${id}` });
+  addElement(link, 'span', { class: 'title-text' }, title);
+  if (before) {
+    parent.insertBefore(row, before);
+  }
+  return { id, row, link };
+}
+
+async function setupSyncedRuntime(options: {
+  url?: string;
+  reducedMotion?: boolean;
+  projectId: string;
+  projectName: string;
+  nativeChats: { id: string; title: string }[];
+  assignedChatIds: string[];
+  extraAssignedChats?: { id: string; title: string }[];
+  initialClock?: number;
+}) {
+  const url = options.url ?? `${DEFAULT_GEMINI_ORIGIN}/app`;
+  const dom = createDomFixture({ lang: 'en', url, reducedMotion: options.reducedMotion ?? true });
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  let clock = options.initialClock ?? 1_000;
+  const originPrefix = new URL(url).pathname.match(/^\/u\/\d+/)?.[0] ?? '';
+
+  await service.handleMessage({
+    type: 'upsertProject',
+    project: makeProject(options.projectId, options.projectName, 1),
+    editing: false
+  });
+
+  const refs = [
+    ...options.nativeChats.map((c) => ({
+      conversationId: c.id,
+      title: c.title,
+      lastUrl: `${DEFAULT_GEMINI_ORIGIN}${originPrefix}/app/${c.id}`
+    })),
+    ...(options.extraAssignedChats ?? []).map((c) => ({
+      conversationId: c.id,
+      title: c.title,
+      lastUrl: `${DEFAULT_GEMINI_ORIGIN}${originPrefix}/app/${c.id}`
+    }))
+  ];
+  if (refs.length > 0) {
+    await service.handleMessage({ type: 'upsertChatRefs', chats: refs });
+  }
+  for (const chatId of options.assignedChatIds) {
+    await service.handleMessage({ type: 'moveChat', conversationId: chatId, projectId: options.projectId });
+  }
+
+  const surface = buildGeminiSurface(dom, options.nativeChats);
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    now: () => clock
+  });
+  activeCleanups.push(() => runtime.dispose());
+
+  await runtime.start();
+  await flushTicks();
+  runtime.rescanNow();
+
+  return {
+    dom,
+    local,
+    service,
+    surface,
+    runtime,
+    getClock: () => clock,
+    advanceClock: (ms: number) => { clock += ms; },
+    async getPersistedProjectId(chatId: string): Promise<string | null> {
+      const res = await service.handleMessage({ type: 'getState' });
+      assert.equal(res.ok, true);
+      return res.state?.chatIndex[chatId]?.projectId ?? null;
+    }
+  };
+}
+
+test('ContentRuntime detects sandwiched cross-device deletion with two-phase confirm, silent row exit, count update, and unread clear', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app`,
+    reducedMotion: false,
+    projectId: 'p-sync',
+    projectName: 'Sync Lab',
+    nativeChats: [
+      { id: 'chat-1', title: 'Chat One' },
+      { id: 'chat-2', title: 'Chat Two' },
+      { id: 'chat-3', title: 'Chat Three' }
+    ],
+    assignedChatIds: ['chat-1', 'chat-2', 'chat-3']
+  });
+
+  const panelShadow = ctx.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const overlayShadow = ctx.dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+
+  // Expand project so all three chat rows render
+  panelShadow.querySelector('.gp-project[data-gp-project-id="p-sync"] [data-gp-action="toggle-project"]')!.click();
+
+  // Trigger real unread latch on chat-2 via streaming badge appearing then clearing
+  const chat2Native = ctx.surface.rows[1];
+  const badge = addElement(chat2Native.link, 'remy-goal-status-badge');
+  const spinner = addElement(badge, 'span', { class: 'badge-icon in-progress' });
+  ctx.runtime.rescanNow();
+  assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has('chat-2'), false);
+
+  spinner.remove();
+  ctx.runtime.rescanNow();
+  assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has('chat-2'), true);
+
+  const projectEl = panelShadow.querySelector('.gp-project[data-gp-project-id="p-sync"]')!;
+  const projectRowEl = projectEl.querySelector('.gp-project-row')!;
+  const chat1Row = panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-1"]')!;
+  const chat2Row = panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-2"]')!;
+  const chat3Row = panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-3"]')!;
+  assert.equal(projectRowEl.classList.contains('has-unread'), true);
+  assert.equal(projectEl.querySelector('.gp-project-count')!.textContent, '3');
+
+  // Phase 1: remove chat-2 from native sidebar -> enters pending confirmation window without unassigning or toasting
+  chat2Native.row.remove();
+  ctx.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(ctx.runtime.getStateSnapshot().chatIndex.get('chat-2')?.projectId, 'p-sync');
+  assert.equal(await ctx.getPersistedProjectId('chat-2'), 'p-sync');
+  assert.notEqual(overlayShadow.querySelector('.gp-toast')?.dataset.gpMotionState, 'open');
+
+  // Phase 2: advance clock by confirmation window and rescan -> silently unassigns through background service
+  ctx.advanceClock(SILENT_DELETE_CONFIRM_MS);
+  ctx.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctx.getPersistedProjectId('chat-2'), null);
+  assert.equal(ctx.runtime.getStateSnapshot().chatIndex.get('chat-2')?.projectId, null);
+  assert.notEqual(overlayShadow.querySelector('.gp-toast')?.dataset.gpMotionState, 'open');
+  assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has('chat-2'), false);
+  assert.equal(projectRowEl.classList.contains('has-unread'), false);
+  assert.equal(projectEl.querySelector('.gp-project-count')!.textContent, '2');
+
+  // Sibling and container DOM nodes are reused in place
+  assert.equal(panelShadow.querySelector('.gp-project[data-gp-project-id="p-sync"]'), projectEl);
+  assert.equal(panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-1"]'), chat1Row);
+  assert.equal(panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-3"]'), chat3Row);
+
+  // Exiting row animates out silently and detaches on height transitionend
+  assert.equal(chat2Row.getAttribute('data-gp-chat-exiting'), 'true');
+  assert.equal(chat2Row.classList.contains('gp-chat-exiting'), true);
+  chat2Row.dispatchEvent(Object.assign(new FixtureEvent('transitionend'), { propertyName: 'height' }));
+  assert.equal(panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-2"]'), null);
+});
+
+test('ContentRuntime silently unassigns real top-of-list deletion when scrollTop is 0 and no older tail extends', async () => {
+  const ctx = await setupSyncedRuntime({
+    projectId: 'p-top',
+    projectName: 'Top List',
+    nativeChats: [
+      { id: 'chat-top', title: 'Newest Chat' },
+      { id: 'chat-mid', title: 'Middle Chat' },
+      { id: 'chat-old', title: 'Older Chat' }
+    ],
+    assignedChatIds: ['chat-top']
+  });
+
+  const overlayShadow = ctx.dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+  assert.equal(ctx.surface.list.scrollTop, 0);
+
+  ctx.surface.rows[0].row.remove();
+  ctx.runtime.rescanNow();
+  await flushTicks();
+  assert.equal(await ctx.getPersistedProjectId('chat-top'), 'p-top');
+
+  ctx.advanceClock(SILENT_DELETE_CONFIRM_MS);
+  ctx.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctx.getPersistedProjectId('chat-top'), null);
+  assert.equal(ctx.runtime.getStateSnapshot().chatIndex.get('chat-top')?.projectId, null);
+  assert.notEqual(overlayShadow.querySelector('.gp-toast')?.dataset.gpMotionState, 'open');
+});
+
+test('ContentRuntime silent delete never unassigns unloaded older chats or bottom-most chat without older anchor', async () => {
+  // Unloaded older chat outside pagination window stays intact when another chat is deleted
+  const ctxUnloaded = await setupSyncedRuntime({
+    projectId: 'p-page',
+    projectName: 'Pagination',
+    nativeChats: [
+      { id: 'chat-1', title: 'Loaded One' },
+      { id: 'chat-2', title: 'Loaded Two' },
+      { id: 'chat-3', title: 'Loaded Three' }
+    ],
+    extraAssignedChats: [{ id: 'chat-unloaded', title: 'Old Archived Chat' }],
+    assignedChatIds: ['chat-2', 'chat-unloaded']
+  });
+
+  ctxUnloaded.surface.rows[1].row.remove();
+  ctxUnloaded.runtime.rescanNow();
+  ctxUnloaded.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+  ctxUnloaded.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctxUnloaded.getPersistedProjectId('chat-2'), null);
+  assert.equal(await ctxUnloaded.getPersistedProjectId('chat-unloaded'), 'p-page');
+
+  // Bottom-most chat disappearing has no older anchor and must never be unassigned
+  const ctxBottom = await setupSyncedRuntime({
+    projectId: 'p-bottom',
+    projectName: 'Bottom Anchor',
+    nativeChats: [
+      { id: 'chat-a', title: 'Chat A' },
+      { id: 'chat-b', title: 'Chat B' }
+    ],
+    assignedChatIds: ['chat-b']
+  });
+
+  ctxBottom.surface.rows[1].row.remove();
+  ctxBottom.runtime.rescanNow();
+  ctxBottom.advanceClock(SILENT_DELETE_CONFIRM_MS + 200);
+  ctxBottom.runtime.rescanNow();
+  ctxBottom.advanceClock(SILENT_DELETE_CONFIRM_MS + 200);
+  ctxBottom.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctxBottom.getPersistedProjectId('chat-b'), 'p-bottom');
+});
+
+test('ContentRuntime silent delete ignores virtual scroll top cropping (new older tail or scrollTop > 2)', async () => {
+  // Case A: top item cropped while a new older item appears at the tail
+  const ctxTail = await setupSyncedRuntime({
+    projectId: 'p-scroll-a',
+    projectName: 'Virtual Tail',
+    nativeChats: [
+      { id: 'chat-1', title: 'Chat 1' },
+      { id: 'chat-2', title: 'Chat 2' },
+      { id: 'chat-3', title: 'Chat 3' }
+    ],
+    assignedChatIds: ['chat-1']
+  });
+
+  ctxTail.surface.rows[0].row.remove();
+  createNativeChatRow(ctxTail.surface.list, 'chat-4', 'Chat 4');
+  ctxTail.runtime.rescanNow();
+  ctxTail.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+  ctxTail.runtime.rescanNow();
+  ctxTail.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+  ctxTail.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctxTail.getPersistedProjectId('chat-1'), 'p-scroll-a');
+
+  // Case B: list scrolled past top threshold (scrollTop = 120) when top item is cropped
+  const ctxScrolled = await setupSyncedRuntime({
+    projectId: 'p-scroll-b',
+    projectName: 'Scrolled List',
+    nativeChats: [
+      { id: 'chat-1', title: 'Chat 1' },
+      { id: 'chat-2', title: 'Chat 2' },
+      { id: 'chat-3', title: 'Chat 3' }
+    ],
+    assignedChatIds: ['chat-1']
+  });
+
+  ctxScrolled.surface.list.scrollTop = 120;
+  ctxScrolled.surface.rows[0].row.remove();
+  ctxScrolled.runtime.rescanNow();
+  ctxScrolled.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+  ctxScrolled.runtime.rescanNow();
+  ctxScrolled.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+  ctxScrolled.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctxScrolled.getPersistedProjectId('chat-1'), 'p-scroll-b');
+});
+
+test('ContentRuntime cancels pending silent delete on single-frame transient reorder back to top', async () => {
+  const ctx = await setupSyncedRuntime({
+    projectId: 'p-reorder',
+    projectName: 'Reorder Guard',
+    nativeChats: [
+      { id: 'chat-1', title: 'Chat 1' },
+      { id: 'chat-2', title: 'Chat 2' },
+      { id: 'chat-3', title: 'Chat 3' }
+    ],
+    assignedChatIds: ['chat-2']
+  });
+
+  ctx.surface.rows[1].row.remove();
+  ctx.runtime.rescanNow();
+  assert.equal(await ctx.getPersistedProjectId('chat-2'), 'p-reorder');
+
+  // Reinsert chat-2 at the top before SILENT_DELETE_CONFIRM_MS elapses
+  ctx.advanceClock(100);
+  createNativeChatRow(ctx.surface.list, 'chat-2', 'Chat 2', ctx.surface.rows[0].row);
+  ctx.runtime.rescanNow();
+
+  ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 200);
+  ctx.runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(await ctx.getPersistedProjectId('chat-2'), 'p-reorder');
+});
+
+test('ContentRuntime resets pending silent delete candidates across list clear, account switch, sidebar collapse, /spark, and container swap', async () => {
+  const runResetScenario = async (
+    label: string,
+    triggerResetAndRestore: (ctx: Awaited<ReturnType<typeof setupSyncedRuntime>>) => void,
+    options?: { initialUrl?: string }
+  ) => {
+    const ctx = await setupSyncedRuntime({
+      url: options?.initialUrl ?? `${DEFAULT_GEMINI_ORIGIN}/app`,
+      projectId: 'p-reset',
+      projectName: `Reset ${label}`,
+      nativeChats: [
+        { id: 'chat-1', title: 'Chat 1' },
+        { id: 'chat-2', title: 'Chat 2' },
+        { id: 'chat-3', title: 'Chat 3' }
+      ],
+      assignedChatIds: ['chat-2']
+    });
+
+    // Put chat-2 into the pending silent-delete confirmation window
+    ctx.surface.rows[1].row.remove();
+    ctx.runtime.rescanNow();
+    assert.equal(await ctx.getPersistedProjectId('chat-2'), 'p-reset', `${label}: initial pending`);
+
+    triggerResetAndRestore(ctx);
+    await flushTicks();
+
+    assert.equal(await ctx.getPersistedProjectId('chat-2'), 'p-reset', `${label}: must not unassign after reset`);
+  };
+
+  // 1. Native list temporarily emptied
+  await runResetScenario('empty-list', (ctx) => {
+    const remaining = [ctx.surface.rows[0].row, ctx.surface.rows[2].row];
+    for (const row of remaining) row.remove();
+    ctx.runtime.rescanNow();
+
+    ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+    for (const row of remaining) ctx.surface.list.appendChild(row);
+    ctx.runtime.rescanNow();
+  });
+
+  // 2. Google account slot switch (/u/0 -> /u/1)
+  await runResetScenario(
+    'account-slot',
+    (ctx) => {
+      ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+      ctx.runtime.rescanNow();
+
+      ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+      ctx.runtime.rescanNow();
+    },
+    { initialUrl: `${DEFAULT_GEMINI_ORIGIN}/u/0/app` }
+  );
+
+  // 3. Sidebar collapsed then expanded without chat-2
+  await runResetScenario('sidebar-collapse', (ctx) => {
+    ctx.surface.sidebar.setBoundingClientRect({ left: 0, top: 0, width: 0, height: 860 });
+    ctx.runtime.rescanNow();
+
+    ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+    ctx.surface.sidebar.setBoundingClientRect({ left: 0, top: 0, width: 280, height: 860 });
+    ctx.runtime.rescanNow();
+  });
+
+  // 4. Switch to /spark surface then back to /app without chat-2
+  await runResetScenario('spark-surface', (ctx) => {
+    ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/spark`;
+    ctx.runtime.rescanNow();
+
+    ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+    ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+    ctx.runtime.rescanNow();
+  });
+
+  // 5. Replace chatsList container node without chat-2
+  await runResetScenario('container-swap', (ctx) => {
+    ctx.surface.list.remove();
+    const replacement = addElement(ctx.surface.section, 'nav', { 'aria-label': 'Recent chats' });
+    replacement.setBoundingClientRect({ left: 0, top: 80, width: 260, height: 700 });
+    createNativeChatRow(replacement, 'chat-1', 'Chat 1');
+    createNativeChatRow(replacement, 'chat-3', 'Chat 3');
+
+    ctx.advanceClock(SILENT_DELETE_CONFIRM_MS + 100);
+    ctx.runtime.rescanNow();
+  });
 });

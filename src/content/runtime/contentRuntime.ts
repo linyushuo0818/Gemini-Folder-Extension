@@ -526,7 +526,11 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     sendMessage,
     scheduleRescan: (delay) => sidebarLifecycle.scheduleRescan(delay),
     clearDragFeedback: () => dragCoordinator.clearDragFeedback(),
+    isPendingChatMove: (conversationId) => pendingChatMoves.has(conversationId),
     onConfirmedNativeDelete: (conversationId) => {
+      void handleMoveChat(conversationId, null).catch(() => undefined);
+    },
+    onSilentNativeDelete: (conversationId) => {
       void handleMoveChat(conversationId, null).catch(() => undefined);
     }
   });
@@ -545,6 +549,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     trackLeftActiveConversation: (previousActiveId) => nativeChatSync.trackLeftActiveConversation(previousActiveId),
     clearUnreadTracking: () => nativeChatSync.clearUnreadTracking(),
     clearLatchedUnread: (conversationId) => nativeChatSync.clearLatchedUnread(conversationId),
+    resetSilentDeleteTracking: () => nativeChatSync.resetSilentDeleteTracking(),
     onExpandProject: (projectId) => {
       if (!state.expandedProjectIds.has(projectId)) {
         state.expandedProjectIds.add(projectId);
@@ -627,6 +632,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onSparkSurface: () => {
       newChatCoordinator.clearPendingNewChat();
       nativeChatSync.clearUnreadTracking();
+      nativeChatSync.resetSilentDeleteTracking();
     },
     onEnsureChatsList: () => nativeChatSync.ensureChatsList(),
     onDetachChatsList: () => nativeChatSync.detachChatsList(),

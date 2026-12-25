@@ -35,8 +35,13 @@ export function isKeyboardInput() {
   return keyboardInput;
 }
 
+export function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function shouldAnimateMotion() {
-  return !keyboardInput && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // 列表行的被动数据驱动淡出只受减弱动效门控，此处保留键盘输入门控用于交互态转场。
+  return !keyboardInput && !prefersReducedMotion();
 }
 
 const styles = `

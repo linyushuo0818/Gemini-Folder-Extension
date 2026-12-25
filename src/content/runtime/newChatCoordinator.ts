@@ -28,6 +28,7 @@ export interface NewChatCoordinatorDeps {
   trackLeftActiveConversation: (previousActiveId: string) => void;
   clearUnreadTracking: () => void;
   clearLatchedUnread: (conversationId: string) => void;
+  resetSilentDeleteTracking: () => void;
   onExpandProject: (projectId: string) => void;
   onAssignNewChat: (conversationId: string, project: Project, initialMetadata: NativeChatMetadata) => void;
   onRenderPanel: () => void;
@@ -149,6 +150,7 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
     let clearedUnread = false;
     if (userSlotChanged) {
       deps.clearUnreadTracking();
+      deps.resetSilentDeleteTracking();
       if (state.unreadConversationIds.size > 0) {
         state.unreadConversationIds.clear();
         clearedUnread = true;

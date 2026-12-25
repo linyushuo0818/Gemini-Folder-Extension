@@ -2,18 +2,19 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADAPTIVE_PROJECT_COLOR } from '../src/content/ui/icons';
 import { ensureOverlayLayer, OVERLAY_STYLES_CSS } from '../src/content/ui/panel/overlayStyles';
-import { ensurePanelRoot, PANEL_COLLAPSE_ANIMATION_MS, PANEL_STYLES_CSS, PROJECT_COLLAPSE_ANIMATION_MS } from '../src/content/ui/panel/panelStyles';
+import { CHAT_EXIT_ANIMATION_MS, ensurePanelRoot, PANEL_COLLAPSE_ANIMATION_MS, PANEL_STYLES_CSS, PROJECT_COLLAPSE_ANIMATION_MS } from '../src/content/ui/panel/panelStyles';
 import { createProjectModal } from '../src/content/ui/panel/projectModal';
 import { createSectionMenu } from '../src/content/ui/panel/sectionMenu';
 import { createToast } from '../src/content/ui/panel/toast';
 import { createProjectsPanel } from '../src/content/ui/projectsPanel';
 import { getOpenReviewPromptCardHeight, showReviewPromptCard } from '../src/content/ui/reviewPromptCard';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../src/shared/sync';
-import type { Project, RuntimeState } from '../src/shared/types';
+import type { ChatRef, Project, RuntimeState } from '../src/shared/types';
 import {
   addElement,
   createDomFixture,
   FixtureButtonElement,
+  FixtureElement,
   FixtureEvent,
   FixtureInputElement,
   FixtureKeyboardEvent,
@@ -450,4 +451,345 @@ test('createProjectsPanel accepts grouped delegate options (projectActions, chat
 
   panel.showToast('Grouped delegate toast');
   assert.equal(overlayShadow.querySelector('.gp-toast')!.style.getPropertyValue('bottom'), '128px');
+});
+
+function createTransitionEndEvent(propertyName: string): FixtureEvent {
+  const event = new FixtureEvent('transitionend', { propertyName });
+  (event as FixtureEvent & { propertyName: string }).propertyName = propertyName;
+  return event;
+}
+
+function makeProject(id: string, name: string, sortIndex = 0): Project {
+  return {
+    id,
+    name,
+    icon: 'coding',
+    iconStyle: 'duotone',
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    sortIndex
+  };
+}
+
+function makeChat(conversationId: string, projectId: string, updatedAt: number, title = `Chat ${conversationId}`): ChatRef {
+  return {
+    conversationId,
+    title,
+    projectId,
+    updatedAt,
+    lastUrl: `/app/${conversationId}`
+  };
+}
+
+function makePanelState(
+  projects: Project[],
+  chats: ChatRef[],
+  expandedIds: string[] = ['p1']
+): RuntimeState {
+  return {
+    projects,
+    chatIndex: new Map(chats.map((chat) => [chat.conversationId, chat])),
+    expandedProjectIds: new Set(expandedIds),
+    nativeConversationIds: new Set(),
+    unreadConversationIds: new Set(),
+    activeConversationId: null,
+    uiPrefs: { projectsCollapsed: false }
+  };
+}
+
+function createChatExitHarness(options: { reducedMotion?: boolean } = {}) {
+  const dom = createDomFixture({ lang: 'en', reducedMotion: options.reducedMotion ?? false });
+  const panelHost = addElement(dom.body, 'div', { id: 'gemini-projects-host' });
+  const overlayHost = addElement(dom.body, 'div', { id: 'gemini-projects-overlay' });
+  const panelShadow = panelHost.attachShadow({ mode: 'open' }) as FixtureShadowRoot;
+  const overlayShadow = overlayHost.attachShadow({ mode: 'open' }) as FixtureShadowRoot;
+  const openedChats: { conversationId: string; fallbackHref: string }[] = [];
+
+  const panel = createProjectsPanel({
+    shadow: panelShadow as unknown as ShadowRoot,
+    overlayShadow: overlayShadow as unknown as ShadowRoot,
+    projectActions: {
+      onSaveProject: async () => {},
+      onToggleProjectPin: async () => {},
+      onToggleProjectExpand: () => {},
+      onDeleteProject: () => {}
+    },
+    chatActions: {
+      onRemoveChatFromProject: async () => {},
+      onMoveChatToProject: async () => {},
+      onUndoMoveChat: async () => {},
+      canRunNativeChatAction: () => false,
+      onNativeChatAction: async () => false,
+      onOpenChat: (conversationId, fallbackHref) => {
+        openedChats.push({ conversationId, fallbackHref });
+      }
+    },
+    syncActions: {
+      getSyncStatus: () => createDefaultSyncStatus(),
+      onSyncNow: async () => createDefaultSyncStatus(),
+      onConnectGoogleDrive: async () => createDefaultSyncStatus(),
+      onDisconnectGoogleDrive: async () => createDefaultSyncStatus()
+    },
+    preferenceActions: {
+      onToggleCollapse: () => {},
+      onToggleIconMotion: () => {},
+      getResponseFoldingEnabled: () => true,
+      onToggleResponseFolding: () => {}
+    }
+  });
+  cleanups.push(() => panel.destroy());
+
+  return {
+    dom,
+    panelShadow,
+    overlayShadow,
+    panel,
+    openedChats,
+    getChatRows: (projectId = 'p1') =>
+      panelShadow.querySelectorAll<FixtureElement>(
+        `.gp-project[data-gp-project-id="${projectId}"] .gp-project-chats .gp-chat-row`
+      ),
+    getChatIds: (projectId = 'p1') =>
+      panelShadow
+        .querySelectorAll<FixtureElement>(`.gp-project[data-gp-project-id="${projectId}"] .gp-project-chats .gp-chat-row`)
+        .map((row) => row.getAttribute('data-gp-chat-id'))
+  };
+}
+
+test('panelStyles defines 180ms chat row exit contract, pointer-events isolation, and reduced-motion/instant overrides', () => {
+  assert.equal(CHAT_EXIT_ANIMATION_MS, 180);
+  assert.match(PANEL_STYLES_CSS, /\.gp-chat-row\.gp-chat-exiting\s*\{[\s\S]*pointer-events:\s*none;[\s\S]*height\s+180ms\s+var\(--gp-motion-ease\)/);
+  assert.match(PANEL_STYLES_CSS, /\.gp-chat-row\.gp-chat-exiting\s*\*\s*\{[\s\S]*pointer-events:\s*none;/);
+  assert.match(PANEL_STYLES_CSS, /\[data-gp-motion-instant\]\s+\.gp-chat-row\.gp-chat-exiting\s*\{[^}]*transition:\s*none\s*!important;\s*animation:\s*none\s*!important;/);
+  assert.match(PANEL_STYLES_CSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.gp-chat-row\.gp-chat-exiting\s*\{\s*transition:\s*none;\s*animation:\s*none;/);
+});
+
+test('incremental diff animates removed chat exit in place without rebuilding project or blocking interaction on siblings, even after global keydown', () => {
+  const { dom, panelShadow, panel, openedChats, getChatIds } = createChatExitHarness({ reducedMotion: false });
+  const project = makeProject('p1', 'Alpha');
+  const c1 = makeChat('c1', 'p1', 300, 'First');
+  const c2 = makeChat('c2', 'p1', 200, 'Second');
+  const c3 = makeChat('c3', 'p1', 100, 'Third');
+
+  panel.render(makePanelState([project], [c1, c2, c3]));
+  assert.deepEqual(getChatIds(), ['c1', 'c2', 'c3']);
+
+  // Typing in composer sets motion keyboardInput = true and must not block passive row exit animation
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'a', bubbles: true }));
+
+  const projectEl = panelShadow.querySelector<FixtureElement>('.gp-project[data-gp-project-id="p1"]')!;
+  const c1El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c1"]')!;
+  const c2El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c2"]')!;
+  const c3El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c3"]')!;
+
+  const nextState = makePanelState([project], [c1, c3]);
+  panel.render(nextState);
+
+  assert.equal(panelShadow.querySelector('.gp-project[data-gp-project-id="p1"]'), projectEl);
+  assert.equal(panelShadow.querySelector('[data-gp-chat-id="c1"]'), c1El);
+  assert.equal(panelShadow.querySelector('[data-gp-chat-id="c3"]'), c3El);
+  assert.equal(projectEl.querySelector('.gp-project-count')?.textContent, '2');
+
+  assert.deepEqual(getChatIds(), ['c1', 'c2', 'c3']);
+  assert.equal(c2El.previousElementSibling, c1El);
+  assert.equal(c2El.nextElementSibling, c3El);
+  assert.equal(c2El.classList.contains('gp-chat-exiting'), true);
+  assert.equal(c2El.getAttribute('data-gp-chat-exiting'), 'true');
+  assert.equal(c2El.getAttribute('aria-hidden'), 'true');
+  assert.equal(c2El.inert, true);
+  assert.equal(c2El.getAttribute('draggable'), 'false');
+
+  // Re-rendering the same state must not interrupt the exiting row
+  panel.render(nextState);
+  assert.equal(c2El.isConnected, true);
+  assert.equal(c2El.getAttribute('data-gp-chat-exiting'), 'true');
+  assert.equal(c2El.classList.contains('gp-chat-exiting'), true);
+
+  // Clicking the exiting row, its link, or its kebab button must be ignored
+  c2El.click();
+  c2El.querySelector<FixtureElement>('.gp-chat-link')!.click();
+  c2El.querySelector<FixtureButtonElement>('[data-gp-action="chat-menu"]')!.click();
+  assert.equal(openedChats.length, 0);
+  assert.equal(panel.hasActiveOverlay(), false);
+
+  // Non-height transitionend keeps row until height transition completes
+  c2El.dispatchEvent(createTransitionEndEvent('opacity'));
+  assert.equal(c2El.isConnected, true);
+
+  c2El.dispatchEvent(createTransitionEndEvent('height'));
+  assert.equal(c2El.isConnected, false);
+  assert.deepEqual(getChatIds(), ['c1', 'c3']);
+});
+
+test('fallback timer removes exiting chat row when transitionend never fires, and undo re-insertion cancels timer and reuses DOM node', async () => {
+  // 1. Fallback timer cleanup
+  {
+    const { panelShadow, panel, getChatIds } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+    const c2 = makeChat('c2', 'p1', 200);
+    const c3 = makeChat('c3', 'p1', 100);
+
+    panel.render(makePanelState([project], [c1, c2, c3]));
+    const c2El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c2"]')!;
+
+    panel.render(makePanelState([project], [c1, c3]));
+    assert.equal(c2El.getAttribute('data-gp-chat-exiting'), 'true');
+
+    await new Promise((resolve) => setTimeout(resolve, CHAT_EXIT_ANIMATION_MS + 70));
+    assert.equal(c2El.isConnected, false);
+    assert.deepEqual(getChatIds(), ['c1', 'c3']);
+  }
+
+  // 2. Undo re-insertion while exiting restores original node and cancels old fallback timer
+  {
+    const { panelShadow, panel, getChatIds } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+    const c2 = makeChat('c2', 'p1', 200);
+    const c3 = makeChat('c3', 'p1', 100);
+
+    panel.render(makePanelState([project], [c1, c2, c3]));
+    const c2El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c2"]')!;
+
+    panel.render(makePanelState([project], [c1, c3]));
+    assert.equal(c2El.getAttribute('data-gp-chat-exiting'), 'true');
+
+    panel.render(makePanelState([project], [c1, c2, c3]));
+    const c2Matches = panelShadow.querySelectorAll<FixtureElement>('[data-gp-chat-id="c2"]');
+    assert.equal(c2Matches.length, 1);
+    assert.equal(c2Matches[0], c2El);
+    assert.equal(c2El.classList.contains('gp-chat-exiting'), false);
+    assert.equal(c2El.hasAttribute('data-gp-chat-exiting'), false);
+    assert.equal(c2El.hasAttribute('aria-hidden'), false);
+    assert.equal(c2El.inert, false);
+    assert.equal(c2El.getAttribute('draggable'), 'true');
+    assert.equal(panelShadow.querySelector('.gp-project-count')?.textContent, '3');
+    assert.deepEqual(getChatIds(), ['c1', 'c2', 'c3']);
+
+    await new Promise((resolve) => setTimeout(resolve, CHAT_EXIT_ANIMATION_MS + 70));
+    assert.equal(c2El.isConnected, true);
+    assert.equal(panelShadow.querySelectorAll('[data-gp-chat-id="c2"]').length, 1);
+    assert.deepEqual(getChatIds(), ['c1', 'c2', 'c3']);
+  }
+});
+
+test('removing last chat transitions smoothly to empty state after exit and guards against mid-exit insertion', () => {
+  // 1. Last chat removal defers .gp-chat-empty until exit transition finishes
+  {
+    const { panelShadow, panel } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+
+    panel.render(makePanelState([project], [c1]));
+    const c1El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c1"]')!;
+    assert.equal(panelShadow.querySelector('.gp-project-count')?.textContent, '1');
+
+    panel.render(makePanelState([project], []));
+    assert.equal(panelShadow.querySelector('.gp-project-count'), null);
+    assert.equal(c1El.isConnected, true);
+    assert.equal(c1El.getAttribute('data-gp-chat-exiting'), 'true');
+    assert.equal(panelShadow.querySelector('.gp-chat-empty'), null);
+
+    c1El.dispatchEvent(createTransitionEndEvent('height'));
+    assert.equal(c1El.isConnected, false);
+    assert.equal(panelShadow.querySelector('.gp-chat-empty')?.textContent, 'No chats yet');
+  }
+
+  // 2. Inserting a new chat while last chat is exiting prevents stale .gp-chat-empty insertion
+  {
+    const { panelShadow, panel, getChatIds } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+    const cNew = makeChat('c-new', 'p1', 400, 'Fresh');
+
+    panel.render(makePanelState([project], [c1]));
+    const c1El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c1"]')!;
+
+    panel.render(makePanelState([project], []));
+    assert.equal(c1El.getAttribute('data-gp-chat-exiting'), 'true');
+    assert.equal(panelShadow.querySelector('.gp-chat-empty'), null);
+
+    panel.render(makePanelState([project], [cNew]));
+    assert.deepEqual(getChatIds(), ['c1', 'c-new']);
+    assert.equal(c1El.getAttribute('data-gp-chat-exiting'), 'true');
+
+    c1El.dispatchEvent(createTransitionEndEvent('height'));
+    assert.equal(c1El.isConnected, false);
+    assert.deepEqual(getChatIds(), ['c-new']);
+    assert.equal(panelShadow.querySelector('.gp-chat-empty'), null);
+  }
+});
+
+test('chat exit coordinates with chatMenu.reconcile(), project collapse, and prefers-reduced-motion: reduce', async () => {
+  // 1. Removing a chat with open chatMenu closes the menu while keeping row exit animation
+  {
+    const { panelShadow, overlayShadow, panel } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+    const c2 = makeChat('c2', 'p1', 200);
+    const c3 = makeChat('c3', 'p1', 100);
+
+    panel.render(makePanelState([project], [c1, c2, c3]));
+    const c2El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c2"]')!;
+    const kebab = c2El.querySelector<FixtureButtonElement>('[data-gp-action="chat-menu"]')!;
+
+    kebab.click();
+    assert.equal(panel.hasActiveOverlay(), true);
+    assert.equal(overlayShadow.querySelector('.gp-chat-menu')?.getAttribute('data-gp-motion-state'), 'open');
+
+    panel.render(makePanelState([project], [c1, c3]));
+    assert.equal(panel.hasActiveOverlay(), false);
+    assert.equal(overlayShadow.querySelector('.gp-chat-menu')?.getAttribute('data-gp-motion-state'), 'closed');
+    assert.equal(c2El.isConnected, true);
+    assert.equal(c2El.getAttribute('data-gp-chat-exiting'), 'true');
+    assert.equal(c2El.classList.contains('gp-chat-exiting'), true);
+  }
+
+  // 2. Collapsing project during chat exit preserves height until collapse completes and clears cleanly without stale empty state
+  {
+    const { panelShadow, panel, getChatIds } = createChatExitHarness({ reducedMotion: false });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+
+    panel.render(makePanelState([project], [c1], ['p1']));
+    const c1El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c1"]')!;
+
+    panel.render(makePanelState([project], [], ['p1']));
+    assert.equal(c1El.getAttribute('data-gp-chat-exiting'), 'true');
+
+    panel.render(makePanelState([project], [], []));
+    const collapseEl = panelShadow.querySelector<FixtureElement>('.gp-project-collapse')!;
+    assert.equal(collapseEl.inert, true);
+    assert.equal(collapseEl.classList.contains('collapsed'), true);
+
+    c1El.dispatchEvent(createTransitionEndEvent('height'));
+    assert.equal(panelShadow.querySelector('.gp-chat-empty'), null);
+
+    await new Promise((resolve) => setTimeout(resolve, PROJECT_COLLAPSE_ANIMATION_MS + 40));
+    assert.deepEqual(getChatIds(), []);
+    assert.equal(panelShadow.querySelector('.gp-chat-empty'), null);
+  }
+
+  // 3. prefers-reduced-motion: reduce removes chat rows synchronously without exiting state
+  {
+    const { panelShadow, panel, getChatIds } = createChatExitHarness({ reducedMotion: true });
+    const project = makeProject('p1', 'Alpha');
+    const c1 = makeChat('c1', 'p1', 300);
+    const c2 = makeChat('c2', 'p1', 200);
+
+    panel.render(makePanelState([project], [c1, c2]));
+    const c1El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c1"]')!;
+    const c2El = panelShadow.querySelector<FixtureElement>('[data-gp-chat-id="c2"]')!;
+
+    panel.render(makePanelState([project], [c1]));
+    assert.equal(c2El.isConnected, false);
+    assert.equal(panelShadow.querySelector('[data-gp-chat-exiting]'), null);
+    assert.deepEqual(getChatIds(), ['c1']);
+
+    panel.render(makePanelState([project], []));
+    assert.equal(c1El.isConnected, false);
+    assert.equal(panelShadow.querySelector('[data-gp-chat-exiting]'), null);
+    assert.equal(panelShadow.querySelector('.gp-chat-empty')?.textContent, 'No chats yet');
+  }
 });

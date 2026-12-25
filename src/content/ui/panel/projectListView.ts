@@ -1,10 +1,10 @@
 import type { CloudSyncStatus } from '../../../shared/sync';
 import type { ChatRef, Project, RuntimeState } from '../../../shared/types';
 import { renderIconSvg } from '../icons';
-import { MOTION_EASE, shouldAnimateMotion } from '../motion';
+import { MOTION_EASE, prefersReducedMotion, shouldAnimateMotion } from '../motion';
 import { renderProjectPin, sortedProjects } from '../projectList';
 import { renderUiIcon } from '../uiIcons';
-import { PROJECT_COLLAPSE_ANIMATION_MS } from './panelStyles';
+import { CHAT_EXIT_ANIMATION_MS, PROJECT_COLLAPSE_ANIMATION_MS } from './panelStyles';
 import { getSyncWarningTitle } from './sectionMenu';
 
 export function escapeHtml(value: string): string {
@@ -44,7 +44,7 @@ export function prepareProjectRows(state: RuntimeState) {
     const hasUnread = group.some(
       (chat) => chat.conversationId !== state.activeConversationId && state.unreadConversationIds.has(chat.conversationId)
     );
-    const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
+    const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned]);
     const chats = state.expandedProjectIds.has(project.id)
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
           const unread = chat.conversationId !== state.activeConversationId && state.unreadConversationIds.has(chat.conversationId);
@@ -60,19 +60,47 @@ export function prepareProjectRows(state: RuntimeState) {
 
 export type ProjectRow = ReturnType<typeof prepareProjectRows>[number];
 
-type RenderedProject = Pick<ProjectRow, 'pinned' | 'hasUnread' | 'headerKey' | 'chatKey' | 'unreadKey' | 'activeIndex'> & { element: HTMLElement };
+type RenderedProject = Pick<ProjectRow, 'pinned' | 'count' | 'hasUnread' | 'headerKey' | 'chatKey' | 'unreadKey' | 'activeIndex'> & { element: HTMLElement };
 
-function snapshotProject({ pinned, hasUnread, headerKey, chatKey, unreadKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
-  return { pinned, hasUnread, headerKey, chatKey, unreadKey, activeIndex, element };
+function snapshotProject({ pinned, count, hasUnread, headerKey, chatKey, unreadKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
+  return { pinned, count, hasUnread, headerKey, chatKey, unreadKey, activeIndex, element };
 }
 
-function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
-  const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
-  for (const index of [previousIndex, row.activeIndex]) {
-    if (index < 0) continue;
-    const item = items[index] as HTMLElement | undefined;
-    if (!item) continue;
-    item.classList.toggle('active', index === row.activeIndex);
+function updateActiveChat(element: HTMLElement, row: ProjectRow) {
+  const activeChatId = row.activeIndex >= 0 ? row.chats?.[row.activeIndex]?.conversationId : undefined;
+  const items = Array.from(element.querySelectorAll<HTMLElement>('.gp-chat-row'))
+    .filter((item) => !item.hasAttribute('data-gp-chat-exiting'));
+  for (const item of items) {
+    const chatId = item.getAttribute('data-gp-chat-id');
+    item.classList.toggle('active', Boolean(activeChatId && chatId === activeChatId));
+  }
+}
+
+function syncChatRowUnread(item: HTMLElement, chatTitle: string, isUnread: boolean) {
+  item.classList.toggle('unread', isUnread);
+  if (isUnread) item.setAttribute('data-gp-unread', 'true');
+  else item.removeAttribute('data-gp-unread');
+
+  const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link');
+  if (link) {
+    if (isUnread) {
+      link.setAttribute('aria-label', `${chatTitle} (Unread)`);
+    } else {
+      link.removeAttribute('aria-label');
+    }
+  }
+
+  const trailing = item.querySelector<HTMLElement>('.gp-chat-trailing');
+  if (trailing) {
+    const existingDot = trailing.querySelector('.gp-chat-unread');
+    if (isUnread && !existingDot) {
+      const dot = document.createElement('span');
+      dot.className = 'gp-chat-unread';
+      dot.setAttribute('aria-hidden', 'true');
+      trailing.insertBefore(dot, trailing.firstElementChild ?? trailing.firstChild);
+    } else if (!isUnread && existingDot) {
+      existingDot.remove();
+    }
   }
 }
 
@@ -81,51 +109,24 @@ export function updateProjectChatUnreads(element: HTMLElement, row: ProjectRow) 
   const chatMap = new Map(
     row.chats.map((chat, index) => [chat.conversationId, { chat, isUnread: index !== row.activeIndex && chat.unread }])
   );
-  const items = element.querySelectorAll<HTMLElement>('.gp-chat-row');
-  for (const item of Array.from(items)) {
+  const items = Array.from(element.querySelectorAll<HTMLElement>('.gp-chat-row'))
+    .filter((item) => !item.hasAttribute('data-gp-chat-exiting'));
+  for (const item of items) {
     const id = item.getAttribute('data-gp-chat-id');
     if (!id) continue;
     const entry = chatMap.get(id);
     if (!entry) continue;
-    const { isUnread } = entry;
-    item.classList.toggle('unread', isUnread);
-    if (isUnread) item.setAttribute('data-gp-unread', 'true');
-    else item.removeAttribute('data-gp-unread');
-
-    const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link');
-    if (link) {
-      if (isUnread) {
-        const chatTitle = entry.chat.title || 'Untitled chat';
-        link.setAttribute('aria-label', `${chatTitle} (Unread)`);
-      } else {
-        link.removeAttribute('aria-label');
-      }
-    }
-
-    const trailing = item.querySelector<HTMLElement>('.gp-chat-trailing');
-    if (trailing) {
-      const existingDot = trailing.querySelector('.gp-chat-unread');
-      if (isUnread && !existingDot) {
-        const dot = document.createElement('span');
-        dot.className = 'gp-chat-unread';
-        dot.setAttribute('aria-hidden', 'true');
-        trailing.insertBefore(dot, trailing.firstElementChild ?? trailing.firstChild);
-      } else if (!isUnread && existingDot) {
-        existingDot.remove();
-      }
-    }
+    syncChatRowUnread(item, entry.chat.title || 'Untitled chat', entry.isUnread);
   }
 }
 
-function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
-  if (!chats) return '';
-  if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
-  return chats.map((chat, index) => {
-    const isActive = index === activeIndex;
-    const isUnread = !isActive && chat.unread;
-    const chatTitle = chat.title || 'Untitled chat';
-    return `
-      <div class="gp-chat-row ${isActive ? 'active' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+type ExpandedChat = NonNullable<ProjectRow['chats']>[number];
+
+function renderSingleChatRow(projectId: string, chat: ExpandedChat, isActive: boolean): string {
+  const isUnread = !isActive && chat.unread;
+  const chatTitle = chat.title || 'Untitled chat';
+  return `
+      <div class="gp-chat-row ${isActive ? 'active' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(projectId)}">
         <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}"${isUnread ? ` aria-label="${escapeAttr(`${chatTitle} (Unread)`)}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
           <span class="gp-chat-title">${escapeHtml(chatTitle)}</span>
@@ -136,7 +137,57 @@ function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
         </span>
       </div>
     `;
-  }).join('');
+}
+
+function createChatRowElement(projectId: string, chat: ExpandedChat, isActive: boolean): HTMLElement {
+  const template = document.createElement('template');
+  template.innerHTML = renderSingleChatRow(projectId, chat, isActive).trim();
+  return template.content.firstElementChild as HTMLElement;
+}
+
+function syncChatRowElement(item: HTMLElement, projectId: string, chat: ExpandedChat, isActive: boolean) {
+  const chatTitle = chat.title || 'Untitled chat';
+  const nextHref = chat.lastUrl || `/app/${chat.conversationId}`;
+  const isUnread = !isActive && chat.unread;
+
+  item.setAttribute('data-gp-chat-id', chat.conversationId);
+  item.setAttribute('data-gp-project-id', projectId);
+  item.classList.toggle('active', isActive);
+
+  const link = item.querySelector<HTMLAnchorElement>('.gp-chat-link');
+  if (link && link.getAttribute('href') !== nextHref) {
+    link.setAttribute('href', nextHref);
+  }
+  const titleEl = item.querySelector<HTMLElement>('.gp-chat-title');
+  if (titleEl && titleEl.textContent !== chatTitle) {
+    titleEl.textContent = chatTitle;
+  }
+  syncChatRowUnread(item, chatTitle, isUnread);
+}
+
+function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
+  if (!chats) return '';
+  if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
+  return chats.map((chat, index) => renderSingleChatRow(project.id, chat, index === activeIndex)).join('');
+}
+
+function updateProjectCount(element: HTMLElement, row: ProjectRow) {
+  const trailing = element.querySelector<HTMLElement>('.gp-row-trailing');
+  if (!trailing) return;
+  const existing = trailing.querySelector<HTMLElement>('.gp-project-count');
+  if (row.count > 0) {
+    if (existing) {
+      existing.textContent = String(row.count);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'gp-project-count';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.textContent = String(row.count);
+      trailing.insertBefore(badge, trailing.firstChild);
+    }
+  } else {
+    existing?.remove();
+  }
 }
 
 function updateProjectUnread(element: HTMLElement, row: ProjectRow) {
@@ -149,30 +200,6 @@ function updateProjectUnread(element: HTMLElement, row: ProjectRow) {
   } else {
     toggle.removeAttribute('data-gp-unread');
     toggle.setAttribute('aria-label', row.project.name);
-  }
-}
-
-function updateProjectChats(element: HTMLElement, row: ProjectRow, animate: boolean) {
-  const expanded = row.chats !== null;
-  const toggle = element.querySelector<HTMLElement>('.gp-project-row')!;
-  const content = element.querySelector<HTMLElement>('.gp-project-collapse')!;
-  const chats = content.querySelector<HTMLElement>('.gp-project-chats')!;
-  if (expanded) chats.innerHTML = renderChatRows(row);
-  toggle.classList.toggle('active', expanded);
-  toggle.setAttribute('aria-expanded', String(expanded));
-  content.toggleAttribute('data-gp-motion-instant', !animate);
-  content.classList.toggle('collapsed', !expanded);
-  content.inert = !expanded;
-  if (expanded) return;
-
-  // 折叠过渡结束前保留内容高度，快速重新展开时保留新节点。
-  if (animate) {
-    const first = chats.firstElementChild;
-    window.setTimeout(() => {
-      if (content.inert && chats.firstElementChild === first) chats.replaceChildren();
-    }, PROJECT_COLLAPSE_ANIMATION_MS);
-  } else {
-    chats.replaceChildren();
   }
 }
 
@@ -255,6 +282,240 @@ export function createProjectListView(options: ProjectListViewOptions) {
   let list: HTMLElement | null = null;
   let collapsed: boolean | undefined;
   const rendered = new Map<string, RenderedProject>();
+  const exitingRows = new Map<HTMLElement, { projectId: string; chatId: string; cancel: () => void }>();
+  const collapseTimers = new Map<string, number>();
+
+  function cancelProjectCollapseTimer(projectId: string) {
+    const timer = collapseTimers.get(projectId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      collapseTimers.delete(projectId);
+    }
+  }
+
+  function cancelProjectExitingRows(projectId: string, removeNodes: boolean) {
+    for (const [rowEl, entry] of [...exitingRows.entries()]) {
+      if (entry.projectId !== projectId) continue;
+      entry.cancel();
+      exitingRows.delete(rowEl);
+      if (removeNodes) rowEl.remove();
+    }
+  }
+
+  function restoreExitingRow(rowEl: HTMLElement) {
+    const entry = exitingRows.get(rowEl);
+    if (entry) {
+      entry.cancel();
+      exitingRows.delete(rowEl);
+    }
+    rowEl.classList.remove('gp-chat-exiting');
+    rowEl.removeAttribute('data-gp-chat-exiting');
+    rowEl.removeAttribute('aria-hidden');
+    rowEl.inert = false;
+    rowEl.setAttribute('draggable', 'true');
+  }
+
+  function startChatRowExit(
+    chatsContainer: HTMLElement,
+    contentContainer: HTMLElement,
+    projectId: string,
+    rowEl: HTMLElement,
+    animateExit: boolean
+  ) {
+    if (!animateExit) {
+      rowEl.remove();
+      return;
+    }
+    if (exitingRows.has(rowEl)) return;
+
+    const chatId = rowEl.getAttribute('data-gp-chat-id') ?? '';
+    rowEl.setAttribute('data-gp-chat-exiting', 'true');
+    rowEl.setAttribute('aria-hidden', 'true');
+    rowEl.inert = true;
+    rowEl.setAttribute('draggable', 'false');
+    rowEl.classList.remove('active', 'unread', 'gp-force-hover', 'gp-dragging');
+    rowEl.removeAttribute('data-gp-unread');
+
+    // 先提交静态样式再添加离场类，确保 height/opacity 过渡从当前帧触发。
+    void rowEl.offsetHeight;
+    rowEl.classList.add('gp-chat-exiting');
+
+    let finished = false;
+    let timer: number | undefined;
+    const onTransitionEnd = (event: Event) => {
+      if (event.target !== rowEl) return;
+      if ((event as TransitionEvent).propertyName !== 'height') return;
+      finish();
+    };
+    const cleanup = () => {
+      rowEl.removeEventListener('transitionend', onTransitionEnd);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      exitingRows.delete(rowEl);
+      rowEl.remove();
+      if (
+        chatsContainer.isConnected &&
+        !contentContainer.inert &&
+        chatsContainer.querySelectorAll('.gp-chat-row').length === 0 &&
+        !chatsContainer.querySelector('.gp-chat-empty')
+      ) {
+        const empty = document.createElement('div');
+        empty.className = 'gp-chat-empty';
+        empty.textContent = 'No chats yet';
+        chatsContainer.appendChild(empty);
+      }
+    };
+
+    rowEl.addEventListener('transitionend', onTransitionEnd);
+    timer = window.setTimeout(finish, CHAT_EXIT_ANIMATION_MS + 40);
+    exitingRows.set(rowEl, {
+      projectId,
+      chatId,
+      cancel: () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+      }
+    });
+  }
+
+  function reconcileExpandedProjectChats(element: HTMLElement, row: ProjectRow, animateExit: boolean) {
+    const chats = row.chats;
+    if (!chats) return;
+    const contentContainer = element.querySelector<HTMLElement>('.gp-project-collapse')!;
+    const chatsContainer = contentContainer.querySelector<HTMLElement>('.gp-project-chats')!;
+
+    const activeById = new Map<string, HTMLElement>();
+    const exitingById = new Map<string, HTMLElement>();
+    for (const rowEl of Array.from(chatsContainer.querySelectorAll<HTMLElement>('.gp-chat-row'))) {
+      const chatId = rowEl.getAttribute('data-gp-chat-id');
+      if (!chatId) continue;
+      if (rowEl.hasAttribute('data-gp-chat-exiting')) {
+        if (!exitingById.has(chatId)) exitingById.set(chatId, rowEl);
+      } else if (!activeById.has(chatId)) {
+        activeById.set(chatId, rowEl);
+      }
+    }
+
+    const nextIds = new Set(chats.map((chat) => chat.conversationId));
+    if (chats.length > 0) {
+      chatsContainer.querySelector('.gp-chat-empty')?.remove();
+    }
+
+    for (const [chatId, rowEl] of activeById) {
+      if (!nextIds.has(chatId)) {
+        startChatRowExit(chatsContainer, contentContainer, row.project.id, rowEl, animateExit);
+      }
+    }
+
+    if (chats.length === 0) {
+      const hasRemainingRows = chatsContainer.querySelectorAll('.gp-chat-row').length > 0;
+      const existingEmpty = chatsContainer.querySelector('.gp-chat-empty');
+      if (!hasRemainingRows) {
+        if (!existingEmpty) {
+          const empty = document.createElement('div');
+          empty.className = 'gp-chat-empty';
+          empty.textContent = 'No chats yet';
+          chatsContainer.appendChild(empty);
+        }
+      } else {
+        existingEmpty?.remove();
+      }
+      return;
+    }
+
+    const skipExiting = (node: Element | null): Element | null => {
+      let cur = node;
+      while (cur && cur.hasAttribute('data-gp-chat-exiting')) {
+        cur = cur.nextElementSibling;
+      }
+      return cur;
+    };
+
+    let cursor = skipExiting(chatsContainer.firstElementChild);
+    for (let index = 0; index < chats.length; index += 1) {
+      const chat = chats[index];
+      const isActive = index === row.activeIndex;
+      let rowEl = activeById.get(chat.conversationId);
+      if (!rowEl) {
+        const exitingEl = exitingById.get(chat.conversationId);
+        if (exitingEl) {
+          restoreExitingRow(exitingEl);
+          rowEl = exitingEl;
+        } else {
+          rowEl = createChatRowElement(row.project.id, chat, isActive);
+        }
+      }
+      syncChatRowElement(rowEl, row.project.id, chat, isActive);
+      if (rowEl !== cursor) {
+        chatsContainer.insertBefore(rowEl, cursor);
+      }
+      cursor = skipExiting(rowEl.nextElementSibling);
+    }
+  }
+
+  function updateProjectChats(
+    element: HTMLElement,
+    row: ProjectRow,
+    wasExpanded: boolean,
+    animateCollapse: boolean,
+    animateChatExit: boolean
+  ) {
+    const expanded = row.chats !== null;
+    const toggle = element.querySelector<HTMLElement>('.gp-project-row')!;
+    const content = element.querySelector<HTMLElement>('.gp-project-collapse')!;
+    const chats = content.querySelector<HTMLElement>('.gp-project-chats')!;
+
+    toggle.classList.toggle('active', expanded);
+    toggle.setAttribute('aria-expanded', String(expanded));
+    content.toggleAttribute('data-gp-motion-instant', !animateCollapse);
+    content.classList.toggle('collapsed', !expanded);
+    content.inert = !expanded;
+
+    if (expanded) {
+      if (wasExpanded) {
+        reconcileExpandedProjectChats(element, row, animateChatExit);
+      } else {
+        cancelProjectCollapseTimer(row.project.id);
+        cancelProjectExitingRows(row.project.id, true);
+        chats.innerHTML = renderChatRows(row);
+      }
+      return;
+    }
+
+    // 折叠过渡结束前保留内容高度，快速重新展开时保留新节点。
+    cancelProjectCollapseTimer(row.project.id);
+    if (animateCollapse) {
+      cancelProjectExitingRows(row.project.id, false);
+      const first = chats.firstElementChild;
+      const timer = window.setTimeout(() => {
+        collapseTimers.delete(row.project.id);
+        if (content.inert && chats.firstElementChild === first) chats.replaceChildren();
+      }, PROJECT_COLLAPSE_ANIMATION_MS);
+      collapseTimers.set(row.project.id, timer);
+    } else {
+      cancelProjectExitingRows(row.project.id, true);
+      chats.replaceChildren();
+    }
+  }
+
+  function dispose() {
+    for (const [rowEl, entry] of [...exitingRows.entries()]) {
+      entry.cancel();
+      exitingRows.delete(rowEl);
+    }
+    for (const timer of collapseTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    collapseTimers.clear();
+  }
 
   function capturePanelFocus(): (() => HTMLElement | null) | null {
     const active = shadow.activeElement as HTMLElement | null;
@@ -263,10 +524,15 @@ export function createProjectListView(options: ProjectListViewOptions) {
     const chatId = active.closest<HTMLElement>('[data-gp-chat-id]')?.dataset.gpChatId;
     const projectId = active.closest<HTMLElement>('[data-gp-project-id]')?.dataset.gpProjectId;
     if (chatId) {
-      const selector = action
-        ? `[data-gp-chat-id="${CSS.escape(chatId)}"] [data-gp-action="${CSS.escape(action)}"]`
-        : `[data-gp-chat-id="${CSS.escape(chatId)}"] .gp-chat-link`;
-      return () => panelRoot.querySelector<HTMLElement>(selector);
+      return () => {
+        const rows = Array.from(panelRoot.querySelectorAll<HTMLElement>(`[data-gp-chat-id="${CSS.escape(chatId)}"]`))
+          .filter((el) => !el.hasAttribute('data-gp-chat-exiting'));
+        const row = rows[0];
+        if (!row) return null;
+        return action
+          ? row.querySelector<HTMLElement>(`[data-gp-action="${CSS.escape(action)}"]`)
+          : row.querySelector<HTMLElement>('.gp-chat-link');
+      };
     }
     if (projectId) {
       const selector = action
@@ -302,6 +568,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
     const rows = prepareProjectRows(state);
     const restoreFocus = capturePanelFocus();
     const animate = shouldAnimateMotion();
+    const animateChatExit = !prefersReducedMotion();
     const previousTops = new Map<string, number>();
     if (animate && rows.some(row => {
       const previous = rendered.get(row.project.id);
@@ -314,6 +581,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
 
     // 仅空列表与非空列表切换时需要更换新建入口。
     if (!list || (rendered.size === 0) !== (rows.length === 0)) {
+      dispose();
       panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, rows);
       list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
       rendered.clear();
@@ -326,6 +594,8 @@ export function createProjectListView(options: ProjectListViewOptions) {
       const ids = new Set(rows.map(row => row.project.id));
       for (const [id, { element }] of rendered) {
         if (ids.has(id)) continue;
+        cancelProjectCollapseTimer(id);
+        cancelProjectExitingRows(id, false);
         element.remove();
         rendered.delete(id);
       }
@@ -334,6 +604,10 @@ export function createProjectListView(options: ProjectListViewOptions) {
         const previous = rendered.get(row.project.id);
         let element: HTMLElement;
         if (!previous || previous.headerKey !== row.headerKey) {
+          if (previous) {
+            cancelProjectCollapseTimer(row.project.id);
+            cancelProjectExitingRows(row.project.id, false);
+          }
           const template = document.createElement('template');
           template.innerHTML = renderProjectRow(row);
           element = template.content.firstElementChild as HTMLElement;
@@ -343,14 +617,17 @@ export function createProjectListView(options: ProjectListViewOptions) {
           }
         } else {
           element = previous.element;
+          if (previous.count !== row.count) {
+            updateProjectCount(element, row);
+          }
           if (previous.hasUnread !== row.hasUnread) {
             updateProjectUnread(element, row);
           }
           if (previous.chatKey !== row.chatKey) {
-            updateProjectChats(element, row, animate);
+            updateProjectChats(element, row, previous.chatKey !== null, animate, animateChatExit);
           } else {
             if (previous.activeIndex !== row.activeIndex) {
-              updateActiveChat(element, row, previous.activeIndex);
+              updateActiveChat(element, row);
             }
             if (previous.unreadKey !== row.unreadKey || previous.activeIndex !== row.activeIndex) {
               updateProjectChatUnreads(element, row);
@@ -390,5 +667,5 @@ export function createProjectListView(options: ProjectListViewOptions) {
     }
   }
 
-  return { render };
+  return { render, dispose };
 }

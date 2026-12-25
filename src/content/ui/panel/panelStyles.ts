@@ -3,6 +3,7 @@ import { UI_FONT_STACK } from '../typography';
 
 export const PANEL_COLLAPSE_ANIMATION_MS = 190;
 export const PROJECT_COLLAPSE_ANIMATION_MS = 180;
+export const CHAT_EXIT_ANIMATION_MS = 180;
 
 export const PANEL_STYLES_CSS = `
       ${RADIUS_TOKENS_CSS}
@@ -246,10 +247,12 @@ export const PANEL_STYLES_CSS = `
       [data-gp-motion-instant], [data-gp-motion-instant] .gp-chevron,
       [data-gp-motion-instant] .gp-row-trailing::after,
       [data-gp-motion-instant] .gp-chat-unread,
-      [data-gp-motion-instant] .gp-section-unread { transition: none !important; animation: none !important; }
+      [data-gp-motion-instant] .gp-section-unread,
+      [data-gp-motion-instant] .gp-chat-row.gp-chat-exiting { transition: none !important; animation: none !important; }
       @media (prefers-reduced-motion: reduce) {
         .gp-project-collapse, .gp-list-container, .gp-chevron,
-        .gp-row-trailing::after, .gp-chat-unread, .gp-section-unread { transition: none; animation: none; }
+        .gp-row-trailing::after, .gp-chat-unread, .gp-section-unread,
+        .gp-chat-row.gp-chat-exiting { transition: none; animation: none; }
       }
 
       .gp-row {
@@ -494,8 +497,31 @@ export const PANEL_STYLES_CSS = `
         font-weight: 400;
         line-height: 20px;
         border-radius: var(--gp-radius-pill);
+        opacity: 1;
+        transform: translateY(0);
         transition: background 0.1s;
         pointer-events: auto;
+      }
+
+      .gp-chat-row.gp-chat-exiting {
+        opacity: 0;
+        height: 0;
+        min-height: 0;
+        margin-top: 0;
+        margin-bottom: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        overflow: hidden;
+        pointer-events: none;
+        transform: translateY(-4px);
+        transition:
+          opacity 140ms var(--gp-motion-ease),
+          height ${CHAT_EXIT_ANIMATION_MS}ms var(--gp-motion-ease),
+          transform 160ms var(--gp-motion-ease);
+      }
+
+      .gp-chat-row.gp-chat-exiting * {
+        pointer-events: none;
       }
 
       .gp-chat-row:hover {
