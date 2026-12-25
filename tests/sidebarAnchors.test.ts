@@ -9,6 +9,7 @@ import {
   injectProjectsSection
 } from '../src/content/dom/anchors';
 import { findMenuListContainer, isGeminiChatMenu } from '../src/content/dom/menus';
+import { isNativeChatUnread, isRelevantUnreadMutation } from '../src/content/dom/unread';
 
 const GEMINI_ORIGIN = 'https://gemini.google.com';
 const PROJECTS_HOST_ID = 'gemini-projects-host';
@@ -82,12 +83,16 @@ class FixtureElement {
     return selectors.split(',').some((selector) => {
       const parts = selector.trim().split(/\s+/);
       const compound = parts.pop()!;
-      const match = /^([\w*-]+)?(?:#([\w-]+))?(?:\.([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(compound);
+      const match = /^([\w*-]+)?(?:#([\w-]+))?((?:\.[\w-]+)*)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(compound);
       assert.ok(match, `Unsupported fixture selector ${compound}`);
-      const [, tag, id, className, attribute, value] = match;
+      const [, tag, id, classPart, attribute, value] = match;
       if (tag && tag !== '*' && this.tagName.toLowerCase() !== tag) return false;
       if (id && this.id !== id) return false;
-      if (className && !this.getAttribute('class')?.split(/\s+/).includes(className)) return false;
+      if (classPart) {
+        const classes = this.getAttribute('class')?.split(/\s+/) ?? [];
+        const required = classPart.slice(1).split('.');
+        if (!required.every((name) => classes.includes(name))) return false;
+      }
       if (attribute && (value === undefined ? this.getAttribute(attribute) === null : this.getAttribute(attribute) !== value)) {
         return false;
       }
@@ -176,7 +181,8 @@ function createDocument(lang: string) {
     },
     navigator: { language: lang, languages: [lang] },
     HTMLElement: FixtureElement,
-    HTMLAnchorElement: FixtureAnchor
+    HTMLAnchorElement: FixtureAnchor,
+    Element: FixtureElement
   };
   for (const [name, value] of Object.entries(globals)) {
     originalGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -432,4 +438,69 @@ test('Injected menu items and their descendants do not count as native chat acti
   const deleteItem = addElement(menu, 'button', { 'data-test-id': 'delete-button' }, 'Eliminar');
   assert.equal(isGeminiChatMenu(root), true);
   assert.equal(findMenuListContainer(root).deleteItem, deleteItem);
+});
+
+test('isNativeChatUnread detects Gemini unread badges on hidden project rows while ignoring in-progress, hidden, or title text', () => {
+  const { rows } = createBaseSidebar('en', 5);
+
+  // 1. Modern <remy-goal-status-badge> unread dot (hidden native row)
+  const [r1, r2, r3, r4, r5] = rows;
+  r1.row.attributes['data-gp-native-hidden'] = 'true';
+  const badgeHost1 = addElement(r1.link, 'remy-goal-status-badge');
+  addElement(badgeHost1, 'span', { 'aria-hidden': 'true', class: 'badge-icon unread' });
+  assert.equal(isNativeChatUnread(r1.row as unknown as Element, r1.link as unknown as Element), true);
+
+  // 2. Modern <remy-goal-status-badge> still generating (in-progress, NOT unread)
+  const badgeHost2 = addElement(r2.link, 'remy-goal-status-badge');
+  addElement(badgeHost2, 'gem-icon', { 'aria-hidden': 'true', class: 'badge-icon in-progress spinning' });
+  assert.equal(isNativeChatUnread(r2.row as unknown as Element, r2.link as unknown as Element), false);
+
+  // 3. Soft badge dot & legacy xap-count-badge
+  addElement(r3.link, 'span', { class: 'soft-badge-dot', 'aria-hidden': 'true' });
+  assert.equal(isNativeChatUnread(r3.row as unknown as Element, r3.link as unknown as Element), true);
+  addElement(r4.link, 'xap-count-badge', {
+    'data-test-id': 'unread-icon',
+    class: 'xap-count-badge-dot conversation-unread-status'
+  });
+  assert.equal(isNativeChatUnread(r4.row as unknown as Element, r4.link as unknown as Element), true);
+
+  // 4. Negative guards: mat-badge-hidden inside actions button, hidden attribute, or "Unread" title text
+  const actionsBtn = addElement(r5.row, 'div', { 'data-test-id': 'actions-menu-button' });
+  addElement(actionsBtn, 'button', { class: 'mat-badge-hidden', 'data-test-id': 'unread-icon' });
+  const hiddenBadge = addElement(r5.link, 'span', { class: 'soft-badge-dot', hidden: '' });
+  addElement(r5.link, 'span', {}, 'Unread');
+  assert.equal(isNativeChatUnread(r5.row as unknown as Element, r5.link as unknown as Element), false);
+
+  // Removing hidden attribute flips to unread; [data-unread="true"] on row also counts
+  delete (hiddenBadge as unknown as { attributes: Record<string, string> }).attributes.hidden;
+  assert.equal(isNativeChatUnread(r5.row as unknown as Element, r5.link as unknown as Element), true);
+});
+
+test('isRelevantUnreadMutation reacts to unread badge changes and ignores native hover/ripple attribute churn', () => {
+  const { rows } = createBaseSidebar('en', 2);
+  const badgeHost = addElement(rows[0].link, 'remy-goal-status-badge');
+  const unreadDot = addElement(badgeHost, 'span', { class: 'badge-icon unread' });
+
+  assert.equal(isRelevantUnreadMutation({
+    type: 'childList',
+    target: badgeHost as unknown as Node,
+    addedNodes: [unreadDot] as unknown as NodeList,
+    removedNodes: [] as unknown as NodeList
+  } as unknown as MutationRecord), true);
+
+  assert.equal(isRelevantUnreadMutation({
+    type: 'attributes',
+    attributeName: 'class',
+    target: unreadDot as unknown as Node,
+    oldValue: 'badge-icon'
+  } as unknown as MutationRecord), true);
+
+  // Hovering a native chat toggles .visible / .is-active — must not trigger rescan
+  const hoverNode = addElement(rows[1].row, 'div', { class: 'hovered-trailing-content visible' });
+  assert.equal(isRelevantUnreadMutation({
+    type: 'attributes',
+    attributeName: 'class',
+    target: hoverNode as unknown as Node,
+    oldValue: 'hovered-trailing-content'
+  } as unknown as MutationRecord), false);
 });

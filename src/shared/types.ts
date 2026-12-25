@@ -87,6 +87,7 @@ export interface RuntimeState {
   chatIndex: Map<string, ChatRef>;
   expandedProjectIds: Set<string>;
   nativeConversationIds: Set<string>;
+  unreadConversationIds: Set<string>;
   nativeChatsReady: boolean;
   activeConversationId: string | null;
   ui: UiState;

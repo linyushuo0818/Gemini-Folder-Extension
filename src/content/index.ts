@@ -14,6 +14,13 @@ import {
 import { attachChatMenuEnhancer } from './dom/menus';
 import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
+import { buildBlankNewChatUrl, findNativeNewChatTrigger, isNativeNewChatTriggerElement } from './dom/newChatTrigger';
+import {
+  isNativeChatInProgress,
+  isNativeChatUnread,
+  isRelevantUnreadMutation,
+  UNREAD_OBSERVED_ATTRIBUTES
+} from './dom/unread';
 import {
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
@@ -25,7 +32,16 @@ import {
   PendingPinOverlay,
   projectOptimisticState
 } from './optimisticState';
-import { evaluatePendingNewChatTransition, extractAppConversationId, isBlankNewChatUrl, PendingNewChatTarget } from './pendingNewChat';
+import {
+  clearPendingNewChatStorage,
+  consumePendingNewChatStorage,
+  evaluatePendingNewChatTransition,
+  extractAppConversationId,
+  extractUserSlot,
+  isBlankNewChatUrl,
+  PendingNewChatTarget,
+  savePendingNewChatStorage
+} from './pendingNewChat';
 import * as prompts from './prompts';
 import { findComposer } from './prompts/composer';
 import { promptStore } from './prompts/store';
@@ -41,9 +57,6 @@ const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
 const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
-const NATIVE_NEW_CHAT_BUTTON_SELECTOR = 'a[data-test-id="new-chat-button"], button[data-test-id="new-chat-button"]';
-const NATIVE_NEW_CHAT_FALLBACK_SELECTOR = '[data-test-id="side-nav"] a[href="/app"], [data-test-id="side-nav"] a[href$="/app"]';
-const NATIVE_NEW_CHAT_SELECTOR = `${NATIVE_NEW_CHAT_BUTTON_SELECTOR}, ${NATIVE_NEW_CHAT_FALLBACK_SELECTOR}`;
 const NEW_CHAT_NAV_TIMEOUT_MS = 1000;
 const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
 
@@ -72,6 +85,7 @@ const state: RuntimeState = {
   chatIndex: new Map(),
   expandedProjectIds: loadExpandedProjectIds(),
   nativeConversationIds: new Set(),
+  unreadConversationIds: new Set(),
   nativeChatsReady: false,
   activeConversationId: getConversationId(window.location.href),
   ui: {
@@ -110,6 +124,9 @@ let optimisticSeq = 0;
 const pendingProjectPins = new Map<string, PendingPinOverlay>();
 const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
 const confirmedNativeDeletes = new Map<string, number>();
+// 仅内存态：追踪当前正在生成的对话，以及后台生成完成（无原生 unread 标记）后的未读状态。
+const inProgressConversationIds = new Set<string>();
+const latchedUnreadConversationIds = new Set<string>();
 const CONFIRMED_DELETE_TTL_MS = 20_000;
 let reviewPromptTimer: number | null = null;
 let reviewPromptCheckedInSession = false;
@@ -117,6 +134,8 @@ let reviewPromptInFlight = false;
 let closeReviewPromptCard: (() => void) | null = null;
 let responseFoldingEnabled = true;
 let pendingNewChatTarget: PendingNewChatTarget | null = null;
+let pendingNewChatStorageChecked = false;
+let pendingNewChatNeedsNativeBaseline = false;
 const pendingNewChatNavTimers = new Set<number>();
 let lastKnownUrl = window.location.href;
 let lastHistoryNavClickAt = 0;
@@ -254,6 +273,7 @@ async function loadInitialState() {
     stateReady = true;
     applyCommittedState(stateResponse.state);
     pruneExpandedProjectIds();
+    tryRestorePendingNewChatFromStorage(sidebarRoot ?? document);
     requestSyncIfStale();
   } catch (error) {
     console.warn('[gemini-projects] getState failed', error);
@@ -385,6 +405,8 @@ function rescanSidebar() {
 
   if (isSparkSurface()) {
     clearPendingNewChat();
+    inProgressConversationIds.clear();
+    latchedUnreadConversationIds.clear();
     cleanupInjectedProjects(true);
     return;
   }
@@ -408,8 +430,12 @@ function rescanSidebar() {
 
   if (!isExpandedSidebar(nextSidebar)) {
     state.nativeConversationIds = new Set();
+    state.unreadConversationIds = new Set();
     state.nativeChatsReady = false;
     cleanupInjectedProjects(false);
+    if (stateReady) {
+      tryRestorePendingNewChatFromStorage(nextSidebar);
+    }
     return;
   }
 
@@ -423,9 +449,39 @@ function rescanSidebar() {
   pendingPanelRetryCount = 0;
   ensureChatsList();
   syncNativeChatsFromDom();
+  if (
+    pendingNewChatTarget &&
+    pendingNewChatNeedsNativeBaseline &&
+    isBlankNewChatUrl(window.location.href, window.location.origin) &&
+    state.nativeConversationIds.size > 0
+  ) {
+    const nextBaseline = new Set(pendingNewChatTarget.baselineConversationIds);
+    for (const id of state.nativeConversationIds) {
+      nextBaseline.add(id);
+    }
+    pendingNewChatTarget = {
+      ...pendingNewChatTarget,
+      baselineConversationIds: nextBaseline
+    };
+    pendingNewChatNeedsNativeBaseline = false;
+  }
   applyNativeChatVisibility();
   panel?.render(state);
+  if (stateReady) {
+    tryRestorePendingNewChatFromStorage();
+  }
   syncPendingNewChatProject();
+}
+
+function buildBaselineConversationIds(fallbackRoot?: ParentNode | null): Set<string> {
+  const ids = new Set<string>([...state.nativeConversationIds, ...state.chatIndex.keys()]);
+  if (!state.nativeChatsReady && fallbackRoot) {
+    for (const link of collectNativeChatLinks(fallbackRoot)) {
+      const id = getConversationId(link.href);
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 function clearPendingNewChatNavTimers() {
@@ -436,7 +492,34 @@ function clearPendingNewChatNavTimers() {
 function clearPendingNewChat() {
   clearPendingNewChatNavTimers();
   pendingNewChatTarget = null;
+  pendingNewChatNeedsNativeBaseline = false;
+  clearPendingNewChatStorage();
   panel?.setPendingNewChatProject(null);
+}
+
+function tryRestorePendingNewChatFromStorage(fallbackRoot?: ParentNode | null) {
+  if (pendingNewChatStorageChecked || !stateReady) return;
+  pendingNewChatStorageChecked = true;
+  const currentHref = window.location.href;
+  const origin = window.location.origin;
+  const record = consumePendingNewChatStorage({
+    expectedUserSlot: extractUserSlot(currentHref, origin)
+  });
+  if (!record || pendingNewChatTarget) return;
+  if (!isBlankNewChatUrl(currentHref, origin)) return;
+
+  const project = state.projects.find((item) => item.id === record.projectId);
+  if (!project) return;
+
+  pendingNewChatNeedsNativeBaseline = !state.nativeChatsReady;
+  pendingNewChatTarget = {
+    projectId: record.projectId,
+    scopeKey: 'shared',
+    contextVersion: 0,
+    baselineConversationIds: buildBaselineConversationIds(fallbackRoot)
+  };
+  panel?.setPendingNewChatProject(project);
+  focusNewChatComposer();
 }
 
 function syncPendingNewChatProject() {
@@ -450,34 +533,60 @@ function syncPendingNewChatProject() {
   panel?.setPendingNewChatProject(isBlankNewChatUrl(window.location.href, window.location.origin) ? project : null);
 }
 
-function findNativeNewChatButton(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(NATIVE_NEW_CHAT_BUTTON_SELECTOR) ??
-    document.querySelector<HTMLElement>(NATIVE_NEW_CHAT_FALLBACK_SELECTOR);
-}
-
 function focusNewChatComposer() {
   const composer = findComposer();
-  if (composer && !composer.contains(document.activeElement)) composer.focus({ preventScroll: true });
+  if (composer && composer.isConnected && !composer.contains(document.activeElement)) {
+    composer.focus({ preventScroll: true });
+  }
+}
+
+function fallbackNavigateToBlankNewChat(target: PendingNewChatTarget) {
+  clearPendingNewChatNavTimers();
+  if (pendingNewChatTarget !== target) return;
+  const currentHref = window.location.href;
+  const origin = window.location.origin;
+  savePendingNewChatStorage({
+    projectId: target.projectId,
+    userSlot: extractUserSlot(currentHref, origin)
+  });
+  window.location.assign(buildBlankNewChatUrl(currentHref, origin));
 }
 
 function triggerNativeNewChat(target: PendingNewChatTarget) {
-  const button = findNativeNewChatButton();
-  if (!button) {
-    clearPendingNewChat();
+  const trigger = findNativeNewChatTrigger({
+    sidebarRoot,
+    chatsList,
+    document,
+    origin: window.location.origin
+  });
+  if (!trigger) {
+    fallbackNavigateToBlankNewChat(target);
     return;
   }
-  button.click();
+  trigger.click();
+  if (window.location.href !== lastKnownUrl) {
+    syncActiveConversationFromUrl();
+  }
   if (pendingNewChatTarget !== target) return;
-  for (const delay of [80, 260, NEW_CHAT_NAV_TIMEOUT_MS]) {
+  if (isBlankNewChatUrl(window.location.href, window.location.origin)) {
+    clearPendingNewChatNavTimers();
+    clearPendingNewChatStorage();
+    syncPendingNewChatProject();
+    focusNewChatComposer();
+    return;
+  }
+  for (const delay of [80, 260, 600, NEW_CHAT_NAV_TIMEOUT_MS]) {
     const timer = window.setTimeout(() => {
       pendingNewChatNavTimers.delete(timer);
       if (window.location.href !== lastKnownUrl) syncActiveConversationFromUrl();
       if (pendingNewChatTarget !== target) return;
       if (isBlankNewChatUrl(window.location.href, window.location.origin)) {
+        clearPendingNewChatNavTimers();
+        clearPendingNewChatStorage();
         syncPendingNewChatProject();
-        if (delay < NEW_CHAT_NAV_TIMEOUT_MS) focusNewChatComposer();
+        focusNewChatComposer();
       } else if (delay === NEW_CHAT_NAV_TIMEOUT_MS) {
-        clearPendingNewChat();
+        fallbackNavigateToBlankNewChat(target);
       }
     }, delay);
     pendingNewChatNavTimers.add(timer);
@@ -490,11 +599,13 @@ function handleNewChatInProject(projectId: string) {
   lastHistoryNavClickAt = 0;
   lastKnownUrl = window.location.href;
   clearPendingNewChatNavTimers();
+  clearPendingNewChatStorage();
+  pendingNewChatNeedsNativeBaseline = false;
   pendingNewChatTarget = {
     projectId,
     scopeKey: 'shared',
     contextVersion: 0,
-    baselineConversationIds: new Set([...state.nativeConversationIds, ...state.chatIndex.keys()])
+    baselineConversationIds: buildBaselineConversationIds(sidebarRoot ?? document)
   };
   if (isBlankNewChatUrl(window.location.href, window.location.origin)) {
     focusNewChatComposer();
@@ -507,17 +618,39 @@ function handleNewChatInProject(projectId: string) {
 
 function syncActiveConversationFromUrl(triggeredByPopstate = false) {
   const previousUrl = lastKnownUrl;
+  const previousActiveId = state.activeConversationId;
   const nextUrl = window.location.href;
   lastKnownUrl = nextUrl;
   const nextId = getConversationId(nextUrl);
-  const activeChanged = nextId !== state.activeConversationId;
+  const activeChanged = nextId !== previousActiveId;
+  const userSlotChanged =
+    previousUrl !== nextUrl &&
+    extractUserSlot(previousUrl, window.location.origin) !== extractUserSlot(nextUrl, window.location.origin);
+  if (userSlotChanged) {
+    inProgressConversationIds.clear();
+    latchedUnreadConversationIds.clear();
+  }
   state.activeConversationId = nextId;
+  let clearedUnread = false;
+  if (nextId) {
+    latchedUnreadConversationIds.delete(nextId);
+    clearedUnread = state.unreadConversationIds.delete(nextId);
+  }
+  if (!userSlotChanged && previousActiveId && previousActiveId !== nextId) {
+    const previousLink = findNativeLinkByConversationId(previousActiveId);
+    if (previousLink) {
+      const previousRow = chatsList ? findChatRowElement(previousLink, chatsList) : null;
+      const previousScope = isSingleConversationRow(previousRow, previousActiveId) ? previousRow : previousLink;
+      if (isNativeChatInProgress(previousScope, previousLink)) {
+        inProgressConversationIds.add(previousActiveId);
+      } else {
+        inProgressConversationIds.delete(previousActiveId);
+      }
+    }
+  }
 
-  if (pendingNewChatTarget && previousUrl !== nextUrl) {
-    const userIndexPattern = /^\/u\/(\d+)(?:\/|$)/;
-    const previousUserIndex = userIndexPattern.exec(new URL(previousUrl).pathname)?.[1];
-    const nextUserIndex = userIndexPattern.exec(window.location.pathname)?.[1];
-    if (previousUserIndex !== nextUserIndex) clearPendingNewChat();
+  if (pendingNewChatTarget && userSlotChanged) {
+    clearPendingNewChat();
   }
 
   const target = pendingNewChatTarget;
@@ -544,6 +677,8 @@ function syncActiveConversationFromUrl(triggeredByPopstate = false) {
     });
     if (decision.kind === 'disarm') clearPendingNewChat();
     if (decision.kind === 'keep' && nextIsBlankNewChat) {
+      clearPendingNewChatNavTimers();
+      clearPendingNewChatStorage();
       syncPendingNewChatProject();
       if (!previousWasBlankNewChat) {
         window.requestAnimationFrame(() => {
@@ -576,7 +711,7 @@ function syncActiveConversationFromUrl(triggeredByPopstate = false) {
       return;
     }
   }
-  if (activeChanged) panel?.render(state);
+  if (activeChanged || clearedUnread) panel?.render(state);
 }
 
 function installLifecycleRescans() {
@@ -587,14 +722,19 @@ function installLifecycleRescans() {
   });
   window.addEventListener('online', () => requestSyncIfStale(true));
   document.addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
     // composedPath 保留 Projects Shadow DOM 内的真实链接。
     const path = event.composedPath();
     const link = path.find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement);
-    if (link?.matches('a[href*="/app/"]')) {
+    if (link && extractAppConversationId(link.href, window.location.origin) !== null) {
       lastHistoryNavClickAt = Date.now();
       clearPendingNewChat();
+      return;
     }
-    if (event.isTrusted && path.some((node) => node instanceof HTMLElement && node.matches(NATIVE_NEW_CHAT_SELECTOR))) {
+    if (path.some((node) =>
+      node instanceof Element &&
+      isNativeNewChatTriggerElement(node, sidebarRoot, chatsList, window.location.origin)
+    )) {
       clearPendingNewChat();
     }
   }, { capture: true });
@@ -685,6 +825,71 @@ function ensurePanel() {
   return true;
 }
 
+function reconcileRowUnreadLifecycle(
+  conversationId: string,
+  link: HTMLAnchorElement,
+  activeId: string | null
+): { isUnread: boolean; transitionedToUnread: boolean } {
+  const row = chatsList ? findChatRowElement(link, chatsList) : null;
+  const scope = isSingleConversationRow(row, conversationId) ? row : link;
+  const inProgress = isNativeChatInProgress(scope, link);
+  const nativeUnread = isNativeChatUnread(scope, link);
+  let transitionedToUnread = false;
+
+  if (inProgress) {
+    inProgressConversationIds.add(conversationId);
+    latchedUnreadConversationIds.delete(conversationId);
+  } else {
+    const finishedGeneration = inProgressConversationIds.delete(conversationId);
+    if (finishedGeneration && conversationId !== activeId && !nativeUnread) {
+      latchedUnreadConversationIds.add(conversationId);
+      transitionedToUnread = true;
+    } else if (nativeUnread) {
+      latchedUnreadConversationIds.delete(conversationId);
+    }
+  }
+
+  if (conversationId === activeId) {
+    latchedUnreadConversationIds.delete(conversationId);
+  }
+
+  const isUnread =
+    conversationId !== activeId &&
+    !inProgress &&
+    (nativeUnread || latchedUnreadConversationIds.has(conversationId));
+  return { isUnread, transitionedToUnread };
+}
+
+function collectAffectedConversationLinks(mutation: MutationRecord, listRoot: HTMLElement): Map<string, HTMLAnchorElement> {
+  const affected = new Map<string, HTMLAnchorElement>();
+  const targetElement = mutation.target instanceof Element ? mutation.target : null;
+  if (targetElement && targetElement !== listRoot) {
+    const targetRow = findChatRowElement(targetElement, listRoot);
+    if (targetRow && targetRow !== listRoot) {
+      for (const link of collectNativeChatLinks(targetRow)) {
+        const id = getConversationId(link.href);
+        if (id && isSingleConversationRow(targetRow, id)) {
+          affected.set(id, link);
+        }
+      }
+    }
+  }
+  for (const node of Array.from(mutation.addedNodes)) {
+    if (!(node instanceof Element) || node.closest('#gemini-projects-host')) continue;
+    if (node instanceof HTMLAnchorElement) {
+      const id = getConversationId(node.href);
+      if (id && isSafeId(id) && normalizeChatUrl(node.href, id)) {
+        affected.set(id, node);
+      }
+    }
+    for (const link of collectNativeChatLinks(node)) {
+      const id = getConversationId(link.href);
+      if (id) affected.set(id, link);
+    }
+  }
+  return affected;
+}
+
 function ensureChatsList() {
   if (!sidebarRoot) return;
   const header = findChatsSection(sidebarRoot);
@@ -708,33 +913,83 @@ function ensureChatsList() {
   chatsList = list;
   chatsObserver?.disconnect();
   chatsObserver = new MutationObserver((mutations) => {
-    if (mutations.some((mutation) => isRelevantChatsMutation(mutation))) {
-      scheduleRescan();
+    const currentActiveId = getConversationId(window.location.href);
+    let hasRelevant = false;
+    let immediateUnreadChange = false;
+    const affectedLinks = new Map<string, HTMLAnchorElement>();
+
+    for (const mutation of mutations) {
+      if (!isRelevantChatsMutation(mutation)) continue;
+      hasRelevant = true;
+      for (const [id, link] of collectAffectedConversationLinks(mutation, list)) {
+        affectedLinks.set(id, link);
+      }
+    }
+
+    for (const [conversationId, link] of affectedLinks) {
+      const { isUnread, transitionedToUnread } = reconcileRowUnreadLifecycle(conversationId, link, currentActiveId);
+      if (transitionedToUnread || isUnread !== state.unreadConversationIds.has(conversationId)) {
+        immediateUnreadChange = true;
+      }
+    }
+
+    if (hasRelevant) {
+      scheduleRescan(immediateUnreadChange ? 0 : RESCAN_DELAY_MS);
     }
   });
-  chatsObserver.observe(chatsList, { childList: true, subtree: true });
+  chatsObserver.observe(chatsList, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeOldValue: true,
+    attributeFilter: [...UNREAD_OBSERVED_ATTRIBUTES]
+  });
 }
 
 function syncNativeChatsFromDom() {
   if (!chatsList) {
     state.nativeConversationIds = new Set();
+    state.unreadConversationIds = new Set();
     state.nativeChatsReady = false;
     reconcileConfirmedNativeDeletes();
     return;
   }
 
+  if (state.activeConversationId) {
+    latchedUnreadConversationIds.delete(state.activeConversationId);
+  }
+
   const updates: NativeChatMetadata[] = [];
   const nativeConversationIds = new Set<string>();
+  const unreadConversationIds = new Set<string>();
   for (const link of collectNativeChatLinks(chatsList)) {
     const conversationId = getConversationId(link.href);
     if (!conversationId) continue;
     nativeConversationIds.add(conversationId);
 
+    const { isUnread } = reconcileRowUnreadLifecycle(conversationId, link, state.activeConversationId);
+    if (isUnread) {
+      unreadConversationIds.add(conversationId);
+    }
+
     const chat = readNativeMetadata(conversationId, link);
     const existing = state.chatIndex.get(conversationId);
     if (existing?.title !== chat.title || existing?.lastUrl !== chat.lastUrl) updates.push(chat);
   }
+  for (const id of Array.from(inProgressConversationIds)) {
+    if (!nativeConversationIds.has(id)) {
+      inProgressConversationIds.delete(id);
+    }
+  }
+  if (nativeConversationIds.size > 0) {
+    for (const id of Array.from(latchedUnreadConversationIds)) {
+      if (!nativeConversationIds.has(id) && !state.chatIndex.get(id)?.projectId) {
+        latchedUnreadConversationIds.delete(id);
+      }
+    }
+  }
   state.nativeConversationIds = nativeConversationIds;
+  state.unreadConversationIds = unreadConversationIds;
   state.nativeChatsReady = nativeConversationIds.size > 0;
   reconcileConfirmedNativeDeletes();
 
@@ -760,7 +1015,7 @@ function applyNativeChatVisibility() {
     touchedRows.add(target);
     if (state.chatIndex.get(conversationId)?.projectId) {
       target.setAttribute(HIDDEN_ATTR, 'true');
-    } else {
+    } else if (target.hasAttribute(HIDDEN_ATTR)) {
       target.removeAttribute(HIDDEN_ATTR);
     }
   }
@@ -780,6 +1035,20 @@ function getNativeChatVisibilityTarget(
     if (safeRow) return safeRow;
   }
   return listRoot.contains(link) ? link : null;
+}
+
+function isSingleConversationRow(row: HTMLElement | null, expectedId: string): row is HTMLElement {
+  if (!row || row === chatsList || row === sidebarRoot || row.closest('#gemini-projects-host')) {
+    return false;
+  }
+  const ids = new Set<string>();
+  for (const candidate of collectNativeChatLinks(row)) {
+    const id = getConversationId(candidate.href);
+    if (!id) continue;
+    ids.add(id);
+    if (ids.size > 1) return false;
+  }
+  return ids.size === 0 || (ids.size === 1 && ids.has(expectedId));
 }
 
 function collectNativeChatLinks(root: ParentNode): HTMLAnchorElement[] {
@@ -1041,6 +1310,8 @@ function reconcileConfirmedNativeDeletes() {
       collectNativeChatLinks(sidebarRoot).some((link) => getConversationId(link.href) === conversationId);
     if (!stillInSidebar) {
       confirmedNativeDeletes.delete(conversationId);
+      inProgressConversationIds.delete(conversationId);
+      latchedUnreadConversationIds.delete(conversationId);
       if (state.chatIndex.get(conversationId)?.projectId) {
         void handleMoveChat(conversationId, null).catch(() => undefined);
       }
@@ -1058,7 +1329,11 @@ async function handleNativeChatAction(conversationId: string, action: NativeChat
 }
 
 function readNativeMetadata(conversationId: string, link: HTMLAnchorElement): NativeChatMetadata {
-  const title = normalizeTitle(link.textContent || '') || state.chatIndex.get(conversationId)?.title || 'Untitled chat';
+  const titleNode = link.querySelector('.title-text, [tooltiptruncationtext]');
+  const title = normalizeTitle(titleNode?.textContent ?? '') ||
+    normalizeTitle(link.textContent || '') ||
+    state.chatIndex.get(conversationId)?.title ||
+    'Untitled chat';
   return { conversationId, title, lastUrl: link.href };
 }
 
@@ -1221,6 +1496,7 @@ function cleanupInjectedProjects(releaseSidebar = false) {
     releaseSidebarWatchers();
   }
   state.nativeConversationIds = new Set();
+  state.unreadConversationIds = new Set();
   state.nativeChatsReady = false;
   document.getElementById('gemini-projects-host')?.remove();
   document.getElementById('gemini-projects-overlay')?.remove();
@@ -1229,6 +1505,12 @@ function cleanupInjectedProjects(releaseSidebar = false) {
 
 function isRelevantChatsMutation(mutation: MutationRecord): boolean {
   if (mutation.target instanceof HTMLElement && mutation.target.closest('#gemini-projects-host')) {
+    return false;
+  }
+  if (isRelevantUnreadMutation(mutation)) {
+    return true;
+  }
+  if (mutation.type !== 'childList') {
     return false;
   }
   return Array.from(mutation.addedNodes).some(nodeHasConversationLink) ||

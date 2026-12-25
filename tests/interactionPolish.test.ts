@@ -265,6 +265,7 @@ function createPanelState(): RuntimeState {
     chatIndex: new Map(),
     expandedProjectIds: new Set(),
     nativeConversationIds: new Set(),
+    unreadConversationIds: new Set(),
     nativeChatsReady: true,
     activeConversationId: null,
     ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
@@ -640,4 +641,43 @@ test('new chat tooltip flips below near the top and stays within both viewport e
   assert.deepEqual(computeNewChatTooltipPosition(
     { left: 290, width: 28, top: 120, bottom: 148 }, tooltip, viewport
   ), { left: 180, top: 88 });
+});
+
+test('unread chats surface indicators on chat rows, collapsed projects, and collapsed section header while suppressing the active chat', () => {
+  const state = createPanelState();
+  state.projects.push(
+    { id: 'p1', name: 'Research', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 1, updatedAt: 1, sortIndex: 0 },
+    { id: 'p2', name: 'Notes', icon: 'default', iconStyle: 'duotone', isPinned: false, createdAt: 2, updatedAt: 2, sortIndex: 1 }
+  );
+  state.chatIndex.set('c1', { conversationId: 'c1', title: 'Paper Summary', projectId: 'p1', updatedAt: 10 });
+  state.chatIndex.set('c2', { conversationId: 'c2', title: 'Read Chat', projectId: 'p1', updatedAt: 5 });
+  state.chatIndex.set('c3', { conversationId: 'c3', title: 'Collapsed Unread', projectId: 'p2', updatedAt: 8 });
+  state.nativeConversationIds = new Set(['c1', 'c2', 'c3']);
+  state.unreadConversationIds = new Set(['c1', 'c3']);
+  state.expandedProjectIds.add('p1');
+  state.uiPrefs.projectsCollapsed = true;
+
+  const markup = buildPanelMarkup(state, createDefaultSyncStatus());
+  // Collapsed section header gets unread indicator
+  assert.match(markup, /class="gp-title collapsed has-unread"\s+data-gp-unread="true"[^>]*>[\s\S]*?<span class="gp-section-unread"/);
+  // Expanded project row p1 and collapsed project row p2 both carry has-unread while retaining count spans
+  assert.match(markup, /data-gp-project-id="p1"[\s\S]*?gp-project-row active has-unread"\s+data-gp-unread="true"[^>]*aria-label="Research \(Unread\)"[\s\S]*?<span class="gp-project-count" aria-hidden="true">2<\/span>/);
+  assert.match(markup, /data-gp-project-id="p2"[\s\S]*?gp-project-row  has-unread"\s+data-gp-unread="true"[^>]*aria-label="Notes \(Unread\)"[\s\S]*?<span class="gp-project-count" aria-hidden="true">1<\/span>/);
+  // Unread chat c1 has unread class + dot inside .gp-chat-trailing; read chat c2 does not
+  assert.match(markup, /gp-chat-row\s+unread"\s+data-gp-unread="true"[^>]*data-gp-chat-id="c1"[\s\S]*?<span class="gp-chat-trailing">\s*<span class="gp-chat-unread" aria-hidden="true"><\/span>/);
+  assert.doesNotMatch(markup, /data-gp-chat-id="c2"[\s\S]*?gp-chat-unread/);
+
+  // Making c1 the active conversation immediately suppresses unread on c1 and p1, while p2 remains unread
+  state.activeConversationId = 'c1';
+  const afterOpen = buildPanelMarkup(state, createDefaultSyncStatus());
+  assert.doesNotMatch(afterOpen, /data-gp-project-id="p1"[^>]*has-unread/);
+  assert.doesNotMatch(afterOpen, /data-gp-chat-id="c1"[\s\S]*?gp-chat-unread/);
+  assert.match(afterOpen, /data-gp-project-id="p2"[\s\S]*?has-unread/);
+  assert.match(afterOpen, /class="gp-title collapsed has-unread"/);
+
+  // Navigating from c1 (now read) to c3 clears all remaining unread indicators including section header
+  state.unreadConversationIds.delete('c1');
+  state.activeConversationId = 'c3';
+  const allRead = buildPanelMarkup(state, createDefaultSyncStatus());
+  assert.doesNotMatch(allRead, /data-gp-unread="true"|has-unread|gp-chat-unread/);
 });
