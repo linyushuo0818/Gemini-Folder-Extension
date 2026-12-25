@@ -19,6 +19,12 @@ import {
   UNREAD_OBSERVED_ATTRIBUTES
 } from '../src/content/dom/unread';
 import { findNativeNewChatButton, isNativeNewChatButtonElement } from '../src/content/pendingNewChat';
+import {
+  findVerifiedNativeChatLink,
+  navigateToNativeConversation,
+  queryVerifiedNativeChatLinks
+} from '../src/content/dom/chatDom';
+import { findNativeChatRowById } from '../src/content/dom/nativeChatActions';
 import { findNativeChatLink, prepareProjectRows, updateProjectChatUnreads } from '../src/content/ui/projectsPanel';
 import type { RuntimeState } from '../src/shared/types';
 import {
@@ -555,4 +561,49 @@ test('findNativeChatLink enforces same-origin Gemini URLs without credentials', 
   const valid = addElement(sidebar, 'a', { href: 'https://gemini.google.com/app/chat-1' }, 'Valid');
 
   assert.equal(findNativeChatLink('chat-1'), valid as unknown as HTMLAnchorElement);
+});
+
+test('unified chatDom link queries reject cross-origin, downgraded-scheme, prototype-key, and extension-host links across all callers', () => {
+  const body = createDocument('en');
+  const sidebar = addElement(body, 'bard-sidenav');
+  const list = addElement(sidebar, 'div', { class: 'chat-history' });
+
+  const evilRow = addElement(list, 'div', { 'data-test-id': 'conversation' });
+  addElement(evilRow, 'a', { href: 'https://evil.invalid/app/chat-target' }, 'Cross-origin');
+
+  const httpRow = addElement(list, 'div', { 'data-test-id': 'conversation' });
+  addElement(httpRow, 'a', { href: 'http://gemini.google.com/app/chat-target' }, 'Insecure HTTP');
+
+  const protoRow = addElement(list, 'div', { 'data-test-id': 'conversation' });
+  addElement(protoRow, 'a', { href: '/app/constructor' }, 'Prototype key');
+
+  const extHost = addElement(sidebar, 'div', { id: PROJECTS_HOST_ID });
+  addElement(extHost, 'a', { href: '/app/chat-target' }, 'Extension mirror');
+
+  // Before any valid same-origin link exists, every unified query returns empty/null
+  assert.deepEqual(queryVerifiedNativeChatLinks(sidebar as unknown as ParentNode), []);
+  assert.equal(findVerifiedNativeChatLink('chat-target', [sidebar as unknown as ParentNode]), null);
+  assert.equal(findNativeChatRowById('chat-target', list as unknown as HTMLElement), null);
+  assert.equal(findNativeChatRowById('constructor', list as unknown as HTMLElement), null);
+
+  // Add valid /u/1/app/chat-target native row
+  const validRow = addElement(list, 'div', { 'data-test-id': 'conversation' });
+  const validLink = addElement(validRow, 'a', { href: '/u/1/app/chat-target' }, 'Verified chat');
+  let nativeClicks = 0;
+  validLink.addEventListener('click', () => {
+    nativeClicks += 1;
+    window.location.href = 'https://gemini.google.com/u/1/app/chat-target';
+  });
+
+  assert.deepEqual(queryVerifiedNativeChatLinks(sidebar as unknown as ParentNode), [validLink]);
+  assert.equal(findVerifiedNativeChatLink('chat-target', [list as unknown as ParentNode]), validLink);
+  assert.equal(findNativeChatRowById('chat-target', list as unknown as HTMLElement), validRow);
+
+  // navigateToNativeConversation clicks verified native sidebar link for SPA routing, and falls back to location.assign when absent
+  navigateToNativeConversation('chat-target', '/u/1/app/chat-target');
+  assert.equal(nativeClicks, 1);
+  assert.equal(window.location.href, 'https://gemini.google.com/u/1/app/chat-target');
+
+  navigateToNativeConversation('chat-unmounted', 'https://evil.invalid/app/chat-unmounted');
+  assert.equal(window.location.href, 'https://gemini.google.com/app/chat-unmounted');
 });

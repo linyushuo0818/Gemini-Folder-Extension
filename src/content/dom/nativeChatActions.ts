@@ -1,4 +1,13 @@
-import { findChatRowElement, getConversationId, getConversationIdFromChatRow } from './anchors';
+import { findChatRowElement, getConversationIdFromChatRow } from './anchors';
+import {
+  dispatchMenuEscapeSequence,
+  isExtensionDomElement,
+  isNativeKebabElement,
+  isVerifiedNativeChatLink,
+  matchesNativeChatMenuItem,
+  matchNativeMenuAction as matchSharedMenuAction,
+  NativeMenuActionDescriptor
+} from './chatDom';
 import { dismissNativeMenu, isGeminiChatMenu } from './menus';
 
 export type NativeChatAction = 'share' | 'rename' | 'delete';
@@ -16,28 +25,6 @@ const DELETE_CONFIRM_WATCH_MS = 60_000;
 const DELETE_CONFIRM_TEST_IDS = ['confirm-button', 'delete-confirm-button', 'confirm-delete-button'];
 const DELETE_CONFIRM_TEXT_TOKENS = ['delete', '删除', '刪除', '削除', '삭제'];
 const CANCEL_TEXT_TOKENS = ['cancel', '取消', 'キャンセル', '취소', 'close', '关闭', '關閉'];
-
-const ACTION_SPECS: Record<NativeChatAction, {
-  testIds: string[];
-  iconNames: string[];
-  textTokens: string[];
-}> = {
-  share: {
-    testIds: ['share-button'],
-    iconNames: ['share_2', 'share', 'ios_share'],
-    textTokens: ['share conversation', 'share', '分享', '共享']
-  },
-  rename: {
-    testIds: ['rename-button'],
-    iconNames: ['edit', 'drive_file_rename_outline'],
-    textTokens: ['rename', '重命名', '重新命名', '名前を変更', '이름 변경']
-  },
-  delete: {
-    testIds: ['delete-button'],
-    iconNames: ['delete', 'delete_outline'],
-    textTokens: ['delete', '删除', '刪除', '削除', '삭제']
-  }
-};
 
 let proxyActiveCount = 0;
 let activeProxyPromise: Promise<boolean> | null = null;
@@ -107,10 +94,8 @@ function stopDeleteConfirmWatcher(): void {
   }
 }
 
-const EXTENSION_HOST_SELECTOR = '#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host';
-
 function isExtensionElement(el: Element | null): boolean {
-  return Boolean(el && el.closest(EXTENSION_HOST_SELECTOR));
+  return isExtensionDomElement(el);
 }
 
 // 仅在用户实际点击 Gemini 官方删除确认框里的确认按钮时才通知已确认删除，避免点 Cancel 后误清理归属。
@@ -330,13 +315,12 @@ export function findNativeChatRowById(
   if (!chatsList || !chatsList.isConnected) return null;
   const links = Array.from(chatsList.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]'));
   for (const link of links) {
-    if (link.closest('#gemini-projects-host')) continue;
-    if (getConversationId(link.href) !== conversationId) continue;
+    if (!isVerifiedNativeChatLink(link, undefined, conversationId)) continue;
     const row = findChatRowElement(link, chatsList);
     if (row && chatsList.contains(row)) return row;
   }
   const rows = Array.from(chatsList.querySelectorAll<HTMLElement>('gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li'));
-  return rows.find((row) => !row.closest('#gemini-projects-host') && getConversationIdFromChatRow(row) === conversationId) ?? null;
+  return rows.find((row) => !isExtensionDomElement(row) && getConversationIdFromChatRow(row) === conversationId) ?? null;
 }
 
 export function findNativeKebabControl(row: HTMLElement | null): {
@@ -362,16 +346,9 @@ export function findNativeKebabControl(row: HTMLElement | null): {
   const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).filter(
     (btn) => !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'
   );
-  const byIconOrLabel = buttons.find((btn) => {
-    const iconName = (
-      btn.querySelector('mat-icon')?.getAttribute('fonticon') ||
-      btn.querySelector('mat-icon')?.getAttribute('data-mat-icon-name') ||
-      ''
-    ).toLowerCase();
-    if (iconName === 'more_vert' || iconName === 'more_horiz') return true;
-    const label = (btn.getAttribute('aria-label') || btn.getAttribute('title') || '').toLowerCase();
-    return ['more options', 'conversation actions', '更多', '选项', '菜单', '選項', '選單'].some((t) => label.includes(t));
-  });
+  const byIconOrLabel = buttons.find((btn) =>
+    isNativeKebabElement(btn, { allowBroadLabelTokens: false })
+  );
   if (!byIconOrLabel) return null;
   return {
     triggerHost: byIconOrLabel.closest<HTMLElement>('gem-icon-button, [aria-haspopup="menu"]') ?? byIconOrLabel,
@@ -385,44 +362,10 @@ export function hasNativeChatKebab(conversationId: string, chatsList: HTMLElemen
 }
 
 export function matchNativeMenuAction(
-  item: {
-    testId?: string | null;
-    iconNames?: string[];
-    text?: string | null;
-    isExtensionItem?: boolean;
-    disabled?: boolean;
-  },
+  item: NativeMenuActionDescriptor,
   action: NativeChatAction
 ): boolean {
-  if (item.isExtensionItem || item.disabled) return false;
-  const spec = ACTION_SPECS[action];
-
-  const testId = (item.testId || '').trim().toLowerCase();
-  if (testId && spec.testIds.includes(testId)) return true;
-
-  const icons = (item.iconNames || []).map((name) => name.trim().toLowerCase()).filter(Boolean);
-  if (icons.some((icon) => spec.iconNames.includes(icon))) return true;
-
-  const normalizedText = (item.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  if (!normalizedText || normalizedText.length > 64) return false;
-  return spec.textTokens.some((token) => normalizedText === token || normalizedText.includes(token));
-}
-
-function collectItemIconNames(item: HTMLElement): string[] {
-  const names: string[] = [];
-  for (const icon of Array.from(item.querySelectorAll('mat-icon'))) {
-    names.push(icon.getAttribute('fonticon') || '', icon.getAttribute('data-mat-icon-name') || '');
-  }
-  for (const span of Array.from(item.querySelectorAll<HTMLElement>('span'))) {
-    if (span.children.length !== 0) continue;
-    const text = (span.textContent || '').trim();
-    if (!text || text.length > 32) continue;
-    const fontFamily = getComputedStyle(span).fontFamily.toLowerCase();
-    if (/symbols|material\s+icons/.test(fontFamily)) {
-      names.push(text);
-    }
-  }
-  return names;
+  return matchSharedMenuAction(item, action);
 }
 
 export function findNativeMenuActionButton(
@@ -430,24 +373,7 @@ export function findNativeMenuActionButton(
   action: NativeChatAction
 ): HTMLElement | null {
   const candidates = Array.from(menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"], button'));
-  for (const item of candidates) {
-    const iconNames = collectItemIconNames(item);
-    const disabled =
-      (item instanceof HTMLButtonElement && item.disabled) ||
-      item.getAttribute('aria-disabled') === 'true';
-    const matched = matchNativeMenuAction(
-      {
-        testId: item.getAttribute('data-test-id') || item.getAttribute('data-testid'),
-        iconNames,
-        text: item.textContent,
-        isExtensionItem: item.hasAttribute('data-gp-item'),
-        disabled
-      },
-      action
-    );
-    if (matched) return item;
-  }
-  return null;
+  return candidates.find((item) => matchesNativeChatMenuItem(item, action, { skipDisabled: true })) ?? null;
 }
 
 function isClosingMenuElement(el: HTMLElement): boolean {
@@ -557,19 +483,8 @@ function nextFrame(): Promise<void> {
 
 function dismissMenuForcefully(menu: HTMLElement | null, clickTarget: HTMLButtonElement): void {
   if (!menu || !menu.isConnected) return;
-  const escapeInit: KeyboardEventInit = {
-    key: 'Escape',
-    code: 'Escape',
-    keyCode: 27,
-    which: 27,
-    bubbles: true,
-    cancelable: true
-  };
   // menu 可能已经被设为 visibility:hidden，依次派发 Escape 给菜单与 document，兼容 Angular CDK 与 Base UI。
-  menu.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
-  if (menu.isConnected) {
-    document.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
-  }
+  dispatchMenuEscapeSequence(menu);
   if (menu.isConnected) {
     dismissNativeMenu(menu, clickTarget);
   }

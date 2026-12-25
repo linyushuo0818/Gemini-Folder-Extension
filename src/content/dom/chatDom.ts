@@ -1,0 +1,311 @@
+import { isSafeId, normalizeChatUrl } from '../../shared/storage';
+
+export const EXTENSION_HOST_SELECTOR =
+  '#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host';
+
+export const SIDEBAR_NAV_CONTAINER_SELECTOR =
+  'bard-sidenav, nav, aside, [role="navigation"], [role="complementary"], side-nav, mat-sidenav';
+
+const EXTENSION_MENU_ITEM_ATTR = 'data-gp-item';
+const MENU_ACTION_ICON_SELECTOR = 'mat-icon, [aria-hidden="true"]';
+const DEFAULT_GEMINI_ORIGIN = 'https://gemini.google.com';
+
+export type ChatMenuActionKind = 'share' | 'pin' | 'rename' | 'delete';
+
+export const CHAT_MENU_ACTION_KINDS: readonly ChatMenuActionKind[] = ['share', 'pin', 'rename', 'delete'];
+
+export interface ChatMenuActionSpec {
+  readonly testIds: readonly string[];
+  readonly iconNames: readonly string[];
+  readonly textTokens: readonly string[];
+}
+
+export const CHAT_MENU_ACTION_SPECS: Record<ChatMenuActionKind, ChatMenuActionSpec> = {
+  share: {
+    testIds: ['share-button'],
+    iconNames: ['share_2', 'share', 'ios_share'],
+    textTokens: ['share conversation', 'share', '分享', '共享', '공유', '共有']
+  },
+  pin: {
+    testIds: ['pin-button'],
+    iconNames: ['push_pin', 'keep', 'keep_off'],
+    textTokens: ['pin', 'unpin', '置顶', '置頂', '固定', '고정']
+  },
+  rename: {
+    testIds: ['rename-button'],
+    iconNames: ['edit', 'drive_file_rename_outline'],
+    textTokens: ['rename', '重命名', '重新命名', '이름 변경', '名前を変更']
+  },
+  delete: {
+    testIds: ['delete-button'],
+    iconNames: ['delete', 'delete_outline'],
+    textTokens: ['delete', '删除', '刪除', '삭제', '削除']
+  }
+};
+
+export const CHAT_KEBAB_LABEL_TOKENS = [
+  'more options',
+  'more',
+  'menu',
+  'options',
+  'open menu',
+  'conversation actions',
+  'open menu for conversation actions',
+  '更多',
+  '菜单',
+  '选项',
+  '菜單',
+  '選單',
+  '選項',
+  '더보기',
+  '옵션',
+  'メニュー',
+  'その他のオプション'
+] as const;
+
+const CHAT_KEBAB_DOT_TEXTS = new Set(['⋮', '...', '…']);
+const CHAT_KEBAB_ICON_NAMES = new Set(['more_vert', 'more_horiz']);
+
+export function isExtensionDomElement(el: Element | null): boolean {
+  return Boolean(el && el.closest(EXTENSION_HOST_SELECTOR));
+}
+
+function resolveCurrentOrigin(origin?: string): string {
+  if (origin) return origin;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return DEFAULT_GEMINI_ORIGIN;
+}
+
+export function extractVerifiedConversationId(
+  link: HTMLAnchorElement | null,
+  origin?: string
+): string | null {
+  if (!link || isExtensionDomElement(link)) return null;
+  const rawHref = link.getAttribute('href') ?? link.href;
+  if (!rawHref) return null;
+  const expectedOrigin = resolveCurrentOrigin(origin);
+  try {
+    const resolved = new URL(link.href || rawHref, expectedOrigin);
+    if (resolved.origin !== expectedOrigin || resolved.username || resolved.password) {
+      return null;
+    }
+    const match = /^\/(?:u\/\d+\/)?app\/([a-z0-9_-]+)\/?$/i.exec(resolved.pathname);
+    const id = match?.[1] ?? null;
+    if (!isSafeId(id) || !normalizeChatUrl(resolved.href, id)) {
+      return null;
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+export function isVerifiedNativeChatLink(
+  link: HTMLAnchorElement | null,
+  origin?: string,
+  expectedConversationId?: string
+): boolean {
+  const id = extractVerifiedConversationId(link, origin);
+  if (!id) return false;
+  return expectedConversationId === undefined || id === expectedConversationId;
+}
+
+export function queryVerifiedNativeChatLinks(root: ParentNode, origin?: string): HTMLAnchorElement[] {
+  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).filter((link) =>
+    isVerifiedNativeChatLink(link, origin)
+  );
+}
+
+export function findVerifiedNativeChatLink(
+  conversationId: string,
+  roots: ParentNode[],
+  origin?: string
+): HTMLAnchorElement | null {
+  if (!isSafeId(conversationId)) return null;
+  for (const root of roots) {
+    const match = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).find((link) =>
+      isVerifiedNativeChatLink(link, origin, conversationId)
+    );
+    if (match) return match;
+  }
+  return null;
+}
+
+export function findSidebarNativeChatLink(
+  conversationId: string,
+  origin?: string
+): HTMLAnchorElement | null {
+  if (!isSafeId(conversationId)) return null;
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]'));
+  return (
+    links.find(
+      (link) =>
+        isVerifiedNativeChatLink(link, origin, conversationId) &&
+        Boolean(link.closest(SIDEBAR_NAV_CONTAINER_SELECTOR))
+    ) ?? null
+  );
+}
+
+export function navigateToNativeConversation(conversationId: string, fallbackHref: string): void {
+  if (!isSafeId(conversationId)) return;
+  const expectedOrigin = resolveCurrentOrigin();
+  const before = window.location.href;
+  const targetUrl =
+    normalizeChatUrl(fallbackHref, conversationId) ??
+    new URL(`/app/${conversationId}`, expectedOrigin).href;
+  if (before === targetUrl) {
+    return;
+  }
+
+  const nativeLink = findSidebarNativeChatLink(conversationId, expectedOrigin);
+  if (nativeLink) {
+    nativeLink.click();
+    window.setTimeout(() => {
+      if (window.location.href === before) {
+        window.location.assign(targetUrl);
+      }
+    }, 200);
+    return;
+  }
+
+  window.location.assign(targetUrl);
+}
+
+export interface NativeMenuActionDescriptor {
+  testId?: string | null;
+  iconNames?: string[];
+  text?: string | null;
+  isExtensionItem?: boolean;
+  disabled?: boolean;
+}
+
+export function matchNativeMenuAction(
+  item: NativeMenuActionDescriptor,
+  kind: ChatMenuActionKind
+): boolean {
+  if (item.isExtensionItem || item.disabled) return false;
+  const spec = CHAT_MENU_ACTION_SPECS[kind];
+
+  const testId = (item.testId || '').trim().toLowerCase();
+  if (testId && spec.testIds.includes(testId)) return true;
+
+  const icons = (item.iconNames || []).map((name) => name.trim().toLowerCase()).filter(Boolean);
+  if (icons.some((icon) => spec.iconNames.includes(icon))) return true;
+
+  const normalizedText = (item.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!normalizedText || normalizedText.length > 64) return false;
+  return spec.textTokens.some((token) => normalizedText === token || normalizedText.includes(token));
+}
+
+export function collectNativeMenuItemIconNames(node: HTMLElement): string[] {
+  const names: string[] = [];
+  const iconNodes = Array.from(node.querySelectorAll<HTMLElement>(MENU_ACTION_ICON_SELECTOR));
+  if (node.matches(MENU_ACTION_ICON_SELECTOR)) {
+    iconNodes.push(node);
+  }
+  for (const icon of iconNodes) {
+    const fontIcon = icon.getAttribute('fonticon');
+    const matIconName = icon.getAttribute('data-mat-icon-name');
+    if (fontIcon) names.push(fontIcon);
+    if (matIconName) names.push(matIconName);
+    if (icon.children.length === 0) {
+      const leafText = (icon.textContent || '').trim();
+      if (leafText) names.push(leafText);
+    }
+  }
+  if (typeof getComputedStyle === 'function') {
+    for (const span of Array.from(node.querySelectorAll<HTMLElement>('span'))) {
+      if (span.children.length !== 0) continue;
+      const text = (span.textContent || '').trim();
+      if (!text || text.length > 32) continue;
+      const fontFamily = (getComputedStyle(span).fontFamily || '').toLowerCase();
+      if (/symbols|material\s+icons/.test(fontFamily)) {
+        names.push(text);
+      }
+    }
+  }
+  return names;
+}
+
+export function matchesNativeChatMenuItem(
+  node: HTMLElement,
+  kind: ChatMenuActionKind,
+  options?: { skipDisabled?: boolean }
+): boolean {
+  const isExtensionItem = Boolean(node.closest(`[${EXTENSION_MENU_ITEM_ATTR}]`));
+  if (isExtensionItem) return false;
+
+  const disabled = options?.skipDisabled
+    ? (node instanceof HTMLButtonElement && node.disabled) || node.getAttribute('aria-disabled') === 'true'
+    : false;
+  if (disabled) return false;
+
+  return matchNativeMenuAction(
+    {
+      testId: node.getAttribute('data-test-id') || node.getAttribute('data-testid'),
+      iconNames: collectNativeMenuItemIconNames(node),
+      text: node.textContent,
+      isExtensionItem: false,
+      disabled: false
+    },
+    kind
+  );
+}
+
+export function isNativeKebabElement(
+  element: HTMLElement,
+  options?: { allowBroadLabelTokens?: boolean }
+): boolean {
+  const testId = (element.getAttribute('data-test-id') || element.getAttribute('data-testid') || '').trim().toLowerCase();
+  if (testId === 'actions-menu-button') return true;
+
+  if (element.getAttribute('aria-haspopup') === 'menu' || element.getAttribute('aria-expanded') === 'true') {
+    return true;
+  }
+
+  const matIcon = element.querySelector('mat-icon');
+  const iconName = (
+    matIcon?.getAttribute('fonticon') ||
+    matIcon?.getAttribute('data-mat-icon-name') ||
+    (matIcon && matIcon.children.length === 0 ? matIcon.textContent : '') ||
+    ''
+  ).trim().toLowerCase();
+  if (CHAT_KEBAB_ICON_NAMES.has(iconName)) return true;
+
+  const text = (element.textContent || '').trim();
+  if (CHAT_KEBAB_DOT_TEXTS.has(text)) return true;
+
+  const label = (element.getAttribute('aria-label') || element.getAttribute('title') || '').trim().toLowerCase();
+  if (!label) return false;
+
+  const allowBroad = options?.allowBroadLabelTokens ?? true;
+  return CHAT_KEBAB_LABEL_TOKENS.some((token) => {
+    if (!allowBroad && (token === 'more' || token === 'menu' || token === 'options')) {
+      return false;
+    }
+    return label.includes(token);
+  });
+}
+
+export function dispatchMenuEscapeSequence(
+  menu: HTMLElement | null,
+  shouldDispatchToDocument: (menuEl: HTMLElement) => boolean = (menuEl) => menuEl.isConnected
+): void {
+  if (!menu) return;
+  const escapeInit: KeyboardEventInit = {
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true
+  };
+  if (menu.isConnected) {
+    menu.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+  }
+  if (shouldDispatchToDocument(menu)) {
+    document.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
+  }
+}

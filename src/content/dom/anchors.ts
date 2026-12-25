@@ -1,4 +1,7 @@
-﻿const PROJECTS_HOST_ID = 'gemini-projects-host';
+﻿import { isSafeId } from '../../shared/storage';
+import { isVerifiedNativeChatLink, queryVerifiedNativeChatLinks } from './chatDom';
+
+const PROJECTS_HOST_ID = 'gemini-projects-host';
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
 const CONVERSATION_ROW_SELECTOR = 'gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li';
 const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems', 'Notebooks'];
@@ -83,9 +86,7 @@ function isGeminiSidebarRoot(element: HTMLElement): boolean {
 }
 
 function collectNativeConversationLinks(root: ParentNode): HTMLAnchorElement[] {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-    !link.closest('#' + PROJECTS_HOST_ID) && Boolean(getConversationId(link.href))
-  );
+  return queryVerifiedNativeChatLinks(root);
 }
 
 function hasConversationLinks(root: ParentNode): boolean {
@@ -151,11 +152,11 @@ function isNonChatNavAnchor(anchor: HTMLAnchorElement | null): boolean {
 function isConversationElement(element: HTMLElement): boolean {
   if (element.closest('#' + PROJECTS_HOST_ID)) return true;
   if (element.closest(CONVERSATION_ROW_SELECTOR)) return true;
-  if (element instanceof HTMLAnchorElement && (Boolean(getConversationId(element.href)) || isNonChatNavAnchor(element))) {
+  if (element instanceof HTMLAnchorElement && (isVerifiedNativeChatLink(element) || isNonChatNavAnchor(element))) {
     return true;
   }
   const enclosingAnchor = element.closest<HTMLAnchorElement>('a[href]');
-  if (enclosingAnchor && (Boolean(getConversationId(enclosingAnchor.href)) || isNonChatNavAnchor(enclosingAnchor))) {
+  if (enclosingAnchor && (isVerifiedNativeChatLink(enclosingAnchor) || isNonChatNavAnchor(enclosingAnchor))) {
     return true;
   }
   return (
@@ -563,15 +564,21 @@ export function getConversationId(input?: string | Element | null): string | nul
 
   if (typeof input === 'string') {
     try {
-      const url = new URL(input, window.location.origin);
-      return (
+      const expectedOrigin = typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://gemini.google.com';
+      const url = new URL(input, expectedOrigin);
+      if (url.origin !== expectedOrigin || url.username || url.password) {
+        return null;
+      }
+      const candidate =
         extractIdFromPath(url.pathname) ||
         url.searchParams.get('conversationId') ||
         url.searchParams.get('conversation_id') ||
         url.searchParams.get('id') ||
         url.searchParams.get('cid') ||
-        (url.hash ? url.hash.replace('#', '') : null)
-      );
+        (url.hash ? url.hash.replace('#', '') : null);
+      return isSafeId(candidate) ? candidate : null;
     } catch {
       return null;
     }
@@ -579,7 +586,7 @@ export function getConversationId(input?: string | Element | null): string | nul
 
   const element = input as HTMLElement;
   const datasetId = element.dataset?.conversationId || element.dataset?.id;
-  if (datasetId) {
+  if (isSafeId(datasetId)) {
     return datasetId;
   }
 
@@ -596,7 +603,7 @@ export function getConversationId(input?: string | Element | null): string | nul
 }
 
 function looksLikeId(value: string): boolean {
-  return value.length >= 8 && !/\s/.test(value);
+  return value.length >= 8 && !/\s/.test(value) && isSafeId(value);
 }
 
 function pickIdFromElement(element: HTMLElement): string | null {
@@ -691,16 +698,17 @@ export function getConversationIdFromChatRow(row: Element | null): string | null
   if (!row) return null;
   const element = row as HTMLElement;
   const datasetId = element.dataset?.conversationId || element.dataset?.id;
-  if (datasetId) {
+  if (isSafeId(datasetId)) {
     return datasetId;
   }
   const deep = findConversationIdDeep(element);
-  if (deep) {
+  if (deep && isSafeId(deep)) {
     return deep;
   }
   const title = (element.textContent || '').trim();
   if (title) {
-    return findConversationIdByTitle(title);
+    const byTitle = findConversationIdByTitle(title);
+    return isSafeId(byTitle) ? byTitle : null;
   }
   return null;
 }

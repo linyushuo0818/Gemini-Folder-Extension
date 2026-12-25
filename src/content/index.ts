@@ -11,6 +11,13 @@ import {
   getConversationIdFromChatRow,
   injectProjectsSection
 } from './dom/anchors';
+import {
+  extractVerifiedConversationId,
+  findVerifiedNativeChatLink,
+  isVerifiedNativeChatLink,
+  navigateToNativeConversation,
+  queryVerifiedNativeChatLinks
+} from './dom/chatDom';
 import { attachChatMenuEnhancer } from './dom/menus';
 import { hasNativeChatKebab, NativeChatAction, triggerNativeChatAction } from './dom/nativeChatActions';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from './dom/dragState';
@@ -707,7 +714,8 @@ function ensurePanel() {
       onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
       canRunNativeChatAction: (conversationId) => hasNativeChatKebab(conversationId, chatsList),
-      onNativeChatAction: handleNativeChatAction
+      onNativeChatAction: handleNativeChatAction,
+      onOpenChat: navigateToNativeConversation
     });
     panel.setSyncStatus(syncStatus);
     panelHost = host;
@@ -777,16 +785,16 @@ function collectAffectedConversationIds(mutation: MutationRecord, listRoot: HTML
   const targetElement = mutation.target instanceof Element ? mutation.target : null;
   if (targetElement && targetElement !== listRoot) {
     const directLink = targetElement.closest<HTMLAnchorElement>('a[href*="/app/"]');
-    if (directLink && listRoot.contains(directLink) && !directLink.closest('#gemini-projects-host')) {
-      const id = getConversationId(directLink.href);
-      if (id && isSafeId(id) && normalizeChatUrl(directLink.href, id)) {
+    if (directLink && listRoot.contains(directLink)) {
+      const id = extractVerifiedConversationId(directLink);
+      if (id) {
         affected.add(id);
       }
     }
     const targetRow = findChatRowElement(targetElement, listRoot);
     if (targetRow && targetRow !== listRoot) {
-      for (const link of collectNativeChatLinks(targetRow)) {
-        const id = getConversationId(link.href);
+      for (const link of queryVerifiedNativeChatLinks(targetRow)) {
+        const id = extractVerifiedConversationId(link);
         if (id && isSingleConversationRow(targetRow, id)) {
           affected.add(id);
         }
@@ -796,11 +804,11 @@ function collectAffectedConversationIds(mutation: MutationRecord, listRoot: HTML
   for (const node of Array.from(mutation.addedNodes)) {
     if (!(node instanceof Element) || node.closest('#gemini-projects-host')) continue;
     if (node instanceof HTMLAnchorElement) {
-      const id = getConversationId(node.href);
-      if (id && isSafeId(id) && normalizeChatUrl(node.href, id)) affected.add(id);
+      const id = extractVerifiedConversationId(node);
+      if (id) affected.add(id);
     }
-    for (const link of collectNativeChatLinks(node)) {
-      const id = getConversationId(link.href);
+    for (const link of queryVerifiedNativeChatLinks(node)) {
+      const id = extractVerifiedConversationId(link);
       if (id) affected.add(id);
     }
   }
@@ -844,7 +852,7 @@ function ensureChatsList() {
     }
 
     if (affectedIds.size > 0) {
-      const aggregated = aggregateConversationLinks(collectNativeChatLinks(list));
+      const aggregated = aggregateConversationLinks(queryVerifiedNativeChatLinks(list));
       for (const conversationId of affectedIds) {
         const entry = aggregated.get(conversationId);
         if (!entry) continue;
@@ -896,7 +904,7 @@ function syncNativeChatsFromDom() {
   const updates: NativeChatMetadata[] = [];
   const nativeConversationIds = new Set<string>();
   const unreadConversationIds = new Set<string>();
-  const aggregated = aggregateConversationLinks(collectNativeChatLinks(chatsList));
+  const aggregated = aggregateConversationLinks(queryVerifiedNativeChatLinks(chatsList));
   for (const [conversationId, { links, status }] of aggregated) {
     nativeConversationIds.add(conversationId);
 
@@ -950,7 +958,7 @@ function applyNativeChatVisibility() {
   if (!chatsList) return;
 
   const touchedRows = new Set<HTMLElement>();
-  for (const link of collectNativeChatLinks(chatsList)) {
+  for (const link of queryVerifiedNativeChatLinks(chatsList)) {
     const row = findChatRowElement(link, chatsList);
     const conversationId = getConversationId(link.href) || getConversationIdFromChatRow(row);
     const target = getNativeChatVisibilityTarget(row, link, chatsList);
@@ -988,22 +996,13 @@ function isSingleConversationRow(row: HTMLElement | null, expectedId: string): r
     return false;
   }
   const ids = new Set<string>();
-  for (const candidate of collectNativeChatLinks(row)) {
-    const id = getConversationId(candidate.href);
+  for (const candidate of queryVerifiedNativeChatLinks(row)) {
+    const id = extractVerifiedConversationId(candidate);
     if (!id) continue;
     ids.add(id);
     if (ids.size > 1) return false;
   }
   return ids.size === 0 || (ids.size === 1 && ids.has(expectedId));
-}
-
-function collectNativeChatLinks(root: ParentNode): HTMLAnchorElement[] {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).filter((link) => {
-    const id = getConversationId(link.href);
-    if (!isSafeId(id) || !normalizeChatUrl(link.href, id)) return false;
-    if (link.closest('#gemini-projects-host')) return false;
-    return true;
-  });
 }
 
 function getSafeNativeChatRow(
@@ -1036,7 +1035,7 @@ function getSafeNativeChatRow(
   }
 
   const parentConversationCount = row.parentElement
-    ? collectNativeChatLinks(row.parentElement).length
+    ? queryVerifiedNativeChatLinks(row.parentElement).length
     : Number.POSITIVE_INFINITY;
   return parentConversationCount > 1 ? row : null;
 }
@@ -1253,7 +1252,7 @@ function reconcileConfirmedNativeDeletes() {
     }
     const stillInSidebar =
       state.nativeConversationIds.has(conversationId) ||
-      collectNativeChatLinks(sidebarRoot).some((link) => getConversationId(link.href) === conversationId);
+      queryVerifiedNativeChatLinks(sidebarRoot).some((link) => extractVerifiedConversationId(link) === conversationId);
     if (!stillInSidebar) {
       confirmedNativeDeletes.delete(conversationId);
       inProgressConversationIds.delete(conversationId);
@@ -1290,11 +1289,7 @@ function showMoveError(error: unknown) {
 
 function findNativeLinkByConversationId(conversationId: string): HTMLAnchorElement | null {
   const roots: ParentNode[] = [chatsList, sidebarRoot, document].filter(Boolean) as ParentNode[];
-  for (const root of roots) {
-    const link = collectNativeChatLinks(root).find((candidate) => getConversationId(candidate.href) === conversationId);
-    if (link) return link;
-  }
-  return null;
+  return findVerifiedNativeChatLink(conversationId, roots);
 }
 
 function normalizeTitle(value: string): string {
@@ -1465,8 +1460,8 @@ function isRelevantChatsMutation(mutation: MutationRecord): boolean {
 function nodeHasConversationLink(node: Node): boolean {
   if (!(node instanceof Element)) return false;
   if (node.closest('#gemini-projects-host')) return false;
-  if (node instanceof HTMLAnchorElement && getConversationId(node.href)) return true;
-  return Boolean(Array.from(node.querySelectorAll<HTMLAnchorElement>('a[href]')).find((link) => getConversationId(link.href)));
+  if (node instanceof HTMLAnchorElement && isVerifiedNativeChatLink(node)) return true;
+  return queryVerifiedNativeChatLinks(node).length > 0;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

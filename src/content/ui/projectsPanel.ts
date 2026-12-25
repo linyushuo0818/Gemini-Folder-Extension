@@ -1,7 +1,8 @@
 import { ChatRef, DEFAULT_PROJECT_ICON_STYLE, Project, ProjectIcon, ProjectIconStyle, PROJECT_ICON_STYLES, RuntimeState } from '../../shared/types';
 import { exportAllData, triggerImport } from '../../shared/backup';
-import { isProjectIconStyle, normalizeChatUrl } from '../../shared/storage';
+import { isProjectIconStyle } from '../../shared/storage';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
+import { findSidebarNativeChatLink, navigateToNativeConversation } from '../dom/chatDom';
 import {
   ADAPTIVE_PROJECT_COLOR, COLOR_OPTIONS, ICON_OPTIONS, MULTICOLOR_ICON_PALETTE,
   getIconLabel, getPaletteIconColor, renderIconSvg, resolveProjectIconColor
@@ -47,6 +48,7 @@ interface ProjectsPanelOptions {
   ) => Promise<void>;
   canRunNativeChatAction: (conversationId: string) => boolean;
   onNativeChatAction: (conversationId: string, action: NativeChatAction) => Promise<boolean>;
+  onOpenChat?: (conversationId: string, fallbackHref: string) => void;
 }
 
 type ModalMode = 'create' | 'edit';
@@ -402,7 +404,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
-        navigateToProjectChat(chatId, chatLink?.href || `/app/${chatId}`);
+        const openChat = options.onOpenChat ?? navigateToNativeConversation;
+        openChat(chatId, chatLink?.href || `/app/${chatId}`);
         return;
       }
 
@@ -3908,36 +3911,7 @@ function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => void) | u
   return { setProject };
 }
 
-function navigateToProjectChat(conversationId: string, fallbackHref: string) {
-  const before = window.location.href;
-  const targetUrl = new URL(fallbackHref, window.location.origin).href;
-  if (before === targetUrl) {
-    return;
-  }
-
-  const nativeLink = findNativeChatLink(conversationId);
-  if (nativeLink) {
-    nativeLink.click();
-    window.setTimeout(() => {
-      if (window.location.href === before) {
-        window.location.assign(targetUrl);
-      }
-    }, 200);
-    return;
-  }
-
-  window.location.assign(targetUrl);
-}
-
-export function findNativeChatLink(conversationId: string): HTMLAnchorElement | null {
-  const nativeLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]'));
-  return nativeLinks.find((link) => {
-    if (link.closest('#gemini-projects-host')) return false;
-    if (!normalizeChatUrl(link.href, conversationId)) return false;
-    if (!link.closest('bard-sidenav, nav, aside, [role="navigation"], [role="complementary"], side-nav, mat-sidenav')) return false;
-    return true;
-  }) || null;
-}
+export { findSidebarNativeChatLink as findNativeChatLink };
 
 function attachThemeObserver(panelRoot: HTMLElement, overlayLayer: HTMLElement): () => void {
   const getHost = (el: HTMLElement) => (el.getRootNode() as ShadowRoot).host as HTMLElement;

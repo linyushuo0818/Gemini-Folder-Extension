@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeShortenedCloseDelay, isPointerMovingTowardSubmenu } from '../src/content/ui/submenuIntent';
 import {
+  findNativeMenuActionButton,
   isDeleteConfirmButtonDescriptor,
   matchNativeMenuAction,
   NATIVE_PROXY_STYLE_CSS,
   revealHiddenNativeRowForProxy,
   selectOwnedNativeMenu
 } from '../src/content/dom/nativeChatActions';
+import { dispatchMenuEscapeSequence } from '../src/content/dom/chatDom';
 import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { evaluatePendingNewChatTransition, extractAppConversationId, extractUserSlot, isBlankNewChatUrl } from '../src/content/pendingNewChat';
@@ -93,8 +95,12 @@ test('matchNativeMenuAction matches by data-test-id, mat-icon, and localized tex
   assert.equal(matchNativeMenuAction({ iconNames: ['edit'], text: 'Renommer' }, 'rename'), true);
   assert.equal(matchNativeMenuAction({ iconNames: ['delete'], text: 'Supprimer' }, 'delete'), true);
 
-  // Localized text fallback
+  // Localized text fallback (Chinese, Korean, Japanese without testId or icon font)
   assert.equal(matchNativeMenuAction({ text: '分享对话' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: '공유' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: '대화 공유' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: '共有' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: '会話を共有' }, 'share'), true);
   assert.equal(matchNativeMenuAction({ text: '重命名' }, 'rename'), true);
   assert.equal(matchNativeMenuAction({ text: '删除' }, 'delete'), true);
 
@@ -903,5 +909,35 @@ test('backup export/import and response folding preference route exclusively thr
     service.dispose();
     if (prevChrome) Object.defineProperty(globalThis, 'chrome', prevChrome);
     else Reflect.deleteProperty(globalThis, 'chrome');
+  }
+});
+
+test('findNativeMenuActionButton resolves Korean and Japanese Share items without testId and dispatchMenuEscapeSequence bubbles Escape', () => {
+  const dom = createDomFixture({ lang: 'ko' });
+  try {
+    const koMenu = addElement(dom.body, 'div', { role: 'menu' });
+    const koShare = addElement(koMenu, 'button', { role: 'menuitem' }, '공유');
+    addElement(koMenu, 'button', { role: 'menuitem' }, '이름 변경');
+    assert.equal(findNativeMenuActionButton(koMenu as unknown as HTMLElement, 'share'), koShare);
+
+    const jaMenu = addElement(dom.body, 'div', { role: 'menu' });
+    const jaShare = addElement(jaMenu, 'div', { role: 'menuitem' }, '共有');
+    const injectedFake = addElement(jaMenu, 'button', { role: 'menuitem', 'data-gp-item': 'move-to-project' }, '共有');
+    void injectedFake;
+    assert.equal(findNativeMenuActionButton(jaMenu as unknown as HTMLElement, 'share'), jaShare);
+
+    const dispatchedTargets: string[] = [];
+    koMenu.addEventListener('keydown', (e) => {
+      if ((e as unknown as KeyboardEvent).key === 'Escape') dispatchedTargets.push('menu');
+    });
+    dom.document.addEventListener('keydown', (e) => {
+      if ((e as unknown as KeyboardEvent).key === 'Escape' && e.target === dom.document) {
+        dispatchedTargets.push('document');
+      }
+    });
+    dispatchMenuEscapeSequence(koMenu as unknown as HTMLElement);
+    assert.deepEqual(dispatchedTargets, ['menu', 'document']);
+  } finally {
+    restoreDomGlobals();
   }
 });

@@ -10,6 +10,13 @@ import {
   getConversationId,
   getConversationIdFromChatRow
 } from './anchors';
+import {
+  CHAT_MENU_ACTION_KINDS,
+  ChatMenuActionKind,
+  dispatchMenuEscapeSequence,
+  isNativeKebabElement,
+  matchesNativeChatMenuItem
+} from './chatDom';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../ui/projectList';
 import { renderIconSvg } from '../ui/icons';
 import { renderUiIcon } from '../ui/uiIcons';
@@ -19,36 +26,6 @@ import { resolveGeminiTheme } from '../ui/theme';
 
 const MENU_ITEM_ATTR = 'data-gp-item';
 const MENU_ACTION_ITEM_SELECTOR = '[role="menuitem"], button';
-const MENU_ACTION_ICON_SELECTOR = 'mat-icon, [aria-hidden="true"]';
-
-interface ChatMenuActionSpec {
-  testIds: string[];
-  icons: string[];
-  textTokens: string[];
-}
-
-const CHAT_MENU_ACTIONS = {
-  share: {
-    testIds: ['share-button'],
-    icons: ['share_2', 'share', 'ios_share'],
-    textTokens: ['share conversation', 'share', '分享', '共享', '공유', '共有']
-  },
-  pin: {
-    testIds: ['pin-button'],
-    icons: ['push_pin', 'keep', 'keep_off'],
-    textTokens: ['pin', 'unpin', '置顶', '置頂', '固定', '고정']
-  },
-  rename: {
-    testIds: ['rename-button'],
-    icons: ['edit', 'drive_file_rename_outline'],
-    textTokens: ['rename', '重命名', '重新命名', '이름 변경', '名前を変更']
-  },
-  delete: {
-    testIds: ['delete-button'],
-    icons: ['delete', 'delete_outline'],
-    textTokens: ['delete', '删除', '刪除', '삭제', '削除']
-  }
-};
 
 interface ChatMenuEnhancerOptions {
   overlayShadow: ShadowRoot;
@@ -58,38 +35,20 @@ interface ChatMenuEnhancerOptions {
   onCreateProject: (conversationId: string) => void;
 }
 
-function matchesMenuActionItem(node: HTMLElement, spec: ChatMenuActionSpec): boolean {
-  if (node.closest(`[${MENU_ITEM_ATTR}]`)) return false;
-
-  const testId = (node.getAttribute('data-test-id') || '').trim().toLowerCase();
-  if (spec.testIds.includes(testId)) return true;
-
-  const icons = Array.from(node.querySelectorAll(MENU_ACTION_ICON_SELECTOR));
-  if (node.matches(MENU_ACTION_ICON_SELECTOR)) icons.push(node);
-  if (icons.some((icon) => (
-    icon.children.length === 0 && spec.icons.includes((icon.textContent || '').trim().toLowerCase())
-  ))) {
-    return true;
-  }
-
-  const text = (node.textContent || '').trim().toLowerCase();
-  return text.length > 0 && text.length <= 48 && spec.textTokens.some((token) => text.includes(token));
-}
-
-function hasMenuAction(container: HTMLElement, spec: ChatMenuActionSpec): boolean {
+function hasMenuAction(container: HTMLElement, kind: ChatMenuActionKind): boolean {
   const actionItems = Array.from(container.querySelectorAll<HTMLElement>(MENU_ACTION_ITEM_SELECTOR));
-  if (actionItems.some((node) => matchesMenuActionItem(node, spec))) return true;
+  if (actionItems.some((node) => matchesNativeChatMenuItem(node, kind))) return true;
 
   return Array.from(container.querySelectorAll<HTMLElement>('div')).some(
-    (node) => !node.querySelector(MENU_ACTION_ITEM_SELECTOR) && matchesMenuActionItem(node, spec)
+    (node) => !node.querySelector(MENU_ACTION_ITEM_SELECTOR) && matchesNativeChatMenuItem(node, kind)
   );
 }
 
 function summarizeChatMenu(container: HTMLElement) {
-  const share = hasMenuAction(container, CHAT_MENU_ACTIONS.share);
-  const pin = hasMenuAction(container, CHAT_MENU_ACTIONS.pin);
-  const rename = hasMenuAction(container, CHAT_MENU_ACTIONS.rename);
-  const deleteAction = hasMenuAction(container, CHAT_MENU_ACTIONS.delete);
+  const share = hasMenuAction(container, 'share');
+  const pin = hasMenuAction(container, 'pin');
+  const rename = hasMenuAction(container, 'rename');
+  const deleteAction = hasMenuAction(container, 'delete');
   return {
     share,
     pin,
@@ -139,21 +98,8 @@ export function dismissNativeMenu(menu: HTMLElement | null, nativeButton: HTMLEl
   backdrop?.click();
 
   if (isElementStillVisible(menu)) {
-    const escapeInit: KeyboardEventInit = {
-      key: 'Escape',
-      code: 'Escape',
-      keyCode: 27,
-      which: 27,
-      bubbles: true,
-      cancelable: true
-    };
-    if (menu.isConnected) {
-      menu.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
-    }
     // 新版 Base UI 菜单在 document 上监听 Escape，仅派发给 menu 节点无法关闭。
-    if (isElementStillVisible(menu)) {
-      document.dispatchEvent(new KeyboardEvent('keydown', escapeInit));
-    }
+    dispatchMenuEscapeSequence(menu, isElementStillVisible);
   }
 
   if (
@@ -696,26 +642,7 @@ export function isChatKebabButton(el: HTMLElement): boolean {
   if (!conversationId) {
     return false;
   }
-  const labelRaw = button.getAttribute('aria-label') || button.getAttribute('title') || '';
-  const label = labelRaw.toLowerCase();
-  const hasMenuAttr = button.getAttribute('aria-haspopup') === 'menu' || button.getAttribute('aria-expanded') === 'true';
-  const text = (button.textContent || '').trim();
-  const hasDots = text === '⋮' || text === '...' || text === '…';
-  const labelHit = [
-    'more',
-    'menu',
-    'options',
-    'open menu',
-    'conversation actions',
-    'open menu for conversation actions',
-    '更多',
-    '菜单',
-    '选项',
-    '菜單',
-    '選單',
-    '選項'
-  ].some((token) => label.includes(token));
-  return hasMenuAttr || hasDots || labelHit;
+  return isNativeKebabElement(button);
 }
 
 function collectSearchRoots(): (Document | ShadowRoot)[] {
@@ -1196,7 +1123,7 @@ function findMenuContainer(root: HTMLElement): HTMLElement {
   }
   const candidates = Array.from(root.querySelectorAll<HTMLElement>('div, button, [role="menuitem"]'));
   for (const node of candidates) {
-    if (!Object.values(CHAT_MENU_ACTIONS).some((spec) => matchesMenuActionItem(node, spec))) {
+    if (!CHAT_MENU_ACTION_KINDS.some((kind) => matchesNativeChatMenuItem(node, kind))) {
       continue;
     }
     let current: HTMLElement | null = node.parentElement;
@@ -1308,7 +1235,7 @@ function findChatRowFromTarget(target: HTMLElement): HTMLElement | null {
 export function findMenuListContainer(menuRoot: HTMLElement): { container: HTMLElement; deleteItem?: HTMLElement } {
   // 优先只匹配真实交互菜单项，避免先命中包含所有子文本的外层包裹容器 div.mat-mdc-menu-content。
   const actionItems = Array.from(menuRoot.querySelectorAll<HTMLElement>(MENU_ACTION_ITEM_SELECTOR));
-  const isDeleteNode = (el: HTMLElement) => matchesMenuActionItem(el, CHAT_MENU_ACTIONS.delete);
+  const isDeleteNode = (el: HTMLElement) => matchesNativeChatMenuItem(el, 'delete');
   const deleteItem =
     actionItems.find(isDeleteNode) ??
     Array.from(menuRoot.querySelectorAll<HTMLElement>('div')).find(
