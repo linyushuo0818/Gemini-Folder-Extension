@@ -84,7 +84,6 @@ const state: RuntimeState = {
   expandedProjectIds: loadExpandedProjectIds(),
   nativeConversationIds: new Set(),
   unreadConversationIds: new Set(),
-  nativeChatsReady: false,
   activeConversationId: getConversationId(window.location.href),
   ui: {
     createModalOpen: false,
@@ -426,7 +425,6 @@ function rescanSidebar() {
   if (!isExpandedSidebar(nextSidebar)) {
     state.nativeConversationIds = new Set();
     state.unreadConversationIds = new Set();
-    state.nativeChatsReady = false;
     cleanupInjectedProjects(false);
     return;
   }
@@ -869,7 +867,6 @@ function syncNativeChatsFromDom() {
   if (!chatsList) {
     state.nativeConversationIds = new Set();
     state.unreadConversationIds = new Set();
-    state.nativeChatsReady = false;
     reconcileConfirmedNativeDeletes();
     return;
   }
@@ -905,7 +902,6 @@ function syncNativeChatsFromDom() {
   }
   state.nativeConversationIds = nativeConversationIds;
   state.unreadConversationIds = unreadConversationIds;
-  state.nativeChatsReady = nativeConversationIds.size > 0;
   reconcileConfirmedNativeDeletes();
 
   if (!stateReady || scanPending || !updates.length) return;
@@ -1414,7 +1410,6 @@ function cleanupInjectedProjects(releaseSidebar = false) {
   }
   state.nativeConversationIds = new Set();
   state.unreadConversationIds = new Set();
-  state.nativeChatsReady = false;
   document.getElementById('gemini-projects-host')?.remove();
   document.getElementById('gemini-projects-overlay')?.remove();
   document.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));

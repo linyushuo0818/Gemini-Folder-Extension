@@ -138,10 +138,20 @@ export function findSidebarRoot(): HTMLElement | null {
   return findSidebarByLandmarks();
 }
 
+function isConversationElement(element: HTMLElement): boolean {
+  if (element.closest('#' + PROJECTS_HOST_ID)) return true;
+  if (element.closest(CONVERSATION_ROW_SELECTOR)) return true;
+  if (element instanceof HTMLAnchorElement && Boolean(getConversationId(element.href))) return true;
+  const enclosingAnchor = element.closest<HTMLAnchorElement>('a[href]');
+  if (enclosingAnchor && Boolean(getConversationId(enclosingAnchor.href))) return true;
+  return hasConversationLinks(element);
+}
+
 function findSectionByTexts(root: HTMLElement, labels: string[]): HTMLElement | null {
   const targets = labels.map((label) => normalizeText(label));
   const elements = root.querySelectorAll<HTMLElement>('a, div, span, h1, h2, h3, h4, button, p');
-  const visibleElements = Array.from(elements).filter(isVisibleElement);
+  // 排除对话行及其内部标题，避免非中英文界面下含 All/Recent/Chats 的对话标题被误判为分组标题。
+  const visibleElements = Array.from(elements).filter((el) => isVisibleElement(el) && !isConversationElement(el));
   for (const element of visibleElements) {
     const normalized = normalizeText(element.textContent);
     if (isPrimaryNavAction(normalized)) continue;

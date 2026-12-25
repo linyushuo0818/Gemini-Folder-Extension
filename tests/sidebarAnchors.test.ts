@@ -531,3 +531,13 @@ test('findNativeNewChatButton resolves direct test-id, wrapped buttons, and /u/N
     baseUiNewChat as unknown as HTMLElement
   );
 });
+
+test('Korean Base UI does not mistake a chat title containing English keywords for the Chats section header', () => {
+  const { nav, list, rows } = createBaseSidebar('ko', 3);
+  addElement(rows[0].link, 'span', {}, 'All my recent notes');
+  addElement(rows[1].link, 'span', {}, 'Recent chats summary');
+
+  const section = findChatsSection(nav as unknown as HTMLElement);
+  assert.ok(section);
+  assert.equal(findChatsListContainer(section), list as unknown as HTMLElement);
+});

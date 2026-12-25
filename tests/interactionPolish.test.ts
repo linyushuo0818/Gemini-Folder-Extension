@@ -266,7 +266,6 @@ function createPanelState(): RuntimeState {
     expandedProjectIds: new Set(),
     nativeConversationIds: new Set(),
     unreadConversationIds: new Set(),
-    nativeChatsReady: true,
     activeConversationId: null,
     ui: { createModalOpen: false, contextMenuOpen: false, pendingMoveConversationId: null },
     uiPrefs: { projectsCollapsed: false }
@@ -308,12 +307,11 @@ test('collapsed projects retain counts without mounting chats, expanded projects
   assert.doesNotMatch(closed, /data-gp-chat-id/);
   assert.match(closed, /data-gp-project-id="b"[^]*>1<\/span>[^]*data-gp-project-id="a"[^]*>2<\/span>/);
 
-  state.nativeChatsReady = true;
   state.activeConversationId = 'new';
   state.expandedProjectIds.add('a');
   const opened = render();
-  assert.match(opened, /gp-chat-row active [^>]*data-gp-chat-id="new"[^]*gp-chat-row +missing[^>]*data-gp-chat-id="old"/);
-  assert.doesNotMatch(opened, /data-gp-chat-id="other"/);
+  assert.match(opened, /gp-chat-row active"[^>]*data-gp-chat-id="new"[^]*gp-chat-row "[^>]*data-gp-chat-id="old"/);
+  assert.doesNotMatch(opened, /data-gp-chat-id="other"|gp-chat-missing|\bmissing\b/);
   state.expandedProjectIds.clear();
   state.chatIndex.get('old')!.projectId = 'b';
   state.expandedProjectIds.add('b');

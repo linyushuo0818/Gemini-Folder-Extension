@@ -88,7 +88,6 @@ export interface RuntimeState {
   expandedProjectIds: Set<string>;
   nativeConversationIds: Set<string>;
   unreadConversationIds: Set<string>;
-  nativeChatsReady: boolean;
   activeConversationId: string | null;
   ui: UiState;
   uiPrefs: UiPrefs;

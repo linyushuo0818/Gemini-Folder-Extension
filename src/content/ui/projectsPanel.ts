@@ -918,9 +918,8 @@ function prepareProjectRows(state: RuntimeState) {
     const headerKey = JSON.stringify([project.name, project.icon, project.iconStyle, project.color, pinned, count]);
     const chats = state.expandedProjectIds.has(project.id)
       ? group.sort((a, b) => b.updatedAt - a.updatedAt).map(chat => {
-          const absent = state.nativeChatsReady && !state.nativeConversationIds.has(chat.conversationId);
           const unread = chat.conversationId !== state.activeConversationId && state.unreadConversationIds.has(chat.conversationId);
-          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, absent, unread };
+          return { conversationId: chat.conversationId, title: chat.title, lastUrl: chat.lastUrl, unread };
         })
       : null;
     const activeIndex = chats?.findIndex(chat => chat.conversationId === state.activeConversationId) ?? -1;
@@ -935,9 +934,6 @@ type RenderedProject = Pick<ProjectRow, 'pinned' | 'hasUnread' | 'headerKey' | '
 function snapshotProject({ pinned, hasUnread, headerKey, chatKey, activeIndex }: ProjectRow, element: HTMLElement): RenderedProject {
   return { pinned, hasUnread, headerKey, chatKey, activeIndex, element };
 }
-
-const MISSING_CHAT_TITLE = 'Not in currently loaded history — click to open';
-const MISSING_CHAT_BADGE = '<span class="gp-chat-missing">Missing</span>';
 
 function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: number) {
   const items = element.querySelector<HTMLElement>('.gp-project-chats')!.children;
@@ -959,15 +955,6 @@ function updateActiveChat(element: HTMLElement, row: ProjectRow, previousIndex: 
         else link!.removeAttribute('aria-label');
       }
     }
-    if (!row.chats?.[index]?.absent || !link) continue;
-    item.classList.toggle('missing', !active);
-    if (active) {
-      link.removeAttribute('title');
-      link.querySelector('.gp-chat-missing')?.remove();
-    } else {
-      link.title = MISSING_CHAT_TITLE;
-      if (!link.querySelector('.gp-chat-missing')) link.insertAdjacentHTML('beforeend', MISSING_CHAT_BADGE);
-    }
   }
 }
 
@@ -976,15 +963,13 @@ function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
   if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
   return chats.map((chat, index) => {
     const isActive = index === activeIndex;
-    const isMissing = !isActive && chat.absent;
     const isUnread = !isActive && chat.unread;
     const chatTitle = chat.title || 'Untitled chat';
     return `
-      <div class="gp-chat-row ${isActive ? 'active' : ''} ${isMissing ? 'missing' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}"${isUnread ? ` aria-label="${escapeAttr(`${chatTitle} (Unread)`)}"` : ''}${isMissing ? ` title="${MISSING_CHAT_TITLE}"` : ''}>
+      <div class="gp-chat-row ${isActive ? 'active' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+        <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}"${isUnread ? ` aria-label="${escapeAttr(`${chatTitle} (Unread)`)}"` : ''}>
           <span class="gp-chat-color" aria-hidden="true"></span>
           <span class="gp-chat-title">${escapeHtml(chatTitle)}</span>
-          ${isMissing ? MISSING_CHAT_BADGE : ''}
         </a>
         <span class="gp-chat-trailing">
           ${isUnread ? '<span class="gp-chat-unread" aria-hidden="true"></span>' : ''}
@@ -1584,16 +1569,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         background: var(--gp-bg-hover);
       }
 
-      .gp-chat-row.missing {
-        color: var(--gp-section);
-      }
-
       .gp-chat-row:hover .gp-chat-link {
         color: var(--gp-fg);
-      }
-
-      .gp-chat-row.missing:hover .gp-chat-link {
-        color: var(--gp-fg-muted);
       }
 
       .gp-chat-row.gp-force-hover .gp-chat-link {
@@ -1628,26 +1605,6 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-      }
-
-      .gp-chat-missing {
-        flex: 0 0 auto;
-        margin-left: 4px;
-        padding: 0 6px;
-        border-radius: var(--gp-radius-pill);
-        border: 1px solid rgba(95, 99, 104, 0.22);
-        color: var(--gp-fg-muted);
-        background: rgba(95, 99, 104, 0.06);
-        font-size: 10px;
-        font-weight: 600;
-        line-height: 16px;
-        text-transform: uppercase;
-        letter-spacing: 0;
-      }
-
-      :host(.dark) .gp-chat-missing {
-        border-color: rgba(189, 193, 198, 0.22);
-        background: rgba(189, 193, 198, 0.1);
       }
 
       .gp-chat-trailing {
