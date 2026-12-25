@@ -20,6 +20,7 @@ const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406']
 
 let observer: MutationObserver | null = null;
 let buttonSizeObserver: ResizeObserver | null = null;
+let navController: AbortController | null = null;
 let currentButton: HTMLElement | null = null;
 let currentComposerRoot: HTMLElement | null = null;
 let onClickHandler: (() => void) | null = null;
@@ -403,10 +404,29 @@ function ensurePromptButtonStyle() {
     document.head.appendChild(style);
 }
 
-export function injectPromptButton(onClick: () => void) {
+export function injectPromptButton(onClick: () => void): () => void {
     onClickHandler = onClick;
     startObserver();
     tryInject();
+    return disposePromptButton;
+}
+
+export function disposePromptButton(): void {
+    if (injectTimer !== null) {
+        window.clearTimeout(injectTimer);
+        injectTimer = null;
+    }
+    observer?.disconnect();
+    observer = null;
+    buttonSizeObserver?.disconnect();
+    buttonSizeObserver = null;
+    navController?.abort();
+    navController = null;
+    currentButton?.remove();
+    currentButton = null;
+    currentComposerRoot = null;
+    onClickHandler = null;
+    document.getElementById('gp-prompt-button-style')?.remove();
 }
 
 function scheduleTryInject() {
@@ -445,9 +465,12 @@ function startObserver() {
     });
     observer.observe(document.body, { childList: true, subtree: true });
     // Chat / Spark 等 SPA 路由切换时主动复核输入区，避免旧容器被隐藏但仍连接时漏注入。
-    window.addEventListener('popstate', scheduleTryInject);
+    navController?.abort();
+    navController = new AbortController();
+    const { signal } = navController;
+    window.addEventListener('popstate', scheduleTryInject, { signal });
     const nav = (window as Window & { navigation?: EventTarget }).navigation;
-    nav?.addEventListener?.('currententrychange', scheduleTryInject);
+    nav?.addEventListener?.('currententrychange', scheduleTryInject, { signal });
 }
 
 function tryInject() {

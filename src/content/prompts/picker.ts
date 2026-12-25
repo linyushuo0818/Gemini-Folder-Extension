@@ -1,4 +1,4 @@
-import { Prompt, promptStore } from './store';
+import { Prompt, PromptStore, promptStore } from './store';
 import {
   captureComposer,
   ComposerSession,
@@ -10,6 +10,7 @@ import {
   restoreComposerFocus,
   tokenizePromptPreview
 } from './composer';
+import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
@@ -25,35 +26,20 @@ const ICONS = {
   edit: renderUiIcon('pencilLine', 18)
 };
 
-// 兼顾中英文混排的粗略 token 估算（中日韩字符约 1 token，其余字符约 0.25 token）。
-function estimateTokens(text: string): number {
-  if (!text) return 0;
-  let cjkCount = 0;
-  let otherCount = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    const isCjk =
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x3040 && code <= 0x30ff) ||
-      (code >= 0xac00 && code <= 0xd7af) ||
-      (code >= 0x3000 && code <= 0x303f) ||
-      (code >= 0xff00 && code <= 0xffef);
-    if (isCjk) cjkCount += 1;
-    else otherCount += 1;
-  }
-  return Math.ceil(cjkCount + otherCount / 4);
-}
-
 export class PromptPicker {
-  private static instance: PromptPicker;
+  private static instance: PromptPicker | null = null;
   private shadow: ShadowRoot;
   private host: HTMLElement;
+  private readonly store: PromptStore;
+  private readonly editorModal: PromptEditorModal;
+  private readonly lifecycleController = new AbortController();
+  private readonly stopThemeObserver: () => void;
+  private readonly unsubscribeStore: () => void;
+  private disposed = false;
   private isOpen = false;
   private searchQuery = '';
   private session: ComposerSession | null = null;
   private opener: HTMLElement | null = null;
-  private editorOpener: HTMLElement | null = null;
   private positionFrame = 0;
   private transitionDeadline = 0;
   private positionController: AbortController | null = null;
@@ -69,17 +55,9 @@ export class PromptPicker {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private hasPointerSample = false;
-  private modalDeleteConfirm = false;
-  private modalDeleteTimer: number | null = null;
-  private modalInitialTitle = '';
-  private modalInitialContent = '';
-  private modalDiscardConfirm = false;
-  private modalDiscardTimer: number | null = null;
-  private modalSaving = false;
-  private modalSessionId = 0;
-  private editingPrompt: Prompt | null = null;
 
-  private constructor() {
+  constructor(store: PromptStore = promptStore) {
+    this.store = store;
     this.host = document.createElement('div');
     this.host.id = PICKER_ID;
     this.host.style.position = 'fixed';
@@ -90,21 +68,26 @@ export class PromptPicker {
 
     this.shadow = this.host.attachShadow({ mode: 'open' });
     this.render();
-    observeGeminiTheme((theme) => {
+    this.editorModal = createPromptEditorModal({
+      shadow: this.shadow,
+      store: this.store
+    });
+    this.stopThemeObserver = observeGeminiTheme((theme) => {
       this.host.dataset.gpTheme = theme;
     });
 
-    promptStore.subscribe(() => {
+    this.unsubscribeStore = this.store.subscribe(() => {
       this.loadError = false;
       if (this.searchQuery === '') this.lockedHeight = null;
       if (this.isOpen) this.updateList();
     });
 
+    const { signal } = this.lifecycleController;
     document.addEventListener('mousedown', (event) => {
       if (!this.isOpen || this.isEditing()) return;
       const path = event.composedPath();
       if (!path.includes(this.host) && !path.includes(document.getElementById('gp-prompt-btn')!)) this.close();
-    }, true);
+    }, { capture: true, signal });
 
     document.addEventListener('keydown', (event) => {
       if (!this.isOpen || event.isComposing || event.keyCode === 229) return;
@@ -112,7 +95,7 @@ export class PromptPicker {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (editing) this.requestCloseModal('escape');
+        if (editing) this.editorModal.requestClose('escape');
         else this.close(true);
         return;
       }
@@ -143,31 +126,58 @@ export class PromptPicker {
         if (target.matches('.item-insert')) this.selectedPromptId = target.closest<HTMLElement>('.item')?.dataset.id ?? null;
         this.insertSelectedPrompt(event.ctrlKey || event.metaKey);
       }
-    }, true);
-
-
+    }, { capture: true, signal });
   }
 
-  public static getInstance(): PromptPicker {
-    return PromptPicker.instance ??= new PromptPicker();
+  public static getInstance(store: PromptStore = promptStore): PromptPicker {
+    if (!PromptPicker.instance || PromptPicker.instance.disposed) {
+      PromptPicker.instance = new PromptPicker(store);
+    }
+    return PromptPicker.instance;
+  }
+
+  public static getActiveInstance(): PromptPicker | null {
+    return PromptPicker.instance && !PromptPicker.instance.disposed ? PromptPicker.instance : null;
+  }
+
+  public static disposeInstance(): void {
+    PromptPicker.instance?.dispose();
+    PromptPicker.instance = null;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.isOpen = false;
+    this.session = null;
+    this.opener = null;
+    this.stopPositionTracking();
+    this.editorModal.dispose();
+    this.lifecycleController.abort();
+    this.stopThemeObserver();
+    this.unsubscribeStore();
+    this.host.remove();
+    if (PromptPicker.instance === this) {
+      PromptPicker.instance = null;
+    }
   }
 
   public isVisible(): boolean {
-    return this.isOpen || this.isEditing();
+    return !this.disposed && (this.isOpen || this.isEditing());
   }
 
   public isEditing(): boolean {
-    return this.shadow.querySelector<HTMLElement>('#modal-overlay')?.dataset.gpMotionState === 'open';
+    return !this.disposed && this.editorModal.isOpen();
   }
 
   public toggle(composer: HTMLElement, opener: HTMLElement | null) {
-    if (this.isEditing()) return;
+    if (this.disposed || this.isEditing()) return;
     if (this.isOpen) this.close(true);
     else this.open(captureComposer(composer), opener);
   }
 
   public open(session: ComposerSession, opener: HTMLElement | null) {
-    if (this.isOpen) return;
+    if (this.disposed || this.isOpen) return;
     this.host.dataset.gpTheme = resolveGeminiTheme();
     this.isOpen = true;
     this.session = session;
@@ -189,7 +199,7 @@ export class PromptPicker {
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     input.focus({ preventScroll: true });
     this.startPositionTracking();
-    void promptStore.refresh().catch(() => {
+    void this.store.refresh().catch(() => {
       this.loadError = true;
       if (this.isOpen) this.updateList();
     });
@@ -201,7 +211,7 @@ export class PromptPicker {
     this.session = null;
     this.opener = null;
     this.stopPositionTracking();
-    if (this.isEditing()) this.closeModal(false, true);
+    if (this.isEditing()) this.editorModal.close(false, true);
     this.host.style.pointerEvents = 'none';
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     hideSurface(picker, () => {
@@ -533,7 +543,7 @@ export class PromptPicker {
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
 
     this.shadow.getElementById('btn-primary-action')?.addEventListener('click', () => {
-      this.showModal();
+      this.editorModal.open();
     });
     const list = this.shadow.getElementById('list-container');
     list?.addEventListener('scroll', () => this.syncListScrollFade(list), { passive: true });
@@ -558,285 +568,6 @@ export class PromptPicker {
     if (!list) return;
     const hasMoreBelow = list.scrollHeight - list.scrollTop - list.clientHeight > 6;
     list.toggleAttribute('data-gp-fade-bottom', hasMoreBelow);
-  }
-
-  private showModal(prompt?: Prompt) {
-    this.editorOpener = this.shadow.activeElement as HTMLElement | null;
-    this.editingPrompt = prompt || null;
-    this.modalInitialTitle = prompt?.title || '';
-    this.modalInitialContent = prompt?.content || '';
-    this.modalSessionId += 1;
-    this.modalSaving = false;
-    this.resetDiscardConfirm();
-    this.modalDeleteConfirm = false;
-    if (this.modalDeleteTimer) {
-      window.clearTimeout(this.modalDeleteTimer);
-      this.modalDeleteTimer = null;
-    }
-    const safeTitle = this.escapeHtml(prompt?.title || '');
-    const safeContent = this.escapeHtml(prompt?.content || '');
-
-    const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
-    this.shadow.querySelector('.picker')?.setAttribute('inert', '');
-    overlay.innerHTML = `
-      <div class="modal" data-gp-motion-surface role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
-        <div class="modal-header">
-          <h2 class="modal-title" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
-          <button class="modal-close" id="modal-close" aria-label="Close editor">${ICONS.close}</button>
-        </div>
-        <div class="modal-body">
-          <div class="form-group">
-            <label class="form-label" for="prompt-title">Name</label>
-            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="e.g. Code Review" value="${safeTitle}" />
-          </div>
-          <div class="form-group content-group">
-            <div class="content-label">
-              <label class="form-label" for="prompt-content">Prompt Content</label>
-              <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
-            </div>
-            <textarea class="form-textarea" id="prompt-content" placeholder="Enter your prompt template...">${safeContent}</textarea>
-            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders to auto-select them on insert.</div>
-          </div>
-        </div>
-        <p class="form-status" id="form-status" role="alert"></p>
-        <div class="modal-footer">
-          <div class="modal-footer-left">
-            ${prompt ? '<button class="btn btn-delete" data-gp-press id="modal-delete">Delete</button>' : ''}
-          </div>
-          <div class="modal-footer-right">
-            <button class="btn btn-cancel" data-gp-press id="modal-cancel">Cancel</button>
-            <button class="btn btn-save" data-gp-press id="modal-save">Save</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    showSurface(overlay, 'modal', 'flex');
-
-    const titleInput = overlay.querySelector('#prompt-title') as HTMLInputElement | null;
-    const contentInput = overlay.querySelector('#prompt-content') as HTMLTextAreaElement | null;
-    const tokenEstimateEl = overlay.querySelector('#content-token-estimate') as HTMLElement | null;
-    const saveBtn = overlay.querySelector('#modal-save') as HTMLButtonElement | null;
-    const updateContentMeta = () => {
-      if (tokenEstimateEl) {
-        tokenEstimateEl.textContent = `~${estimateTokens(contentInput?.value || '')} tokens`;
-      }
-    };
-    const updateSaveEnabled = () => {
-      const currentTitle = (titleInput?.value || '').trim();
-      const currentContent = (contentInput?.value || '').trim();
-      if (saveBtn) {
-        saveBtn.disabled = this.modalSaving || !(currentTitle.length > 0 && currentContent.length > 0);
-      }
-    };
-
-    titleInput?.addEventListener('input', () => {
-      this.resetDiscardConfirm(true);
-      updateSaveEnabled();
-    });
-    titleInput?.addEventListener('keydown', (e) => {
-      if (e.isComposing) return;
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        e.preventDefault();
-        if (!saveBtn?.disabled) void this.savePrompt();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        contentInput?.focus();
-      }
-    });
-    contentInput?.addEventListener('input', () => {
-      this.resetDiscardConfirm(true);
-      updateContentMeta();
-      updateSaveEnabled();
-    });
-    contentInput?.addEventListener('keydown', (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        if (!saveBtn?.disabled) void this.savePrompt();
-      }
-    });
-    updateContentMeta();
-    updateSaveEnabled();
-
-    overlay.querySelector('#modal-close')?.addEventListener('click', () => this.requestCloseModal('button'));
-    overlay.querySelector('#modal-cancel')?.addEventListener('click', () => this.requestCloseModal('button'));
-    overlay.querySelector('#modal-save')?.addEventListener('click', () => this.savePrompt());
-    overlay.querySelector('#modal-delete')?.addEventListener('click', async () => {
-      const deleteBtn = overlay.querySelector('#modal-delete') as HTMLButtonElement | null;
-      if (!this.editingPrompt || !deleteBtn || this.modalSaving) return;
-
-      if (!this.modalDeleteConfirm) {
-        this.modalDeleteConfirm = true;
-        deleteBtn.textContent = 'Confirm';
-        deleteBtn.setAttribute('aria-label', 'Confirm Delete');
-        deleteBtn.classList.add('confirming');
-        if (this.modalDeleteTimer) {
-          window.clearTimeout(this.modalDeleteTimer);
-        }
-        this.modalDeleteTimer = window.setTimeout(() => {
-          this.modalDeleteConfirm = false;
-          this.modalDeleteTimer = null;
-          deleteBtn.textContent = 'Delete';
-          deleteBtn.removeAttribute('aria-label');
-          deleteBtn.classList.remove('confirming');
-        }, 2200);
-        return;
-      }
-
-      if (this.modalDeleteTimer) {
-        window.clearTimeout(this.modalDeleteTimer);
-        this.modalDeleteTimer = null;
-      }
-      const status = overlay.querySelector<HTMLElement>('#form-status')!;
-      const deletingId = this.editingPrompt.id;
-      const sessionId = this.modalSessionId;
-      this.setModalBusy(true);
-      try {
-        await promptStore.delete(deletingId);
-        if (this.modalSessionId !== sessionId) return;
-        this.setModalBusy(false);
-        if (status.isConnected && this.isEditing()) this.closeModal();
-      } catch {
-        if (this.modalSessionId !== sessionId) return;
-        this.setModalBusy(false);
-        status.textContent = 'Could not delete this prompt. Please try again.';
-        updateSaveEnabled();
-      }
-    });
-
-    overlay.onclick = (e) => {
-      if (e.target === overlay) this.requestCloseModal('backdrop');
-    };
-
-    requestAnimationFrame(() => {
-      if (overlay.dataset.gpMotionState === 'open') titleInput?.focus({ preventScroll: true });
-    });
-  }
-
-  private hasUnsavedModalDraft(): boolean {
-    const title = (this.shadow.getElementById('prompt-title') as HTMLInputElement | null)?.value ?? '';
-    const content = (this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null)?.value ?? '';
-    return title !== this.modalInitialTitle || content !== this.modalInitialContent;
-  }
-
-  private resetDiscardConfirm(clearMessage = false) {
-    this.modalDiscardConfirm = false;
-    if (this.modalDiscardTimer !== null) {
-      window.clearTimeout(this.modalDiscardTimer);
-      this.modalDiscardTimer = null;
-    }
-    if (clearMessage) {
-      const status = this.shadow.getElementById('form-status');
-      if (status?.dataset.gpDiscardNotice === '1') {
-        status.textContent = '';
-        delete status.dataset.gpDiscardNotice;
-      }
-    }
-  }
-
-  private requestCloseModal(source: 'escape' | 'backdrop' | 'button') {
-    if (this.modalSaving) return;
-    if (!this.hasUnsavedModalDraft() || this.modalDiscardConfirm) {
-      this.closeModal();
-      return;
-    }
-    this.modalDiscardConfirm = true;
-    const status = this.shadow.getElementById('form-status');
-    if (status) {
-      status.dataset.gpDiscardNotice = '1';
-      status.textContent = source === 'escape'
-        ? 'Unsaved changes — press Esc again to discard.'
-        : source === 'backdrop'
-          ? 'Unsaved changes — click outside again to discard.'
-          : 'Unsaved changes — click again to discard.';
-    }
-    if (this.modalDiscardTimer !== null) window.clearTimeout(this.modalDiscardTimer);
-    this.modalDiscardTimer = window.setTimeout(() => {
-      this.resetDiscardConfirm(true);
-    }, 3000);
-  }
-
-  private setModalBusy(busy: boolean) {
-    this.modalSaving = busy;
-    const overlay = this.shadow.getElementById('modal-overlay');
-    const dialog = overlay?.querySelector<HTMLElement>('.modal');
-    dialog?.setAttribute('aria-busy', String(busy));
-    overlay?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(
-      'input, textarea, button'
-    ).forEach((control) => {
-      control.disabled = busy;
-    });
-  }
-
-  private closeModal(restoreFocus = true, force = false) {
-    if (this.modalSaving && !force) return;
-    this.modalSessionId += 1;
-    this.modalSaving = false;
-    this.resetDiscardConfirm();
-    const overlay = this.shadow.getElementById('modal-overlay') as HTMLElement;
-    hideSurface(overlay, () => { overlay.innerHTML = ''; });
-    this.shadow.querySelector('.picker')?.removeAttribute('inert');
-    if (restoreFocus) {
-      const opener = this.editorOpener;
-      const replacement = this.editingPrompt && Array.from(this.shadow.querySelectorAll<HTMLButtonElement>('.item-action-btn'))
-        .find((button) => button.dataset.id === this.editingPrompt?.id);
-      (opener?.isConnected ? opener : replacement || this.shadow.querySelector<HTMLButtonElement>('.btn-new'))?.focus();
-    }
-    this.editorOpener = null;
-    this.editingPrompt = null;
-    this.modalDeleteConfirm = false;
-    if (this.modalDeleteTimer) {
-      window.clearTimeout(this.modalDeleteTimer);
-      this.modalDeleteTimer = null;
-    }
-  }
-
-  private escapeHtml(value: string): string {
-    return value
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  private async savePrompt() {
-    if (this.modalSaving) return;
-    const titleInput = this.shadow.getElementById('prompt-title') as HTMLInputElement | null;
-    const contentInput = this.shadow.getElementById('prompt-content') as HTMLTextAreaElement | null;
-    const title = titleInput?.value.trim() ?? '';
-    const content = contentInput?.value.trim() ?? '';
-    const status = this.shadow.getElementById('form-status');
-
-    if (this.shadow.querySelector<HTMLButtonElement>('#modal-save')?.disabled) return;
-    if (!title || !content) {
-      if (status) status.textContent = 'Please fill in both Name and Prompt Content.';
-      return;
-    }
-
-    const saveButton = this.shadow.getElementById('modal-save') as HTMLButtonElement | null;
-    const sessionId = this.modalSessionId;
-    this.setModalBusy(true);
-    if (saveButton) saveButton.textContent = 'Saving…';
-    if (status) status.textContent = '';
-    try {
-      await promptStore.save({
-        id: this.editingPrompt?.id,
-        title,
-        content
-      });
-      if (this.modalSessionId !== sessionId) return;
-      this.setModalBusy(false);
-      if (status?.isConnected && this.isEditing()) this.closeModal();
-    } catch {
-      if (this.modalSessionId !== sessionId) return;
-      this.setModalBusy(false);
-      if (saveButton) {
-        saveButton.textContent = 'Save';
-        saveButton.disabled = !(title.length > 0 && content.length > 0);
-      }
-      if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
-    }
   }
 
   private moveSelection(step: number, followFocus = true) {
@@ -871,7 +602,7 @@ export class PromptPicker {
 
   private insertSelectedPrompt(keepOpen: boolean) {
     if (!this.selectedPromptId) return;
-    const prompt = promptStore.getAll().find((item) => item.id === this.selectedPromptId);
+    const prompt = this.store.getAll().find((item) => item.id === this.selectedPromptId);
     if (!prompt) return;
     void this.onSelect(prompt, keepOpen);
   }
@@ -880,7 +611,7 @@ export class PromptPicker {
     const list = this.shadow.getElementById('list-container');
     if (!list) return;
 
-    const allPrompts = promptStore.getAll();
+    const allPrompts = this.store.getAll();
     const displayPrompts = allPrompts.filter((p) =>
       p.title.toLowerCase().includes(this.searchQuery) ||
       p.content.toLowerCase().includes(this.searchQuery)
@@ -984,7 +715,7 @@ export class PromptPicker {
       editBtn.innerHTML = ICONS.edit;
       editBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.showModal(prompt);
+        this.editorModal.open(prompt);
       });
 
       actions.appendChild(editBtn);
@@ -1028,7 +759,7 @@ export class PromptPicker {
       this.close();
       return;
     }
-    void promptStore.trackUsage(prompt.id).catch((error) =>
+    void this.store.trackUsage(prompt.id).catch((error) =>
       console.warn('[Gemini Projects] Could not record prompt usage', error));
     if (keepOpen) {
       this.session = captureComposer(this.session.composer);

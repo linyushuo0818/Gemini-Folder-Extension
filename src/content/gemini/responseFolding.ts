@@ -1,5 +1,5 @@
 import { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
-import type { BackgroundResponse } from '../../shared/types';
+import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import { getWebext, runtimeSendMessage } from '../../shared/webext';
 import { getConversationId } from '../dom/anchors';
 import { shouldAnimateMotion } from '../ui/motion';
@@ -67,6 +67,7 @@ interface ResponseFoldingOptions {
   collapsedHeight?: number;
   maxRemembered?: number;
   errorThreshold?: number;
+  sendMessage?: (message: BackgroundRequest) => Promise<BackgroundResponse>;
 }
 
 interface ResponseCandidate {
@@ -80,6 +81,7 @@ interface RuntimeState {
   collapsedHeight: number;
   maxRemembered: number;
   errorThreshold: number;
+  sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse>;
   foldState: Set<string>;
   pendingAdds: Set<string>;
   pendingDeletes: Set<string>;
@@ -108,6 +110,7 @@ const runtime: RuntimeState = {
   collapsedHeight: DEFAULT_COLLAPSED_HEIGHT,
   maxRemembered: DEFAULT_MAX_REMEMBERED,
   errorThreshold: DEFAULT_ERROR_THRESHOLD,
+  sendMessage: (message) => runtimeSendMessage<BackgroundResponse>(message),
   foldState: new Set<string>(),
   pendingAdds: new Set<string>(),
   pendingDeletes: new Set<string>(),
@@ -133,13 +136,18 @@ const runtime: RuntimeState = {
 
 // 保留纯函数导出以便测试与复用，具体实现位于 shared/responseFolding.ts。
 
-export function isResponseFoldingEnabled(): Promise<boolean> {
-  return readFeatureEnabled();
+export function isResponseFoldingEnabled(
+  sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse> = runtime.sendMessage
+): Promise<boolean> {
+  return readFeatureEnabled(sendMessage);
 }
 
-export async function setResponseFoldingEnabled(enabled: boolean): Promise<void> {
+export async function setResponseFoldingEnabled(
+  enabled: boolean,
+  sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse> = runtime.sendMessage
+): Promise<void> {
   runtime.desiredEnabled = enabled;
-  const response = await runtimeSendMessage<BackgroundResponse>({
+  const response = await sendMessage({
     type: 'setResponseFoldingEnabled',
     enabled
   });
@@ -151,25 +159,53 @@ export async function setResponseFoldingEnabled(enabled: boolean): Promise<void>
   }
 }
 
-export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}): void {
+export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}): () => void {
   if (runtime.initialized || runtime.tripped) {
-    return;
+    return disposeGeminiResponseFolding;
   }
   runtime.initialized = true;
 
-  if (typeof options.minTextLength === 'number') runtime.minTextLength = options.minTextLength;
-  if (typeof options.collapsedHeight === 'number') runtime.collapsedHeight = options.collapsedHeight;
-  if (typeof options.maxRemembered === 'number') runtime.maxRemembered = options.maxRemembered;
-  if (typeof options.errorThreshold === 'number') runtime.errorThreshold = options.errorThreshold;
+  runtime.minTextLength = typeof options.minTextLength === 'number' ? options.minTextLength : DEFAULT_MIN_TEXT;
+  runtime.collapsedHeight = typeof options.collapsedHeight === 'number' ? options.collapsedHeight : DEFAULT_COLLAPSED_HEIGHT;
+  runtime.maxRemembered = typeof options.maxRemembered === 'number' ? options.maxRemembered : DEFAULT_MAX_REMEMBERED;
+  runtime.errorThreshold = typeof options.errorThreshold === 'number' ? options.errorThreshold : DEFAULT_ERROR_THRESHOLD;
+  runtime.sendMessage = options.sendMessage ?? ((message) => runtimeSendMessage<BackgroundResponse>(message));
 
   ensureFeatureToggleListener();
 
+  const bootSeq = ++runtime.featureToggleSeq;
   void guardedAsync('bootstrap', async () => {
-    const enabled = await readFeatureEnabled();
+    const enabled = await readFeatureEnabled(runtime.sendMessage);
+    if (bootSeq !== runtime.featureToggleSeq || !runtime.initialized || runtime.tripped) return;
     const target = runtime.desiredEnabled ?? enabled;
     runtime.desiredEnabled = target;
     await applyFeatureEnabledState(target);
   });
+
+  return disposeGeminiResponseFolding;
+}
+
+export function disposeGeminiResponseFolding(): void {
+  runtime.featureToggleSeq += 1;
+  runtime.active = false;
+  flushPendingPersist();
+  stopRuntime();
+  const storageOnChanged = getWebext()?.storage?.onChanged;
+  if (runtime.featureToggleListener && storageOnChanged?.removeListener) {
+    storageOnChanged.removeListener(runtime.featureToggleListener);
+    runtime.featureToggleListener = null;
+  }
+  removeInjectedUi();
+  removeStyle();
+  delete document.documentElement.dataset.gpRfTheme;
+  runtime.foldState.clear();
+  runtime.pendingAdds.clear();
+  runtime.pendingDeletes.clear();
+  runtime.initialized = false;
+  runtime.desiredEnabled = null;
+  runtime.tripped = false;
+  runtime.consecutiveErrors = 0;
+  runtime.sendMessage = (message) => runtimeSendMessage<BackgroundResponse>(message);
 }
 
 function ensureFeatureToggleListener(): void {
@@ -215,9 +251,11 @@ async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
   scheduleScan(0);
 }
 
-async function readFeatureEnabled(): Promise<boolean> {
+async function readFeatureEnabled(
+  sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse> = runtime.sendMessage
+): Promise<boolean> {
   try {
-    const response = await runtimeSendMessage<BackgroundResponse>({ type: 'getResponseFoldingState' });
+    const response = await sendMessage({ type: 'getResponseFoldingState' });
     return response?.ok ? response.responseFoldingEnabled !== false : true;
   } catch {
     return true;
@@ -722,7 +760,7 @@ function rememberFoldedKey(key: string): void {
 
 async function loadFoldState(): Promise<void> {
   try {
-    const response = await runtimeSendMessage<BackgroundResponse>({ type: 'getResponseFoldingState' });
+    const response = await runtime.sendMessage({ type: 'getResponseFoldingState' });
     if (!response?.ok || !Array.isArray(response.foldedKeys)) {
       runtime.foldState = new Set<string>();
       return;
@@ -764,7 +802,7 @@ function flushPendingPersist(): void {
     });
     try {
       await guardedAsync('persist', async () => {
-        const response = await runtimeSendMessage<BackgroundResponse>({
+        const response = await runtime.sendMessage({
           type: 'mergeResponseFolds',
           adds: batchAdds,
           deletes: batchDeletes,

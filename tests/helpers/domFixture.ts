@@ -1456,6 +1456,8 @@ export class FixtureWindow extends FixtureEventTarget {
     return mql;
   };
 
+  getSelection = () => null;
+
   getComputedStyle = (element: FixtureElement) =>
     new Proxy(element.style, {
       get(target, prop, receiver) {
@@ -2061,6 +2063,7 @@ export function createDomFixture(options: CreateDomFixtureOptions = {}) {
   const globals: Record<string, unknown> = {
     document,
     window,
+    location: window.location,
     navigator: { language: lang, languages: [lang] },
     getComputedStyle: window.getComputedStyle,
     requestAnimationFrame: window.requestAnimationFrame,

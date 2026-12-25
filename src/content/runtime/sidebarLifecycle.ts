@@ -1,0 +1,295 @@
+import type { CloudSyncStatus } from '../../shared/sync';
+import type { Project, RuntimeState } from '../../shared/types';
+import { findChatsSection, findSidebarRoot, injectProjectsSection } from '../dom/anchors';
+import { navigateToNativeConversation } from '../dom/chatDom';
+import { attachChatMenuEnhancer } from '../dom/menus';
+import {
+  createProjectsPanel,
+  type ProjectsPanelChatActions,
+  type ProjectsPanelPreferenceActions,
+  type ProjectsPanelProjectActions,
+  type ProjectsPanelSyncActions,
+  type ToastAction
+} from '../ui/projectsPanel';
+import { HIDDEN_ATTR } from './nativeChatSync';
+
+const RESCAN_DELAY_MS = 350;
+const PANEL_READY_RETRY_MS = 120;
+const PANEL_READY_RETRY_LIMIT = 40;
+const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
+
+export type ProjectsPanelHandle = ReturnType<typeof createProjectsPanel>;
+
+export interface SidebarLifecycleDeps {
+  doc: Document;
+  win: Window;
+  state: RuntimeState;
+  isDisposed: () => boolean;
+  isStateReady: () => boolean;
+  loadInitialState: () => Promise<void>;
+  getSyncStatus: () => CloudSyncStatus;
+  projectActions: ProjectsPanelProjectActions;
+  chatActions: ProjectsPanelChatActions;
+  syncActions: ProjectsPanelSyncActions;
+  preferenceActions: ProjectsPanelPreferenceActions;
+  onSyncUrl: () => void;
+  onSparkSurface: () => void;
+  onEnsureChatsList: () => void;
+  onDetachChatsList: () => void;
+  onSyncNativeChats: () => void;
+  onApplyNativeVisibility: () => void;
+  onSyncPendingNewChat: () => void;
+  onClearDragFeedback: () => void;
+  onNativeMenuMoveChat: (conversationId: string, projectId: string | null, sourcePanel: ProjectsPanelHandle | null) => void;
+  runStage: (name: string, fn: () => void) => void;
+}
+
+export interface SidebarLifecycle {
+  observeDocumentForSidebar(): void;
+  scheduleRescan(delay?: number): void;
+  rescanSidebar(): void;
+  getSidebarRoot(): HTMLElement | null;
+  getPanel(): ProjectsPanelHandle | null;
+  isExpandedSidebar(sidebar: HTMLElement): boolean;
+  showToast(message: string, action?: ToastAction): void;
+  dispose(): void;
+}
+
+export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifecycle {
+  const { doc, win, state } = deps;
+
+  let panel: ProjectsPanelHandle | null = null;
+  let panelHost: HTMLElement | null = null;
+  let sidebarRoot: HTMLElement | null = null;
+  let rootObserver: MutationObserver | null = null;
+  let sidebarObserver: MutationObserver | null = null;
+  let sidebarResizeObserver: ResizeObserver | null = null;
+  let lastObservedSidebarExpanded: boolean | null = null;
+  let rescanTimer: number | null = null;
+  let pendingPanelRetryCount = 0;
+  let chatMenuOverlayShadow: ShadowRoot | null = null;
+  let detachChatMenu: (() => void) | null = null;
+
+  function isExpandedSidebar(sidebar: HTMLElement): boolean {
+    const rect = sidebar.getBoundingClientRect();
+    const style = win.getComputedStyle(sidebar);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (rect.width < MIN_EXPANDED_SIDEBAR_WIDTH || rect.height <= 0) return false;
+    if (rect.right <= 0 || rect.left >= win.innerWidth) return false;
+    return true;
+  }
+
+  function isSparkSurface(): boolean {
+    return win.location.pathname === '/spark' || win.location.pathname.startsWith('/spark/');
+  }
+
+  function releaseSidebarWatchers() {
+    sidebarObserver?.disconnect();
+    sidebarObserver = null;
+    sidebarResizeObserver?.disconnect();
+    sidebarResizeObserver = null;
+    lastObservedSidebarExpanded = null;
+    sidebarRoot = null;
+  }
+
+  function cleanupInjectedProjects(releaseSidebar = false) {
+    deps.onClearDragFeedback();
+    detachChatMenu?.();
+    detachChatMenu = null;
+    panel?.destroy();
+    panel = null;
+    panelHost = null;
+    chatMenuOverlayShadow = null;
+    deps.onDetachChatsList();
+    if (releaseSidebar) {
+      releaseSidebarWatchers();
+    }
+    state.nativeConversationIds = new Set();
+    state.unreadConversationIds = new Set();
+    doc.getElementById('gemini-projects-host')?.remove();
+    doc.getElementById('gemini-projects-overlay')?.remove();
+    doc.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));
+  }
+
+  function scheduleRescan(delay = RESCAN_DELAY_MS) {
+    if (deps.isDisposed()) return;
+    // 保留已调度的首次扫描，避免高频 DOM 变更导致扫描被无限推迟；仅立即扫描允许抢占。
+    if (rescanTimer !== null) {
+      if (delay > 0) return;
+      win.clearTimeout(rescanTimer);
+    }
+    rescanTimer = win.setTimeout(() => {
+      rescanTimer = null;
+      if (deps.isDisposed()) return;
+      deps.runStage('rescanSidebar', rescanSidebar);
+    }, delay);
+  }
+
+  function attachSidebarWatchers(targetSidebar: HTMLElement) {
+    sidebarObserver?.disconnect();
+    sidebarObserver = new MutationObserver((mutations) => {
+      const relevant = mutations.some((mutation) =>
+        !(mutation.target instanceof HTMLElement && mutation.target.closest('#gemini-projects-host'))
+      );
+      if (relevant) scheduleRescan();
+    });
+    sidebarObserver.observe(targetSidebar, { childList: true, subtree: true });
+
+    sidebarResizeObserver?.disconnect();
+    lastObservedSidebarExpanded = isExpandedSidebar(targetSidebar);
+    if (typeof ResizeObserver !== 'undefined') {
+      // 监听侧栏纯样式/宽度开合动画，不依赖 DOM childList 增删即可实时重扫。
+      sidebarResizeObserver = new ResizeObserver(() => {
+        if (!targetSidebar.isConnected) {
+          releaseSidebarWatchers();
+          scheduleRescan(0);
+          return;
+        }
+        const expanded = isExpandedSidebar(targetSidebar);
+        if (expanded !== lastObservedSidebarExpanded) {
+          lastObservedSidebarExpanded = expanded;
+          scheduleRescan(0);
+        }
+      });
+      sidebarResizeObserver.observe(targetSidebar);
+    }
+  }
+
+  function ensurePanel(): boolean {
+    if (!sidebarRoot) return false;
+    if (!isExpandedSidebar(sidebarRoot)) return false;
+    const chats = findChatsSection(sidebarRoot);
+    const { host, shadow, overlayShadow } = injectProjectsSection(sidebarRoot, chats);
+
+    if (!panel || panelHost !== host) {
+      panel?.destroy();
+      panel = createProjectsPanel({
+        shadow,
+        overlayShadow,
+        projectActions: deps.projectActions,
+        chatActions: {
+          ...deps.chatActions,
+          onOpenChat: deps.chatActions.onOpenChat ?? navigateToNativeConversation
+        },
+        syncActions: deps.syncActions,
+        preferenceActions: deps.preferenceActions
+      });
+      panel.setSyncStatus(deps.getSyncStatus());
+      panelHost = host;
+    }
+
+    if (chatMenuOverlayShadow !== overlayShadow) {
+      detachChatMenu?.();
+      detachChatMenu = attachChatMenuEnhancer({
+        overlayShadow,
+        getProjects: (): Project[] => state.projects,
+        getChatProjectId: (conversationId) => state.chatIndex.get(conversationId)?.projectId ?? null,
+        onMoveChat: (conversationId, projectId) => {
+          deps.onNativeMenuMoveChat(conversationId, projectId, panel);
+        },
+        onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
+      });
+      chatMenuOverlayShadow = overlayShadow;
+    }
+    return true;
+  }
+
+  function rescanSidebar() {
+    if (deps.isDisposed()) return;
+    deps.onSyncUrl();
+    if (!deps.isStateReady()) {
+      void deps.loadInitialState().then(() => {
+        if (!deps.isDisposed() && deps.isStateReady()) scheduleRescan(0);
+      });
+    }
+
+    if (isSparkSurface()) {
+      deps.onSparkSurface();
+      cleanupInjectedProjects(true);
+      return;
+    }
+
+    const nextSidebar = findSidebarRoot();
+    if (!nextSidebar) {
+      if (panel || sidebarRoot) cleanupInjectedProjects(true);
+      if (pendingPanelRetryCount < PANEL_READY_RETRY_LIMIT) {
+        pendingPanelRetryCount += 1;
+        scheduleRescan(PANEL_READY_RETRY_MS);
+      }
+      return;
+    }
+
+    if (sidebarRoot !== nextSidebar) {
+      cleanupInjectedProjects(true);
+      sidebarRoot = nextSidebar;
+      attachSidebarWatchers(sidebarRoot);
+      pendingPanelRetryCount = 0;
+    }
+
+    if (!isExpandedSidebar(nextSidebar)) {
+      state.nativeConversationIds = new Set();
+      state.unreadConversationIds = new Set();
+      cleanupInjectedProjects(false);
+      return;
+    }
+
+    if (!ensurePanel()) {
+      if (pendingPanelRetryCount < PANEL_READY_RETRY_LIMIT) {
+        pendingPanelRetryCount += 1;
+        scheduleRescan(PANEL_READY_RETRY_MS);
+      }
+      return;
+    }
+    pendingPanelRetryCount = 0;
+    deps.onEnsureChatsList();
+    deps.onSyncNativeChats();
+    deps.onApplyNativeVisibility();
+    panel?.render(state);
+    deps.onSyncPendingNewChat();
+  }
+
+  function observeDocumentForSidebar() {
+    rootObserver?.disconnect();
+    rootObserver = new MutationObserver((mutations) => {
+      const hasRelevantChange = mutations.some((mutation) => {
+        if (mutation.target instanceof HTMLElement) {
+          if (mutation.target.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host')) {
+            return false;
+          }
+          // 流式输出在 main 区域频繁增删子节点，不影响侧栏结构时跳过。
+          if (sidebarRoot && sidebarRoot.isConnected && mutation.target.closest('main, [role="main"]')) {
+            return false;
+          }
+        }
+        return mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0;
+      });
+      if (hasRelevantChange) {
+        scheduleRescan();
+      }
+    });
+    rootObserver.observe(doc.body, { childList: true, subtree: true });
+    scheduleRescan(0);
+  }
+
+  function dispose() {
+    if (rescanTimer !== null) {
+      win.clearTimeout(rescanTimer);
+      rescanTimer = null;
+    }
+    rootObserver?.disconnect();
+    rootObserver = null;
+    cleanupInjectedProjects(true);
+    pendingPanelRetryCount = 0;
+  }
+
+  return {
+    observeDocumentForSidebar,
+    scheduleRescan,
+    rescanSidebar,
+    getSidebarRoot: () => sidebarRoot,
+    getPanel: () => panel,
+    isExpandedSidebar,
+    showToast: (message, action) => panel?.showToast(message, action),
+    dispose
+  };
+}

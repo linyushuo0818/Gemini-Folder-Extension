@@ -1,12 +1,27 @@
 import { captureComposer, findComposer, getComposerPlainText } from './composer';
-import { injectPromptButton } from './injector';
+import { disposePromptButton, injectPromptButton } from './injector';
 import { PromptPicker } from './picker';
+import { type PromptStore, promptStore } from './store';
 
-let triggersInstalled = false;
+let triggerController: AbortController | null = null;
+let activePicker: PromptPicker | null = null;
 
-function installPromptTriggers() {
-  if (triggersInstalled) return;
-  triggersInstalled = true;
+function resolvePicker(store: PromptStore): PromptPicker {
+  if (store === promptStore) {
+    return PromptPicker.getInstance(store);
+  }
+  if (!activePicker) {
+    activePicker = new PromptPicker(store);
+  }
+  return activePicker;
+}
+
+function installPromptTriggers(store: PromptStore): () => void {
+  triggerController?.abort();
+  const controller = new AbortController();
+  triggerController = controller;
+  const { signal } = controller;
+
   let slashKeyTarget: EventTarget | null = null;
   let pendingSlash: HTMLElement | null = null;
   let composing = false;
@@ -14,8 +29,8 @@ function installPromptTriggers() {
   document.addEventListener('compositionstart', () => {
     composing = true;
     slashKeyTarget = null;
-  }, true);
-  document.addEventListener('compositionend', () => { composing = false; }, true);
+  }, { capture: true, signal });
+  document.addEventListener('compositionend', () => { composing = false; }, { capture: true, signal });
 
   document.addEventListener('beforeinput', (event) => {
     pendingSlash = null;
@@ -29,7 +44,7 @@ function installPromptTriggers() {
     if (composer?.contains(keyTarget) && composer.contains(event.target) && !getComposerPlainText(composer).trim()) {
       pendingSlash = composer;
     }
-  }, true);
+  }, { capture: true, signal });
 
   document.addEventListener('beforeinput', (event) => {
     const composer = pendingSlash;
@@ -39,9 +54,9 @@ function installPromptTriggers() {
     if (event.target instanceof Node && composer.contains(event.target) &&
         event instanceof InputEvent && event.inputType === 'insertText' && event.data === '/' &&
         !event.isComposing && getComposerPlainText(composer).trim() === '/') {
-      PromptPicker.getInstance().open(captureComposer(composer, true), composer);
+      resolvePicker(store).open(captureComposer(composer, true), composer);
     }
-  }, false);
+  }, { capture: false, signal });
 
   document.addEventListener('input', (event) => {
     const composer = pendingSlash;
@@ -49,11 +64,11 @@ function installPromptTriggers() {
     if (composer && event.target instanceof Node && composer.contains(event.target) &&
         event instanceof InputEvent && event.inputType === 'insertText' && event.data === '/' &&
         !event.isComposing && getComposerPlainText(composer).trim() === '/') {
-      PromptPicker.getInstance().open(captureComposer(composer, true), composer);
+      resolvePicker(store).open(captureComposer(composer, true), composer);
     }
-  }, true);
+  }, { capture: true, signal });
 
-  document.addEventListener('keyup', () => { slashKeyTarget = null; }, true);
+  document.addEventListener('keyup', () => { slashKeyTarget = null; }, { capture: true, signal });
   document.addEventListener('keydown', (event) => {
     slashKeyTarget = event.key === '/' && !event.altKey && !event.ctrlKey && !event.metaKey &&
       !event.isComposing && !composing ? event.target : null;
@@ -65,23 +80,47 @@ function installPromptTriggers() {
     if (target instanceof HTMLElement && target !== composer &&
         target.closest('input, textarea, [contenteditable="true"], [role="dialog"]') &&
         !target.closest('.picker[aria-label="Prompt Library"]')) return;
-    const picker = PromptPicker.getInstance();
+    const picker = resolvePicker(store);
     if (picker.isEditing()) return;
 
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) picker.toggle(composer, composer.contains(document.activeElement) ? composer : null);
-  }, true);
+  }, { capture: true, signal });
+
+  return () => {
+    if (triggerController === controller) {
+      triggerController = null;
+    }
+    controller.abort();
+  };
 }
 
 export function isUiOpen(): boolean {
-  return PromptPicker.getInstance().isVisible();
+  const picker = activePicker ?? PromptPicker.getActiveInstance();
+  return picker ? picker.isVisible() : false;
 }
 
-export function bootstrap() {
-  injectPromptButton(() => {
+export interface PromptsBootstrapOptions {
+  store?: PromptStore;
+}
+
+export function bootstrap(options: PromptsBootstrapOptions = {}): { dispose(): void } {
+  const store = options.store ?? promptStore;
+  const disposeButton = injectPromptButton(() => {
     const composer = findComposer();
-    if (composer) PromptPicker.getInstance().toggle(composer, document.getElementById('gp-prompt-btn'));
+    if (composer) resolvePicker(store).toggle(composer, document.getElementById('gp-prompt-btn'));
   });
-  installPromptTriggers();
+  const disposeTriggers = installPromptTriggers(store);
+
+  return {
+    dispose() {
+      disposeTriggers();
+      disposeButton();
+      disposePromptButton();
+      activePicker?.dispose();
+      activePicker = null;
+      PromptPicker.disposeInstance();
+    }
+  };
 }
