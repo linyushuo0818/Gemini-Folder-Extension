@@ -1076,6 +1076,11 @@ export class FixtureElement extends FixtureNode {
     return { left, top, right, bottom, width, height, x: left, y: top };
   }
 
+  getClientRects() {
+    const rect = this.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0 ? [rect] : [];
+  }
+
   isFormControl(): boolean {
     const tag = this.tagName;
     return tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';

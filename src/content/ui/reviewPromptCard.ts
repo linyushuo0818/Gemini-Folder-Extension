@@ -11,6 +11,13 @@ export interface ReviewPromptCardActions {
 
 const HOST_ID = 'gp-review-prompt-host';
 
+export function getOpenReviewPromptCardHeight(doc: Document = document): number {
+  const reviewCard = doc.getElementById(HOST_ID)?.shadowRoot?.querySelector<HTMLElement>('.gp-review-card');
+  if (reviewCard?.dataset.open !== 'true') return 0;
+  const { height } = reviewCard.getBoundingClientRect();
+  return height > 0 ? height : 0;
+}
+
 // 严格对齐 projectsPanel / prompt modal 的表面层级、超椭圆嵌套圆角与标题规范。
 const CARD_CSS = `
   ${SURFACE_THEME_CSS}
