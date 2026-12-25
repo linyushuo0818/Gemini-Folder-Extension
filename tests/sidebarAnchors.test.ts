@@ -498,10 +498,10 @@ test('unread and in-progress detection handles hidden project rows, ancestor vis
 });
 
 test('findNativeNewChatButton resolves direct test-id, wrapped buttons, and /u/N/app links without hard reload', () => {
-  const { nav, list } = createBaseSidebar('en', 2, 'a');
-  const direct = findNativeNewChatButton(nav as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN);
+  const { sidebar: baseSidebar, list } = createBaseSidebar('en', 2, 'a');
+  const direct = findNativeNewChatButton(baseSidebar as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN);
   assert.equal(direct?.getAttribute('data-test-id'), 'new-chat-button');
-  assert.equal(isNativeNewChatButtonElement(direct as unknown as Element, nav as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN), true);
+  assert.equal(isNativeNewChatButtonElement(direct as unknown as Element, baseSidebar as unknown as HTMLElement, list as unknown as HTMLElement, GEMINI_ORIGIN), true);
 
   // 外层 wrapper 包裹内部 button 的场景
   const body = createDocument('en');
@@ -533,11 +533,11 @@ test('findNativeNewChatButton resolves direct test-id, wrapped buttons, and /u/N
 });
 
 test('Korean Base UI does not mistake a chat title containing English keywords for the Chats section header', () => {
-  const { nav, list, rows } = createBaseSidebar('ko', 3);
+  const { sidebar, list, rows } = createBaseSidebar('ko', 3);
   addElement(rows[0].link, 'span', {}, 'All my recent notes');
   addElement(rows[1].link, 'span', {}, 'Recent chats summary');
 
-  const section = findChatsSection(nav as unknown as HTMLElement);
+  const section = findChatsSection(sidebar as unknown as HTMLElement);
   assert.ok(section);
   assert.equal(findChatsListContainer(section), list as unknown as HTMLElement);
 });
