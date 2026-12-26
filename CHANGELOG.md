@@ -2,6 +2,14 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.2.1
+
+- **3-level unread indicators**: Unread dots now surface across project chats, project rows, and the collapsed **Projects** section header (including background streaming completions and virtualized lists), clearing automatically when you open the chat or switch accounts.
+- **Automatic cleanup of deleted chats**: Removed false-positive `MISSING` badges; project chats deleted from Gemini on another device or in the native sidebar now fade out cleanly via sidebar window-transition detection and native missing-chat alert handling across both SPA transitions and page reloads.
+- **New chat in project & Prompt Library polish**: Kept the `New chat in <Project>` pill visible and recentered when collapsing or reopening Gemini's sidebar (including automatic assignment with an **Undo** toast if you send while collapsed), prevented the Prompt Library from overlapping the `New chat in <Project>` pill on tall multi-line drafts, updated the Prompt Library composer button to the colored Kubai duotone sticky-notes icon, and improved Prompt Library viewport clamping and hidden-toolbar handling.
+- **Response folding & performance**: Aligned response folding keyboard Tab order with the visual layout so forward `Tab` from the top fold control traverses visible links and code controls before reaching the bottom fold control; narrowed streaming observers and bounded sync/composer scans for smoother long-chat performance.
+- **Reliability hardening**: Centralized durable storage writes in the background service worker, unified same-origin chat link and localized menu matching, and encapsulated content runtime coordinators with complete teardown lifecycles.
+
 ## v3.2.0
 
 - **New chat in project**: Added a quick compose icon button (`New chat in project`) that reveals beside the project row menu (`⋮`) on hover/focus with a viewport-clamped tooltip. Clicking it navigates straight to Gemini's blank `/app` composer (including from `/agent`, `/library`, `/image`, `/notebook`, or existing conversations), shows a dismissible `New chat in <Project>` pill that adapts as multi-line input grows, and automatically files and expands the newly created conversation into that project with an **Undo** toast once the first message creates a `/app/<id>` chat. Automatically disarms on manual cancellation, native New chat clicks, history navigation, browser Back/Forward, route account-index changes, or project deletion.
