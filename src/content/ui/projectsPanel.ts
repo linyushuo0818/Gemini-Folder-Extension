@@ -8,6 +8,7 @@ import { installMotionStyles, isKeyboardInput } from './motion';
 import { createChatMenu } from './panel/chatMenu';
 import {
   computeNewChatTooltipPosition,
+  computePendingNewChatPillPosition,
   createNewChatTooltip,
   createPendingNewChatPill,
   NEW_CHAT_ACTION_SELECTOR
@@ -32,6 +33,7 @@ export type { ToastAction } from './panel/toast';
 export {
   buildPanelMarkup,
   computeNewChatTooltipPosition,
+  computePendingNewChatPillPosition,
   findSidebarNativeChatLink as findNativeChatLink,
   getSectionMenuBounds,
   prepareProjectRows,
@@ -74,6 +76,11 @@ export interface ProjectsPanelPreferenceActions {
   onToggleResponseFolding: (enabled: boolean) => void;
 }
 
+export interface SharedOverlayWidgets {
+  pendingNewChat: ReturnType<typeof createPendingNewChatPill>;
+  toast: ReturnType<typeof createToast>;
+}
+
 export interface GroupedProjectsPanelOptions {
   shadow: ShadowRoot;
   overlayShadow: ShadowRoot;
@@ -82,6 +89,7 @@ export interface GroupedProjectsPanelOptions {
   syncActions: ProjectsPanelSyncActions;
   preferenceActions: ProjectsPanelPreferenceActions;
   getToastBottomObstacleHeight?: () => number;
+  sharedOverlayWidgets?: SharedOverlayWidgets;
 }
 
 export interface LegacyProjectsPanelOptions
@@ -145,13 +153,23 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     chatActions,
     syncActions,
     preferenceActions,
-    getToastBottomObstacleHeight
+    getToastBottomObstacleHeight,
+    sharedOverlayWidgets
   } = resolvePanelDelegates(rawOptions);
 
   const lifecycleController = new AbortController();
   const panelRoot = ensurePanelRoot(shadow);
   installMotionStyles(panelRoot);
   const overlayLayer = ensureOverlayLayer(overlayShadow);
+  // 共享覆盖层模式下，侧栏专属浮层挂载在独立分组内，便于侧栏收起销毁面板时保留跨侧栏悬浮胶囊与 Toast。
+  const panelOverlayLayer = sharedOverlayWidgets
+    ? (() => {
+        const container = document.createElement('div');
+        container.dataset.gpPanelOverlays = '1';
+        overlayLayer.appendChild(container);
+        return container;
+      })()
+    : overlayLayer;
 
   let currentState: RuntimeState | null = null;
   let currentSyncStatus: CloudSyncStatus = syncActions.getSyncStatus?.() ?? createDefaultSyncStatus();
@@ -161,14 +179,15 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
   const isResponseFoldingEnabled = () => preferenceActions.getResponseFoldingEnabled();
 
-  const newChatTooltip = createNewChatTooltip(panelRoot, overlayLayer, lifecycleController.signal);
-  const pendingNewChat = createPendingNewChatPill(overlayLayer, projectActions.onCancelPendingNewChat);
+  const newChatTooltip = createNewChatTooltip(panelRoot, panelOverlayLayer, lifecycleController.signal);
+  const pendingNewChat = sharedOverlayWidgets?.pendingNewChat
+    ?? createPendingNewChatPill(overlayLayer, projectActions.onCancelPendingNewChat);
   const listView = createProjectListView({
     shadow,
     panelRoot,
     onBeforeRestoreFocus: () => newChatTooltip.reconcile()
   });
-  const toast = createToast(overlayLayer, {
+  const toast = sharedOverlayWidgets?.toast ?? createToast(overlayLayer, {
     getBottomObstacleHeight: getToastBottomObstacleHeight ?? (() => getOpenReviewPromptCardHeight())
   });
 
@@ -181,7 +200,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     showToast('Could not move chat. Please try again.');
   }
 
-  const modal = createProjectModal(overlayLayer, lifecycleController.signal, {
+  const modal = createProjectModal(panelOverlayLayer, lifecycleController.signal, {
     isIconMotionEnabled,
     onBeforeOpen: () => newChatTooltip.hide(),
     resolveReturnFocus: (editingId) => {
@@ -215,9 +234,9 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     }
   });
 
-  const projectMenu = createProjectMenu(overlayLayer, lifecycleController.signal);
-  const sectionMenu = createSectionMenu(overlayLayer, lifecycleController.signal);
-  const chatMenu = createChatMenu(overlayLayer, () => currentState?.projects || [], lifecycleController.signal, panelRoot);
+  const projectMenu = createProjectMenu(panelOverlayLayer, lifecycleController.signal);
+  const sectionMenu = createSectionMenu(panelOverlayLayer, lifecycleController.signal);
+  const chatMenu = createChatMenu(panelOverlayLayer, () => currentState?.projects || [], lifecycleController.signal, panelRoot);
 
   const stopThemeObserver = attachThemeObserver(panelRoot, overlayLayer);
   const sidebarIconMotion = bindProjectIconMotion(
@@ -628,7 +647,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     projectMenu.close();
     sectionMenu.close();
     chatMenu.close();
-    toast.hide();
+    if (!sharedOverlayWidgets) toast.hide();
     newChatTooltip.hide();
   }
 
@@ -636,9 +655,15 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     clearDragFeedback();
     closeAllOverlays();
     listView.dispose();
-    pendingNewChat.setProject(null);
+    if (!sharedOverlayWidgets) {
+      pendingNewChat.destroy();
+    }
     lifecycleController.abort();
-    overlayLayer.replaceChildren();
+    if (sharedOverlayWidgets) {
+      panelOverlayLayer.remove();
+    } else {
+      overlayLayer.replaceChildren();
+    }
     stopThemeObserver();
   }
 

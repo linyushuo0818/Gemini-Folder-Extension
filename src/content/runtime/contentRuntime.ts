@@ -180,7 +180,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
   function isReviewPromptUiBusy(): boolean {
     return Boolean(
-      sidebarLifecycle.getPanel()?.hasActiveOverlay() ||
+      sidebarLifecycle.hasActiveOverlay() ||
       prompts.isUiOpen() ||
       doc.querySelector('[role="dialog"][aria-modal="true"]')
     );
@@ -560,7 +560,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     now,
     getSidebarRoot: () => sidebarLifecycle.getSidebarRoot(),
     getChatsList: () => nativeChatSync.getChatsList(),
-    setPendingNewChatProject: (project) => sidebarLifecycle.getPanel()?.setPendingNewChatProject(project),
+    setPendingNewChatProject: (project) => sidebarLifecycle.setPendingNewChatProject(project),
     findNativeLinkByConversationId: (conversationId) => nativeChatSync.findNativeLinkByConversationId(conversationId),
     readNativeMetadata: (conversationId, link) => nativeChatSync.readNativeMetadata(conversationId, link),
     trackLeftActiveConversation: (previousActiveId) => nativeChatSync.trackLeftActiveConversation(previousActiveId),

@@ -12,6 +12,7 @@ import {
 } from './composer';
 import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
+import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
 import { observeGeminiTheme, resolveGeminiTheme } from '../ui/theme';
@@ -217,6 +218,7 @@ export class PromptPicker {
     hideSurface(picker, () => {
       if (!this.isOpen) this.host.style.display = 'none';
     });
+    this.notifyLayoutChanged();
     if (restoreFocus && session && isCurrentComposer(session)) {
       if (opener && opener !== session.composer && opener.isConnected) opener.focus();
       else restoreComposerFocus(session);
@@ -274,6 +276,7 @@ export class PromptPicker {
     // 仅在窗口变化、滚动、容器尺寸变动或侧栏过渡期间更新定位，静止时零帧开销。
     window.addEventListener('resize', this.syncPositionOrClose, { passive: true, signal });
     window.addEventListener('popstate', this.syncPositionOrClose, { signal });
+    window.addEventListener(PENDING_NEW_CHAT_LAYOUT_EVENT, this.syncPositionOrClose, { signal });
     document.addEventListener('scroll', this.syncPositionOrClose, { capture: true, passive: true, signal });
     document.addEventListener('transitionrun', (event) => {
       const target = event.target;
@@ -318,6 +321,26 @@ export class PromptPicker {
     }
   }
 
+  private notifyLayoutChanged() {
+    if (typeof window.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent(PROMPT_PICKER_LAYOUT_EVENT));
+    } catch {
+      window.dispatchEvent(new Event(PROMPT_PICKER_LAYOUT_EVENT));
+    }
+  }
+
+  private getPendingNewChatClearanceTop(composerTop: number): number | null {
+    const overlayHost = document.getElementById('gemini-projects-overlay');
+    const pill = overlayHost?.shadowRoot?.querySelector<HTMLElement>('.gp-pending-new-chat');
+    if (!pill || pill.hidden || pill.style.visibility === 'hidden') return null;
+    const pillRect = pill.getBoundingClientRect();
+    const pillHeight = pillRect.height || pill.offsetHeight;
+    if (pillHeight <= 0) return null;
+    // 以胶囊在输入框上方的自然高度计算避让上沿，避免胶囊水平避让时引发循环重排。
+    return Math.min(composerTop, composerTop - 8 - pillHeight);
+  }
+
   private updatePosition() {
     if (!this.session) return;
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
@@ -326,6 +349,7 @@ export class PromptPicker {
       composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ??
       composer;
     const rect = anchorEl.getBoundingClientRect();
+    const effectiveAnchorTop = this.getPendingNewChatClearanceTop(rect.top) ?? rect.top;
     const margin = PROMPT_PICKER_MARGIN;
     const gap = PROMPT_PICKER_GAP;
     const viewportWidth = window.innerWidth;
@@ -333,7 +357,13 @@ export class PromptPicker {
     const width = Math.max(0, Math.min(400, viewportWidth - margin * 2));
     const left = Math.round(Math.max(margin, Math.min(rect.left, viewportWidth - width - margin)));
     // 侧栏过渡只改变输入区的位置，已打开的 Picker 仍需重新锚定。
-    const geometry = [left, width, viewportHeight, Math.round(rect.top), Math.round(rect.bottom)].join();
+    const geometry = [
+      left,
+      width,
+      viewportHeight,
+      Math.round(effectiveAnchorTop),
+      Math.round(rect.bottom)
+    ].join();
     if (geometry === this.geometry) return;
     const widthChanged = picker.style.width !== `${width}px`;
     if (widthChanged) {
@@ -346,7 +376,7 @@ export class PromptPicker {
     this.geometry = geometry;
 
     const placement = computePromptPickerPlacement({
-      anchorTop: rect.top,
+      anchorTop: effectiveAnchorTop,
       anchorBottom: rect.bottom,
       desiredHeight: this.desiredHeight,
       viewportHeight,
@@ -360,6 +390,7 @@ export class PromptPicker {
     this.host.style.top = `${top}px`;
     setSurfaceOrigin(picker, rect, left, top);
     this.syncListScrollFade(picker.querySelector<HTMLElement>('.list'));
+    this.notifyLayoutChanged();
   }
 
   private measureDesiredHeight(picker: HTMLElement): number {

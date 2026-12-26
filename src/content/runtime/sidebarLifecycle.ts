@@ -1,9 +1,12 @@
 import type { CloudSyncStatus } from '../../shared/sync';
 import type { Project, RuntimeState } from '../../shared/types';
-import { findChatsSection, findSidebarRoot, injectProjectsSection } from '../dom/anchors';
+import { ensureOverlayHost, findChatsSection, findSidebarRoot, injectProjectsSection } from '../dom/anchors';
 import { navigateToNativeConversation } from '../dom/chatDom';
 import { DELETED_CHAT_ALERT_SELECTOR } from '../dom/deletedChatAlert';
 import { attachChatMenuEnhancer } from '../dom/menus';
+import { createPendingNewChatPill } from '../ui/panel/floatingWidgets';
+import { ensureOverlayLayer } from '../ui/panel/overlayStyles';
+import { createToast } from '../ui/panel/toast';
 import {
   createProjectsPanel,
   type ProjectsPanelChatActions,
@@ -12,6 +15,8 @@ import {
   type ProjectsPanelSyncActions,
   type ToastAction
 } from '../ui/projectsPanel';
+import { getOpenReviewPromptCardHeight } from '../ui/reviewPromptCard';
+import { observeGeminiTheme } from '../ui/theme';
 import { HIDDEN_ATTR } from './nativeChatSync';
 
 const RESCAN_DELAY_MS = 350;
@@ -54,6 +59,8 @@ export interface SidebarLifecycle {
   getSidebarRoot(): HTMLElement | null;
   getPanel(): ProjectsPanelHandle | null;
   isExpandedSidebar(sidebar: HTMLElement): boolean;
+  setPendingNewChatProject(project: Project | null): void;
+  hasActiveOverlay(): boolean;
   showToast(message: string, action?: ToastAction): void;
   dispose(): void;
 }
@@ -72,6 +79,46 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
   let pendingPanelRetryCount = 0;
   let chatMenuOverlayShadow: ShadowRoot | null = null;
   let detachChatMenu: (() => void) | null = null;
+  let sharedOverlay: {
+    host: HTMLElement;
+    shadow: ShadowRoot;
+    layer: HTMLElement;
+    pill: ReturnType<typeof createPendingNewChatPill>;
+    toast: ReturnType<typeof createToast>;
+    stopThemeObserver: () => void;
+  } | null = null;
+
+  function teardownSharedOverlay() {
+    if (sharedOverlay) {
+      sharedOverlay.pill.destroy();
+      sharedOverlay.toast.hide();
+      sharedOverlay.stopThemeObserver();
+      sharedOverlay.layer.replaceChildren();
+      sharedOverlay.host.remove();
+      sharedOverlay = null;
+    }
+    doc.getElementById('gemini-projects-overlay')?.remove();
+  }
+
+  function ensureSharedOverlay() {
+    if (sharedOverlay && sharedOverlay.host.isConnected) {
+      return sharedOverlay;
+    }
+    teardownSharedOverlay();
+    const { host, shadow } = ensureOverlayHost();
+    const layer = ensureOverlayLayer(shadow);
+    const toast = createToast(layer, {
+      getBottomObstacleHeight: () => getOpenReviewPromptCardHeight()
+    });
+    const pill = createPendingNewChatPill(layer, deps.projectActions.onCancelPendingNewChat);
+    const stopThemeObserver = observeGeminiTheme((theme) => {
+      const isDark = theme === 'dark';
+      host.classList.toggle('dark', isDark);
+      host.dataset.gpTheme = theme;
+    });
+    sharedOverlay = { host, shadow, layer, pill, toast, stopThemeObserver };
+    return sharedOverlay;
+  }
 
   function isExpandedSidebar(sidebar: HTMLElement): boolean {
     const rect = sidebar.getBoundingClientRect();
@@ -95,7 +142,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     sidebarRoot = null;
   }
 
-  function cleanupInjectedProjects(releaseSidebar = false) {
+  function cleanupInjectedProjects(releaseSidebar = false, teardownOverlay = false) {
     deps.onClearDragFeedback();
     detachChatMenu?.();
     detachChatMenu = null;
@@ -110,7 +157,12 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     state.nativeConversationIds = new Set();
     state.unreadConversationIds = new Set();
     doc.getElementById('gemini-projects-host')?.remove();
-    doc.getElementById('gemini-projects-overlay')?.remove();
+    if (teardownOverlay) {
+      teardownSharedOverlay();
+    } else {
+      // 侧栏收起或重建期间保留跨侧栏悬浮胶囊与 Toast，并跟随主区过渡动画重新居中。
+      sharedOverlay?.pill.reposition(true);
+    }
     doc.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));
   }
 
@@ -151,6 +203,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
         const expanded = isExpandedSidebar(targetSidebar);
         if (expanded !== lastObservedSidebarExpanded) {
           lastObservedSidebarExpanded = expanded;
+          sharedOverlay?.pill.reposition(true);
           scheduleRescan(0);
         }
       });
@@ -162,29 +215,34 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     if (!sidebarRoot) return false;
     if (!isExpandedSidebar(sidebarRoot)) return false;
     const chats = findChatsSection(sidebarRoot);
-    const { host, shadow, overlayShadow } = injectProjectsSection(sidebarRoot, chats);
+    const overlay = ensureSharedOverlay();
+    const { host, shadow } = injectProjectsSection(sidebarRoot, chats);
 
     if (!panel || panelHost !== host) {
       panel?.destroy();
       panel = createProjectsPanel({
         shadow,
-        overlayShadow,
+        overlayShadow: overlay.shadow,
         projectActions: deps.projectActions,
         chatActions: {
           ...deps.chatActions,
           onOpenChat: deps.chatActions.onOpenChat ?? navigateToNativeConversation
         },
         syncActions: deps.syncActions,
-        preferenceActions: deps.preferenceActions
+        preferenceActions: deps.preferenceActions,
+        sharedOverlayWidgets: {
+          pendingNewChat: overlay.pill,
+          toast: overlay.toast
+        }
       });
       panel.setSyncStatus(deps.getSyncStatus());
       panelHost = host;
     }
 
-    if (chatMenuOverlayShadow !== overlayShadow) {
+    if (chatMenuOverlayShadow !== overlay.shadow) {
       detachChatMenu?.();
       detachChatMenu = attachChatMenuEnhancer({
-        overlayShadow,
+        overlayShadow: overlay.shadow,
         getProjects: (): Project[] => state.projects,
         getChatProjectId: (conversationId) => state.chatIndex.get(conversationId)?.projectId ?? null,
         onMoveChat: (conversationId, projectId) => {
@@ -192,7 +250,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
         },
         onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
       });
-      chatMenuOverlayShadow = overlayShadow;
+      chatMenuOverlayShadow = overlay.shadow;
     }
     return true;
   }
@@ -208,13 +266,13 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
 
     if (isSparkSurface()) {
       deps.onSparkSurface();
-      cleanupInjectedProjects(true);
+      cleanupInjectedProjects(true, true);
       return;
     }
 
     const nextSidebar = findSidebarRoot();
     if (!nextSidebar) {
-      if (panel || sidebarRoot) cleanupInjectedProjects(true);
+      if (panel || sidebarRoot) cleanupInjectedProjects(true, false);
       if (pendingPanelRetryCount < PANEL_READY_RETRY_LIMIT) {
         pendingPanelRetryCount += 1;
         scheduleRescan(PANEL_READY_RETRY_MS);
@@ -223,7 +281,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     }
 
     if (sidebarRoot !== nextSidebar) {
-      cleanupInjectedProjects(true);
+      cleanupInjectedProjects(true, false);
       sidebarRoot = nextSidebar;
       attachSidebarWatchers(sidebarRoot);
       pendingPanelRetryCount = 0;
@@ -232,7 +290,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     if (!isExpandedSidebar(nextSidebar)) {
       state.nativeConversationIds = new Set();
       state.unreadConversationIds = new Set();
-      cleanupInjectedProjects(false);
+      cleanupInjectedProjects(false, false);
       return;
     }
 
@@ -302,6 +360,24 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     scheduleRescan(0);
   }
 
+  function setPendingNewChatProject(project: Project | null) {
+    if (deps.isDisposed()) return;
+    if (!project) {
+      sharedOverlay?.pill.setProject(null);
+      return;
+    }
+    ensureSharedOverlay().pill.setProject(project);
+  }
+
+  function showToast(message: string, action?: ToastAction) {
+    if (deps.isDisposed() || isSparkSurface()) return;
+    ensureSharedOverlay().toast.show(message, action);
+  }
+
+  function hasActiveOverlay(): boolean {
+    return Boolean(panel?.hasActiveOverlay() || sharedOverlay?.toast.isOpen());
+  }
+
   function dispose() {
     if (rescanTimer !== null) {
       win.clearTimeout(rescanTimer);
@@ -309,7 +385,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     }
     rootObserver?.disconnect();
     rootObserver = null;
-    cleanupInjectedProjects(true);
+    cleanupInjectedProjects(true, true);
     pendingPanelRetryCount = 0;
   }
 
@@ -320,7 +396,9 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
     getSidebarRoot: () => sidebarRoot,
     getPanel: () => panel,
     isExpandedSidebar,
-    showToast: (message, action) => panel?.showToast(message, action),
+    setPendingNewChatProject,
+    hasActiveOverlay,
+    showToast,
     dispose
   };
 }

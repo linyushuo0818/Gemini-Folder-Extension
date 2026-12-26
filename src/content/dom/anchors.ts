@@ -390,7 +390,7 @@ function findFirstConversationList(root: ParentNode): HTMLElement | null {
   return firstLink.parentElement;
 }
 
-function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
+export function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
   let host = document.getElementById(OVERLAY_HOST_ID) as HTMLElement | null;
   if (!host) {
     host = document.createElement('div');

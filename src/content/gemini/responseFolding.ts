@@ -566,7 +566,10 @@ function ensureFoldControls(root: HTMLElement): FoldControls {
     topButton.className = BUTTON_CLASS;
     topButton.setAttribute(UI_ATTR, '1');
     topButton.innerHTML = CHEVRON_UP_SVG;
-    root.appendChild(topButton);
+    // 顶部按钮前置挂载，使键盘正向 Tab 序与视觉上下布局一致（顶部按钮 -> 回复正文控件 -> 底部按钮）。
+    root.insertBefore(topButton, root.firstChild);
+  } else if (root.firstElementChild !== topButton && document.activeElement !== topButton) {
+    root.insertBefore(topButton, root.firstChild);
   }
   bindToggleControl(topButton, root);
 

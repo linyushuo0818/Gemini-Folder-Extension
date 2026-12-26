@@ -24,7 +24,7 @@ import { exportAllData, fetchBackupPayload, importData } from '../src/shared/bac
 import { addElement, createDomFixture, restoreDomGlobals } from './helpers/domFixture';
 import { computePromptPickerPlacement, tokenizePromptPreview } from '../src/content/prompts/composer';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
-import { buildPanelMarkup, computeNewChatTooltipPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
+import { buildPanelMarkup, computeNewChatTooltipPosition, computePendingNewChatPillPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
 import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
 import { renderUiIcon } from '../src/content/ui/uiIcons';
@@ -654,6 +654,40 @@ test('new chat tooltip flips below near the top and stays within both viewport e
   ), { left: 180, top: 88 });
 });
 
+test('computePendingNewChatPillPosition stays centered when clear and avoids overlapping Prompt Library at 1022x664', () => {
+  const pill = { width: 200, height: 34 };
+  const viewport = { width: 1022, height: 664 };
+  // 7 行草稿扩高后的居中输入框
+  const composer = { left: 300, top: 230, right: 980, bottom: 450, width: 680, height: 220 };
+
+  // Prompt Library 在上方且无重叠时，胶囊保持在输入框正上方居中
+  const clearPicker = { left: 300, top: 12, right: 700, bottom: 178 };
+  const centered = computePendingNewChatPillPosition({ composer, pill, viewport, obstacle: clearPicker });
+  assert.equal(centered.left, 540);
+  assert.equal(centered.bottom, 664 - 230 + 8);
+
+  // Prompt Library 因空间受限压过胶囊区域（right=700 覆盖居中胶囊 [540, 740]）时，胶囊避让到面板右侧
+  const overlappingPicker = { left: 300, top: 12, right: 700, bottom: 368 };
+  const shiftedRight = computePendingNewChatPillPosition({ composer, pill, viewport, obstacle: overlappingPicker });
+  assert.equal(shiftedRight.left, 708);
+  assert.equal(shiftedRight.bottom, 664 - 230 + 8);
+  assert.ok(shiftedRight.left >= overlappingPicker.right + 8);
+  assert.ok(shiftedRight.left + pill.width <= viewport.width - 8);
+
+  // 窄视口左右两侧都放不下时，退避至输入框下方且不与 Prompt Library 重叠
+  const narrowViewport = { width: 520, height: 664 };
+  const narrowComposer = { left: 60, top: 230, right: 460, bottom: 450, width: 400, height: 220 };
+  const widePicker = { left: 60, top: 12, right: 460, bottom: 368 };
+  const shiftedBelow = computePendingNewChatPillPosition({
+    composer: narrowComposer,
+    pill,
+    viewport: narrowViewport,
+    obstacle: widePicker
+  });
+  const shiftedTop = narrowViewport.height - shiftedBelow.bottom - pill.height;
+  assert.equal(shiftedTop, narrowComposer.bottom + 8);
+});
+
 test('computePromptPickerPlacement clamps card height to side space so it never overlaps a centered composer', () => {
   // 还原空白 /app 首页居中输入框（viewport 746px，输入框 top=341 bottom=405）
   const centered = computePromptPickerPlacement({
@@ -874,14 +908,46 @@ test('backup export/import and response folding preference route exclusively thr
     const main = addElement(document.body as unknown as Parameters<typeof addElement>[0], 'main');
     const respRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-real-1' });
     const markdown = addElement(respRoot, 'div', { class: 'markdown' }, 'A'.repeat(240));
-    respRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
-    markdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
+    const link1 = addElement(markdown, 'a', { href: 'https://example.test/1' }, 'Link 1');
+    const copyBtn = addElement(markdown, 'button', {}, 'Copy');
+    respRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    markdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    Object.defineProperty(markdown, 'scrollHeight', { configurable: true, get: () => 720 });
+    const origMarkdownRect = markdown.getBoundingClientRect.bind(markdown);
+    markdown.getBoundingClientRect = () => {
+      const rect = origMarkdownRect();
+      if (!markdown.classList.contains('gp-rf-collapsed')) return rect;
+      return { ...rect, height: 220, bottom: rect.top + 220 };
+    };
+    link1.setBoundingClientRect({ top: 320, left: 0, width: 80, height: 20 });
+    copyBtn.setBoundingClientRect({ top: 460, left: 0, width: 60, height: 24 });
 
     initGeminiResponseFolding({ minTextLength: 40 });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const foldButton = respRoot.querySelector('.gp-rf-button');
+    const bottomButton = respRoot.querySelector('.gp-rf-button-bottom');
     assert.ok(foldButton, 'Response folding control must inject on qualifying response');
+    assert.ok(bottomButton, 'Tall response must include bottom fold control');
+    // 顶部折叠按钮前置在回复正文之前，底部折叠按钮后置在正文之后，使正向 Tab 序经过正文内部链接与 Copy 按钮。
+    assert.equal(respRoot.firstElementChild, foldButton);
+    assert.equal(respRoot.lastElementChild, bottomButton);
+    const expandedTabbables = Array.from(respRoot.querySelectorAll('a[href], button'))
+      .filter((el) => !(el as HTMLElement).hidden && el.getAttribute('tabindex') !== '-1');
+    assert.deepEqual(expandedTabbables, [foldButton, link1, copyBtn, bottomButton]);
+
+    // 折叠后裁切线以下控件被屏蔽，再次展开后顺序与可达性完整恢复。
+    (foldButton as HTMLElement).click();
+    assert.equal(link1.getAttribute('tabindex'), '-1');
+    assert.equal(copyBtn.getAttribute('tabindex'), '-1');
+    (foldButton as HTMLElement).click();
+    assert.equal(link1.getAttribute('tabindex'), null);
+    assert.equal(copyBtn.getAttribute('tabindex'), null);
+    const reopenedTabbables = Array.from(respRoot.querySelectorAll('a[href], button'))
+      .filter((el) => !(el as HTMLElement).hidden && el.getAttribute('tabindex') !== '-1');
+    assert.deepEqual(reopenedTabbables, [foldButton, link1, copyBtn, bottomButton]);
+
+    // 保持一次折叠以验证关闭开关时冲刷增量持久化。
     (foldButton as HTMLElement).click();
 
     // Disabling response folding flushes pending fold deltas via mergeResponseFolds without direct storage writes

@@ -4,10 +4,82 @@ import { renderIconSvg } from '../icons';
 import { renderUiIcon } from '../uiIcons';
 
 export const NEW_CHAT_ACTION_SELECTOR = '[data-gp-action="new-chat-in-project"]';
+export const PROMPT_PICKER_LAYOUT_EVENT = 'gp:prompt-picker-layout';
+export const PENDING_NEW_CHAT_LAYOUT_EVENT = 'gp:pending-new-chat-layout';
 const FLOATING_OVERLAY_MARGIN = 8;
+
+export interface OverlayRectBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
 
 function clampOverlayOffset(offset: number, size: number, viewportSize: number): number {
   return Math.max(FLOATING_OVERLAY_MARGIN, Math.min(offset, viewportSize - size - FLOATING_OVERLAY_MARGIN));
+}
+
+function rectsOverlap(a: OverlayRectBox, b: OverlayRectBox, gap = 4): boolean {
+  return !(
+    a.right + gap <= b.left ||
+    a.left >= b.right + gap ||
+    a.bottom + gap <= b.top ||
+    a.top >= b.bottom + gap
+  );
+}
+
+export function computePendingNewChatPillPosition(input: {
+  composer: Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'>;
+  pill: { width: number; height: number };
+  viewport: { width: number; height: number };
+  obstacle?: OverlayRectBox | null;
+}): { left: number; bottom: number } {
+  const { composer, pill, viewport, obstacle } = input;
+  const defaultLeft = clampOverlayOffset(
+    composer.left + (composer.width - pill.width) / 2,
+    pill.width,
+    viewport.width
+  );
+  const defaultBottom = clampOverlayOffset(
+    viewport.height - composer.top + FLOATING_OVERLAY_MARGIN,
+    pill.height,
+    viewport.height
+  );
+  if (!obstacle) {
+    return { left: defaultLeft, bottom: defaultBottom };
+  }
+
+  const makeBox = (left: number, bottom: number): OverlayRectBox => {
+    const top = viewport.height - bottom - pill.height;
+    return { left, top, right: left + pill.width, bottom: top + pill.height };
+  };
+
+  if (!rectsOverlap(makeBox(defaultLeft, defaultBottom), obstacle)) {
+    return { left: defaultLeft, bottom: defaultBottom };
+  }
+
+  // Prompt Library 因矮视口或高草稿压入胶囊区域时，依次尝试其右侧、左侧、上方与输入框下方以保证项目名完整可读。
+  const candidates: Array<{ left: number; bottom: number }> = [
+    { left: obstacle.right + FLOATING_OVERLAY_MARGIN, bottom: defaultBottom },
+    { left: obstacle.left - FLOATING_OVERLAY_MARGIN - pill.width, bottom: defaultBottom },
+    { left: defaultLeft, bottom: viewport.height - (obstacle.top - FLOATING_OVERLAY_MARGIN) },
+    { left: defaultLeft, bottom: viewport.height - (composer.bottom + FLOATING_OVERLAY_MARGIN + pill.height) },
+    { left: defaultLeft, bottom: viewport.height - (obstacle.bottom + FLOATING_OVERLAY_MARGIN + pill.height) }
+  ];
+
+  for (const candidate of candidates) {
+    const box = makeBox(candidate.left, candidate.bottom);
+    const insideViewport =
+      box.left >= FLOATING_OVERLAY_MARGIN &&
+      box.right <= viewport.width - FLOATING_OVERLAY_MARGIN &&
+      box.top >= FLOATING_OVERLAY_MARGIN &&
+      box.bottom <= viewport.height - FLOATING_OVERLAY_MARGIN;
+    if (insideViewport && !rectsOverlap(box, obstacle)) {
+      return candidate;
+    }
+  }
+
+  return { left: defaultLeft, bottom: defaultBottom };
 }
 
 export function computeNewChatTooltipPosition(
@@ -110,11 +182,31 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
   let positionListeners: AbortController | null = null;
   let observedContainer: Element | null = null;
   let observedMain: Element | null = null;
+  let observedSidenav: Element | null = null;
   let composerResizeObserver: ResizeObserver | null = null;
   let retryTimer: number | null = null;
   let retryDeadline = 0;
   let settleRaf: number | null = null;
   let settleDeadline = 0;
+
+  function notifyLayoutChanged() {
+    if (typeof window.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent(PENDING_NEW_CHAT_LAYOUT_EVENT));
+    } catch {
+      window.dispatchEvent(new Event(PENDING_NEW_CHAT_LAYOUT_EVENT));
+    }
+  }
+
+  function getOpenPromptPickerObstacle(): OverlayRectBox | null {
+    const pickerHost = document.getElementById('gp-prompt-picker-root');
+    if (!pickerHost || pickerHost.style.display === 'none') return null;
+    const picker = pickerHost.shadowRoot?.querySelector<HTMLElement>('.picker[data-gp-motion-state="open"]');
+    if (!picker) return null;
+    const rect = picker.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+  }
 
   function cancelRetry() {
     if (retryTimer !== null) {
@@ -139,6 +231,12 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
     });
   }
 
+  function pulseSettleTracking(durationMs = 420) {
+    if (!currentProject) return;
+    settleDeadline = Math.max(settleDeadline, Date.now() + durationMs);
+    scheduleSettleTracking();
+  }
+
   function position() {
     if (!currentProject) return;
     const composer = findComposer();
@@ -147,14 +245,21 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
     const liveContainer = container?.isConnected ? container : null;
     const main = document.querySelector('main, [role="main"]');
     const liveMain = main?.isConnected ? main : null;
-    if ((liveContainer !== observedContainer || liveMain !== observedMain) && typeof ResizeObserver !== 'undefined') {
+    const sidenav = document.querySelector('bard-sidenav, nav, aside');
+    const liveSidenav = sidenav?.isConnected ? sidenav : null;
+    if (
+      (liveContainer !== observedContainer || liveMain !== observedMain || liveSidenav !== observedSidenav) &&
+      typeof ResizeObserver !== 'undefined'
+    ) {
       composerResizeObserver?.disconnect();
       observedContainer = liveContainer;
       observedMain = liveMain;
-      if (liveContainer || liveMain) {
+      observedSidenav = liveSidenav;
+      if (liveContainer || liveMain || liveSidenav) {
         composerResizeObserver ??= new ResizeObserver(position);
         if (liveContainer) composerResizeObserver.observe(liveContainer);
         if (liveMain) composerResizeObserver.observe(liveMain);
+        if (liveSidenav) composerResizeObserver.observe(liveSidenav);
       }
     }
     const rect = liveContainer?.getBoundingClientRect();
@@ -174,18 +279,27 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
       retryTimer = null;
     }
     const { width, height } = pill.getBoundingClientRect();
-    const left = clampOverlayOffset(rect.left + (rect.width - width) / 2, width, window.innerWidth);
-    const bottom = clampOverlayOffset(
-      window.innerHeight - rect.top + FLOATING_OVERLAY_MARGIN,
-      height,
-      window.innerHeight
-    );
+    const { left, bottom } = computePendingNewChatPillPosition({
+      composer: rect,
+      pill: { width, height },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      obstacle: getOpenPromptPickerObstacle()
+    });
     pill.style.left = `${left + width / 2}px`;
     pill.style.bottom = `${bottom}px`;
     pill.style.visibility = '';
   }
 
+  function reposition(trackTransition = false) {
+    if (!currentProject) return;
+    position();
+    if (trackTransition) {
+      pulseSettleTracking(420);
+    }
+  }
+
   function setProject(project: Project | null) {
+    const wasVisible = !pill.hidden;
     if (!project) {
       cancelRetry();
       retryDeadline = 0;
@@ -198,6 +312,8 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
       composerResizeObserver?.disconnect();
       observedContainer = null;
       observedMain = null;
+      observedSidenav = null;
+      if (wasVisible) notifyLayoutChanged();
       return;
     }
     const projectChanged = currentProject?.id !== project.id;
@@ -213,6 +329,16 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
       const { signal } = positionListeners;
       window.addEventListener('resize', position, { signal });
       window.addEventListener('scroll', position, { capture: true, signal });
+      window.addEventListener(PROMPT_PICKER_LAYOUT_EVENT, position, { signal });
+      document.addEventListener('transitionrun', (event) => {
+        const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          !target.closest('#gemini-projects-overlay, #gp-prompt-picker-root')
+        ) {
+          pulseSettleTracking(420);
+        }
+      }, { capture: true, passive: true, signal });
     }
     if (projectChanged || wasHidden) {
       cancelRetry();
@@ -223,10 +349,16 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
       pill.hidden = false;
       position();
       scheduleSettleTracking();
+      if (wasHidden) notifyLayoutChanged();
     } else if (nameChanged || iconChanged || pill.style.visibility === 'hidden') {
       position();
     }
   }
 
-  return { setProject };
+  function destroy() {
+    setProject(null);
+    pill.remove();
+  }
+
+  return { setProject, reposition, destroy };
 }

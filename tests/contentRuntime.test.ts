@@ -1301,3 +1301,147 @@ test('ContentRuntime never unassigns on generic network error, mismatched BardVe
     }
   );
 });
+
+test('PendingNewChatPill survives Gemini sidebar collapse, recenters, and assigns with Undo toast while sidebar stays closed', async () => {
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+  dom.window.innerWidth = 1022;
+  dom.window.innerHeight = 664;
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  await service.handleMessage({ type: 'upsertProject', project: makeProject('p-qa', 'QA Notes', 1), editing: false });
+  const surface = buildGeminiSurface(dom, []);
+  surface.form.setBoundingClientRect({ left: 300, top: 440, width: 680, height: 120 });
+  surface.composer.setBoundingClientRect({ left: 310, top: 450, width: 660, height: 100 });
+
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged
+  });
+  activeCleanups.push(() => runtime.dispose());
+
+  await runtime.start();
+  await flushTicks();
+  runtime.rescanNow();
+
+  const panelShadow = dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const overlayShadow = dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+  const pill = overlayShadow.querySelector<FixtureElement>('.gp-pending-new-chat')!;
+  pill.setBoundingClientRect({ left: 540, top: 398, width: 200, height: 34 });
+
+  // 1. Arm New chat in QA Notes
+  panelShadow.querySelector('.gp-project[data-gp-project-id="p-qa"] [data-gp-action="new-chat-in-project"]')!.click();
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.style.getPropertyValue('left'), '640px');
+
+  // 2. Close Gemini sidebar (collapsed width < 180px) and shift composer center leftwards
+  surface.sidebar.setBoundingClientRect({ left: 0, top: 0, width: 64, height: 664 });
+  surface.form.setBoundingClientRect({ left: 171, top: 440, width: 680, height: 120 });
+  surface.composer.setBoundingClientRect({ left: 181, top: 450, width: 660, height: 100 });
+  FakeResizeObserver.flush(surface.sidebar);
+  runtime.rescanNow();
+
+  assert.equal(dom.document.getElementById('gemini-projects-host'), null);
+  assert.ok(dom.document.getElementById('gemini-projects-overlay'));
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.style.getPropertyValue('left'), '511px');
+
+  // 3. Reopen sidebar: pill stays visible, does not duplicate, and recenters back to 640px
+  surface.sidebar.setBoundingClientRect({ left: 0, top: 0, width: 280, height: 664 });
+  surface.form.setBoundingClientRect({ left: 300, top: 440, width: 680, height: 120 });
+  surface.composer.setBoundingClientRect({ left: 310, top: 450, width: 660, height: 100 });
+  FakeResizeObserver.flush(surface.sidebar);
+  runtime.rescanNow();
+
+  assert.equal(overlayShadow.querySelectorAll('.gp-pending-new-chat').length, 1);
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.style.getPropertyValue('left'), '640px');
+
+  // 4. Close sidebar again and send first message -> assigns chat and displays Undo toast even with sidebar collapsed
+  surface.sidebar.setBoundingClientRect({ left: 0, top: 0, width: 0, height: 664 });
+  runtime.rescanNow();
+  assert.equal(pill.hidden, false);
+
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app/chat-while-collapsed`;
+  runtime.rescanNow();
+  await flushTicks();
+
+  assert.equal(pill.hidden, true);
+  assert.equal(runtime.getStateSnapshot().chatIndex.get('chat-while-collapsed')?.projectId, 'p-qa');
+  const toast = overlayShadow.querySelector('.gp-toast')!;
+  assert.equal(toast.dataset.gpMotionState, 'open');
+  assert.ok(toast.textContent.includes('Added to QA Notes'));
+});
+
+test('PromptPicker clears PendingNewChatPill vertically when space allows and pill avoids overlap at 1022x664 with tall draft', async () => {
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+  dom.window.innerWidth = 1022;
+  dom.window.innerHeight = 664;
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  await service.handleMessage({ type: 'upsertProject', project: makeProject('p-qa', 'QA Notes', 1), editing: false });
+  await service.handleMessage({ type: 'savePrompt', prompt: { title: 'Review', content: 'Review {{code}}' } });
+
+  const surface = buildGeminiSurface(dom, []);
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged
+  });
+  activeCleanups.push(() => runtime.dispose());
+
+  await runtime.start();
+  await flushTicks();
+  runtime.rescanNow();
+
+  const panelShadow = dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const overlayShadow = dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+  const pill = overlayShadow.querySelector<FixtureElement>('.gp-pending-new-chat')!;
+  pill.setBoundingClientRect({ left: 540, top: 380, width: 200, height: 34 });
+
+  // 1. Sufficient space above composer: PromptPicker stops above pill top (composerTop - 8 - 34 - 10)
+  surface.form.setBoundingClientRect({ left: 300, top: 440, width: 680, height: 180 });
+  surface.composer.setBoundingClientRect({ left: 310, top: 450, width: 660, height: 160 });
+  panelShadow.querySelector('.gp-project[data-gp-project-id="p-qa"] [data-gp-action="new-chat-in-project"]')!.click();
+
+  const store = createPromptStore({ sendMessage: (msg) => service.handleMessage(msg), storageChanged: local.onChanged });
+  activeCleanups.push(() => store.dispose());
+  await store.refresh();
+
+  const picker = new PromptPicker(store);
+  activeCleanups.push(() => picker.dispose());
+  const pickerHost = dom.document.getElementById('gp-prompt-picker-root')!;
+  const pickerCard = pickerHost.shadowRoot!.querySelector<FixtureElement>('.picker')!;
+  // Give header/list/footer measurable heights so measureDesiredHeight returns ~356px
+  pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 96 });
+  pickerCard.querySelector<FixtureElement>('.footer-action')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 52 });
+
+  picker.toggle(surface.composer as unknown as HTMLElement, null);
+  await flushTicks();
+
+  const pickerTop1 = parseFloat(pickerHost.style.getPropertyValue('top'));
+  const pickerHeight1 = parseFloat(pickerCard.style.getPropertyValue('height'));
+  const pillTop1 = 440 - 8 - 34; // 398
+  assert.ok(pickerTop1 + pickerHeight1 <= pillTop1 - 10 + 1, `expected picker bottom <= ${pillTop1 - 10}, got ${pickerTop1 + pickerHeight1}`);
+
+  // 2. Tall 7-line centered draft at 1022x664 where clamped PromptPicker spans [12..368] over default pill band [188..222]
+  picker.close();
+  surface.form.setBoundingClientRect({ left: 300, top: 230, width: 680, height: 220 });
+  surface.composer.setBoundingClientRect({ left: 310, top: 240, width: 660, height: 200 });
+  pickerCard.setBoundingClientRect({ left: 300, top: 12, width: 400, height: 356 });
+  picker.toggle(surface.composer as unknown as HTMLElement, null);
+  await flushTicks();
+
+  // Pill shifts to right of Prompt Library (left = 708, center = 808) so project name stays readable
+  assert.equal(pill.style.getPropertyValue('left'), '808px');
+
+  // Closing Prompt Library returns pill to centered above composer (left = 540, center = 640)
+  picker.close();
+  assert.equal(pill.style.getPropertyValue('left'), '640px');
+});
