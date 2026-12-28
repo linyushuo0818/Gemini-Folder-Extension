@@ -460,7 +460,7 @@ export class CloudSyncManager {
       for (const [id, prompt] of Object.entries(restoredPrompts.prompts)) {
         nextPrompts[id] = { ...prompt, updatedAt: stamp };
       }
-      stampedPrompts = { version: 1, prompts: nextPrompts };
+      stampedPrompts = { prompts: nextPrompts, version: 1 };
     }
 
     nextMeta.tombstones = pruneAndBoundTombstones(nextMeta.tombstones, stamp, DRIVE_TOMBSTONES_BYTE_LIMIT);

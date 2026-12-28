@@ -118,6 +118,32 @@ export function queryVerifiedNativeChatLinks(root: ParentNode, origin?: string):
   );
 }
 
+const TARGETED_LINK_QUERY_LIMIT = 16;
+
+// 变更仅波及少量对话 ID 时按 ID 定向查询链接，避免在长历史侧栏中全量遍历与解析 URL。
+export function queryVerifiedNativeChatLinksByIds(
+  root: ParentNode,
+  conversationIds: ReadonlySet<string>,
+  origin?: string
+): HTMLAnchorElement[] {
+  if (conversationIds.size === 0) return [];
+  if (conversationIds.size <= TARGETED_LINK_QUERY_LIMIT) {
+    const selectors: string[] = [];
+    for (const id of conversationIds) {
+      if (isSafeId(id)) selectors.push(`a[href*="/app/${id}"]`);
+    }
+    if (selectors.length === 0) return [];
+    return Array.from(root.querySelectorAll<HTMLAnchorElement>(selectors.join(', '))).filter((link) => {
+      const id = extractVerifiedConversationId(link, origin);
+      return id !== null && conversationIds.has(id);
+    });
+  }
+  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).filter((link) => {
+    const id = extractVerifiedConversationId(link, origin);
+    return id !== null && conversationIds.has(id);
+  });
+}
+
 export function findVerifiedNativeChatLink(
   conversationId: string,
   roots: ParentNode[],

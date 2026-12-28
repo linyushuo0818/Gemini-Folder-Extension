@@ -17,6 +17,7 @@ import {
   DRIVE_AUTH_STORAGE_KEY,
   DRIVE_SYNC_FILENAME,
   DriveSyncEnvelopeV1,
+  extractSyncSnapshot,
   mergeSyncData,
   pruneAndBoundTombstones,
   SYNC_TOMBSTONE_TTL_MS,
@@ -2263,4 +2264,88 @@ test('tombstones respect exact JSON boundaries, tie order and the first overflow
   assert.deepEqual(pruneAndBoundTombstones(input, now), {
     ...prefix, chats: input.chats, prompts: input.prompts
   });
+});
+
+test('mergeSyncData avoids redundant serialization on identical records and ignores object key order for change flags', () => {
+  const now = 1_750_000_000_000;
+  const projects: Project[] = Array.from({ length: 10 }, (_, idx) => ({
+    sortIndex: idx,
+    updatedAt: now - 1000,
+    createdAt: now - 2000,
+    name: `Project ${idx}`,
+    id: `p-${idx}`,
+    icon: 'default',
+    iconStyle: 'duotone'
+  }));
+  const chatIndex: StoredState['chatIndex'] = {};
+  for (let idx = 0; idx < 30; idx += 1) {
+    const id = `chat-${idx}`;
+    chatIndex[id] = {
+      updatedAt: now - 500,
+      lastUrl: `https://gemini.google.com/app/${id}`,
+      projectId: `p-${idx % 10}`,
+      title: `Chat ${idx}`,
+      conversationId: id
+    };
+  }
+  const promptsMap: Record<string, {
+    id: string;
+    title: string;
+    content: string;
+    createdAt: number;
+    updatedAt: number;
+    usageCount: number;
+    lastUsedAt: number;
+  }> = {};
+  for (let idx = 0; idx < 10; idx += 1) {
+    const id = `pr-${idx}`;
+    promptsMap[id] = {
+      updatedAt: now - 500,
+      createdAt: now - 1000,
+      content: `Body ${idx}`,
+      title: `Prompt ${idx}`,
+      id,
+      usageCount: idx,
+      lastUsedAt: idx * 10
+    };
+  }
+
+  // Intentionally flip top-level key order ({ version, prompts }) and omit optional defaults
+  const localState: StoredState = {
+    uiPrefs: { projectsCollapsed: false },
+    chatIndex,
+    projects,
+    schemaVersion: CURRENT_SCHEMA_VERSION
+  };
+  const localPrompts = { version: 1, prompts: promptsMap };
+  const remote = extractSyncSnapshot(localState, localPrompts, createEmptyTombstones(), now);
+
+  let stringifyCalls = 0;
+  const origStringify = JSON.stringify;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+
+  try {
+    const res = mergeSyncData(localState, localPrompts, createEmptyTombstones(), remote, now);
+    assert.equal(res.stateChanged, false, 'Identical state with different key order must not trigger false write');
+    assert.equal(res.promptsChanged, false, 'Identical prompts with different key order must not trigger false write');
+    // Only tombstone byte-size pruning may call JSON.stringify (O(1), never per-record O(N))
+    assert.ok(stringifyCalls <= 2, `Expected O(1) JSON.stringify calls on identical merge, got ${stringifyCalls}`);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+
+  // Real content change must still flip the corresponding changed flag
+  const mutatedRemote = {
+    ...remote,
+    projects: remote.projects.map((p) => (p.id === 'p-0' ? { ...p, name: 'Renamed 0', updatedAt: now } : p)),
+    prompts: remote.prompts.map((pr) => (pr.id === 'pr-0' ? { ...pr, title: 'Renamed Prompt', updatedAt: now } : pr))
+  };
+  const changedRes = mergeSyncData(localState, localPrompts, createEmptyTombstones(), mutatedRemote, now);
+  assert.equal(changedRes.stateChanged, true);
+  assert.equal(changedRes.promptsChanged, true);
+  assert.equal(changedRes.state.projects[0].name, 'Renamed 0');
+  assert.equal(changedRes.prompts.prompts['pr-0'].title, 'Renamed Prompt');
 });

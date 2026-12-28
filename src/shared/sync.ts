@@ -580,15 +580,125 @@ function canonicalPromptKey(p: SyncPrompt): string {
   return JSON.stringify([p.id, p.title, p.content, p.createdAt, p.updatedAt]);
 }
 
-// 确定性且可交换的 LWW 胜出选择，保证双端合并结果完全一致。
+function syncProjectEquals(a: SyncProject, b: SyncProject): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.icon === b.icon &&
+    a.iconStyle === b.iconStyle &&
+    (a.color ?? undefined) === (b.color ?? undefined) &&
+    (a.useIconPalette === true) === (b.useIconPalette === true) &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    a.sortIndex === b.sortIndex
+  );
+}
+
+function syncChatEquals(a: SyncChat, b: SyncChat): boolean {
+  return (
+    a.id === b.id &&
+    a.projectId === b.projectId &&
+    a.title === b.title &&
+    (a.lastUrl ?? undefined) === (b.lastUrl ?? undefined) &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    a.updatedAt === b.updatedAt
+  );
+}
+
+function syncPromptEquals(a: SyncPrompt, b: SyncPrompt): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.content === b.content &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt
+  );
+}
+
+function projectEquals(a: Project, b: Project): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.icon === b.icon &&
+    a.iconStyle === b.iconStyle &&
+    (a.color ?? undefined) === (b.color ?? undefined) &&
+    (a.useIconPalette === true) === (b.useIconPalette === true) &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    a.sortIndex === b.sortIndex
+  );
+}
+
+function chatRefEquals(a: ChatRef, b: ChatRef): boolean {
+  return (
+    a.conversationId === b.conversationId &&
+    a.title === b.title &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    (a.projectId ?? null) === (b.projectId ?? null) &&
+    a.updatedAt === b.updatedAt &&
+    (a.lastUrl ?? undefined) === (b.lastUrl ?? undefined)
+  );
+}
+
+function promptEquals(a: Prompt, b: Prompt): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.content === b.content &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    a.usageCount === b.usageCount &&
+    a.lastUsedAt === b.lastUsedAt
+  );
+}
+
+function storedStateEquals(a: StoredState, b: StoredState): boolean {
+  if (
+    a.schemaVersion !== b.schemaVersion ||
+    a.uiPrefs.projectsCollapsed !== b.uiPrefs.projectsCollapsed ||
+    (a.uiPrefs.iconMotionEnabled !== false) !== (b.uiPrefs.iconMotionEnabled !== false) ||
+    a.projects.length !== b.projects.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.projects.length; i += 1) {
+    if (!projectEquals(a.projects[i], b.projects[i])) return false;
+  }
+  const aKeys = Object.keys(a.chatIndex);
+  const bKeys = Object.keys(b.chatIndex);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.hasOwn(b.chatIndex, key)) return false;
+    if (!chatRefEquals(a.chatIndex[key], b.chatIndex[key])) return false;
+  }
+  return true;
+}
+
+function promptsDataEquals(a: PromptsData, b: PromptsData): boolean {
+  if (a.version !== b.version) return false;
+  const aKeys = Object.keys(a.prompts);
+  const bKeys = Object.keys(b.prompts);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.hasOwn(b.prompts, key)) return false;
+    if (!promptEquals(a.prompts[key], b.prompts[key])) return false;
+  }
+  return true;
+}
+
+// 确定性且可交换的 LWW 胜出选择；字段相等时直接短路，仅在同时间戳冲突时序列化决胜。
 function pickWinner<T extends { updatedAt: number }>(
   a: T | undefined,
   b: T | undefined,
+  isEqual: (left: T, right: T) => boolean,
   canonicalize: (item: T) => string
 ): T | undefined {
   if (!a) return b;
   if (!b) return a;
   if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
+  if (isEqual(a, b)) return a;
   return canonicalize(a) >= canonicalize(b) ? a : b;
 }
 
@@ -639,7 +749,7 @@ export function mergeSyncData(
       Object.hasOwn(localTombstones.projects, id) ? localTombstones.projects[id] : 0,
       Object.hasOwn(remote.tombstones.projects, id) ? remote.tombstones.projects[id] : 0
     );
-    const winner = pickWinner(localProjectMap.get(id), remoteProjectMap.get(id), canonicalProjectKey);
+    const winner = pickWinner(localProjectMap.get(id), remoteProjectMap.get(id), syncProjectEquals, canonicalProjectKey);
 
     if (!winner) {
       if (tombstone > 0) mergedTombstones.projects[id] = tombstone;
@@ -682,7 +792,7 @@ export function mergeSyncData(
     );
 
     if (localAssigned && remoteChat) {
-      const winner = pickWinner(localAssigned, remoteChat, canonicalChatKey)!;
+      const winner = pickWinner(localAssigned, remoteChat, syncChatEquals, canonicalChatKey)!;
       if (tombstone >= winner.updatedAt) {
         mergedTombstones.chats[id] = tombstone;
         mergedChatIndex[id] = {
@@ -764,7 +874,7 @@ export function mergeSyncData(
       Object.hasOwn(remote.tombstones.prompts, id) ? remote.tombstones.prompts[id] : 0
     );
     const localFull = Object.hasOwn(localPrompts.prompts, id) ? localPrompts.prompts[id] : undefined;
-    const winner = pickWinner(localPromptMap.get(id), remotePromptMap.get(id), canonicalPromptKey);
+    const winner = pickWinner(localPromptMap.get(id), remotePromptMap.get(id), syncPromptEquals, canonicalPromptKey);
 
     if (!winner) {
       if (tombstone > 0) mergedTombstones.prompts[id] = tombstone;
@@ -837,7 +947,7 @@ export function mergeSyncData(
     state: nextState,
     prompts: nextPrompts,
     tombstones: prunedTombstones,
-    stateChanged: JSON.stringify(nextState) !== JSON.stringify(localState),
-    promptsChanged: JSON.stringify(nextPrompts) !== JSON.stringify(localPrompts)
+    stateChanged: !storedStateEquals(nextState, localState),
+    promptsChanged: !promptsDataEquals(nextPrompts, localPrompts)
   };
 }

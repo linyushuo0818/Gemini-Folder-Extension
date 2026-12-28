@@ -10,7 +10,8 @@ import {
   extractVerifiedConversationId,
   findVerifiedNativeChatLink,
   isVerifiedNativeChatLink,
-  queryVerifiedNativeChatLinks
+  queryVerifiedNativeChatLinks,
+  queryVerifiedNativeChatLinksByIds
 } from '../dom/chatDom';
 import { hasNativeChatKebab, type NativeChatAction, triggerNativeChatAction } from '../dom/nativeChatActions';
 import {
@@ -195,11 +196,15 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     };
   }
 
-  function aggregateConversationLinks(links: HTMLAnchorElement[]): Map<string, { links: HTMLAnchorElement[]; status: ConversationDomStatus }> {
+  function aggregateConversationLinks(
+    links: HTMLAnchorElement[],
+    targetIds?: ReadonlySet<string>
+  ): Map<string, { links: HTMLAnchorElement[]; status: ConversationDomStatus }> {
     const aggregated = new Map<string, { links: HTMLAnchorElement[]; status: ConversationDomStatus }>();
     for (const link of links) {
       const conversationId = getConversationId(link.href);
       if (!conversationId) continue;
+      if (targetIds && !targetIds.has(conversationId)) continue;
       const rowStatus = readRowStatus(conversationId, link);
       const entry = aggregated.get(conversationId);
       if (entry) {
@@ -315,7 +320,10 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
       }
 
       if (affectedIds.size > 0) {
-        const aggregated = aggregateConversationLinks(queryVerifiedNativeChatLinks(list));
+        const aggregated = aggregateConversationLinks(
+          queryVerifiedNativeChatLinksByIds(list, affectedIds),
+          affectedIds
+        );
         for (const conversationId of affectedIds) {
           const entry = aggregated.get(conversationId);
           if (!entry) continue;

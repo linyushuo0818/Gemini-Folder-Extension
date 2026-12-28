@@ -1,7 +1,7 @@
 import type { CloudSyncStatus } from '../../shared/sync';
 import type { Project, RuntimeState } from '../../shared/types';
 import { ensureOverlayHost, findChatsSection, findSidebarRoot, injectProjectsSection } from '../dom/anchors';
-import { navigateToNativeConversation } from '../dom/chatDom';
+import { EXTENSION_HOST_SELECTOR, navigateToNativeConversation } from '../dom/chatDom';
 import { DELETED_CHAT_ALERT_SELECTOR } from '../dom/deletedChatAlert';
 import { attachChatMenuEnhancer } from '../dom/menus';
 import { createPendingNewChatPill } from '../ui/panel/floatingWidgets';
@@ -312,7 +312,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
 
   function nodeHasAlertElement(node: Node): boolean {
     if (!(node instanceof Element)) return false;
-    if (node.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host')) {
+    if (node.closest(EXTENSION_HOST_SELECTOR)) {
       return false;
     }
     if (node.matches(DELETED_CHAT_ALERT_SELECTOR)) return true;
@@ -326,24 +326,22 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
       let hasRelevantChange = false;
       let sawPendingAlert = false;
       for (const mutation of mutations) {
+        const targetEl = mutation.target instanceof Element ? mutation.target : null;
+        if (targetEl) {
+          if (targetEl.closest(EXTENSION_HOST_SELECTOR)) {
+            continue;
+          }
+          // 流式输出与对话水合在 main 区域高频增删子节点；原生告警挂在 body 外层区域，跳过 main 以免每次打开对话后扫描子树。
+          if (sidebarRoot && sidebarRoot.isConnected && targetEl.closest('main, [role="main"]')) {
+            continue;
+          }
+        }
         if (checkPendingAlert && mutation.addedNodes.length > 0) {
-          const targetInsideAlert =
-            mutation.target instanceof Element &&
-            !mutation.target.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host') &&
-            Boolean(mutation.target.closest(DELETED_CHAT_ALERT_SELECTOR));
+          const targetInsideAlert = Boolean(targetEl?.closest(DELETED_CHAT_ALERT_SELECTOR));
           if (targetInsideAlert || Array.from(mutation.addedNodes).some(nodeHasAlertElement)) {
             sawPendingAlert = true;
             hasRelevantChange = true;
             break;
-          }
-        }
-        if (mutation.target instanceof HTMLElement) {
-          if (mutation.target.closest('#gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-review-prompt-host')) {
-            continue;
-          }
-          // 流式输出在 main 区域频繁增删子节点，不影响侧栏结构时跳过。
-          if (sidebarRoot && sidebarRoot.isConnected && mutation.target.closest('main, [role="main"]')) {
-            continue;
           }
         }
         if (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) {

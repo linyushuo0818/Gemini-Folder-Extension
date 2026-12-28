@@ -1445,3 +1445,83 @@ test('PromptPicker clears PendingNewChatPill vertically when space allows and pi
   picker.close();
   assert.equal(pill.style.getPropertyValue('left'), '640px');
 });
+
+test('rootObserver skips streaming mutations inside main during pending deleted-chat check while still catching body-level alerts', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app/chat-other`,
+    reducedMotion: true,
+    projectId: 'p-stream',
+    projectName: 'Stream Guard',
+    nativeChats: [{ id: 'chat-other', title: 'Other' }],
+    extraAssignedChats: [{ id: 'chat-deleted', title: 'Deleted Chat' }],
+    assignedChatIds: ['chat-other', 'chat-deleted']
+  });
+  attachSessionStorage(ctx.dom.window);
+  const panelShadow = ctx.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  panelShadow.querySelector('.gp-project[data-gp-project-id="p-stream"] [data-gp-action="toggle-project"]')!.click();
+
+  // Clicking a project chat arms the 20s pending deleted-chat check
+  panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-deleted"]')!.click();
+  ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+
+  // Streaming mutation inside <main> must NOT run alert subtree queries on added nodes
+  const streamChunk = addElement(ctx.surface.main, 'div', { class: 'markdown-chunk' }, 'Hello world');
+  let mainNodeAlertQueries = 0;
+  const origQuerySelector = streamChunk.querySelector.bind(streamChunk);
+  streamChunk.querySelector = ((selector: string) => {
+    mainNodeAlertQueries += 1;
+    return origQuerySelector(selector);
+  }) as typeof streamChunk.querySelector;
+
+  FakeMutationObserver.flush([{ type: 'childList', target: ctx.surface.main, addedNodes: [streamChunk] }]);
+  assert.equal(mainNodeAlertQueries, 0, 'Streaming additions inside <main> must not trigger alert subtree queries');
+
+  // Native alert added directly under <body> still triggers immediate rescan and unassigns the deleted chat
+  const alertAside = appendNativeAlertRegion(
+    ctx.dom.body,
+    "Couldn’t load this chat. It doesn't exist or was deleted."
+  );
+  FakeMutationObserver.flush([{ type: 'childList', target: ctx.dom.body, addedNodes: [alertAside] }]);
+  await flushTicks(20);
+  assert.equal(await ctx.getPersistedProjectId('chat-deleted'), null);
+});
+
+test('chatsObserver scopes unread status inspection strictly to affected conversation rows', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app/chat-active`,
+    reducedMotion: true,
+    projectId: 'p-unread',
+    projectName: 'Unread Scope',
+    nativeChats: [
+      { id: 'chat-active', title: 'Active' },
+      { id: 'chat-target', title: 'Target' },
+      { id: 'chat-idle-1', title: 'Idle 1' },
+      { id: 'chat-idle-2', title: 'Idle 2' },
+      { id: 'chat-idle-3', title: 'Idle 3' }
+    ],
+    assignedChatIds: ['chat-target']
+  });
+
+  const targetRow = ctx.surface.rows[1];
+  const idleRows = ctx.surface.rows.slice(2);
+  let idleRowQueries = 0;
+  for (const idle of idleRows) {
+    const orig = idle.row.querySelectorAll.bind(idle.row);
+    idle.row.querySelectorAll = ((selector: string) => {
+      idleRowQueries += 1;
+      return orig(selector);
+    }) as typeof idle.row.querySelectorAll;
+  }
+
+  // Trigger an unread badge mutation exclusively inside chat-target's row
+  const badge = addElement(targetRow.link, 'remy-goal-status-badge');
+  const dot = addElement(badge, 'span', { class: 'badge-icon unread' });
+  FakeMutationObserver.flush([{ type: 'childList', target: targetRow.link, addedNodes: [badge] }]);
+
+  assert.equal(idleRowQueries, 0, 'Unaffected sidebar rows must not be queried during single-row unread mutation');
+  assert.ok(dot.isConnected);
+
+  // Scheduled immediate rescan reflects the unread state on chat-target
+  await flushTicks(20);
+  assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has('chat-target'), true);
+});
