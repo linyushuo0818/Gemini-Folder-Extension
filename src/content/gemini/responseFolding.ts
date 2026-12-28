@@ -73,7 +73,13 @@ interface ResponseFoldingOptions {
 interface ResponseCandidate {
   root: HTMLElement;
   content: HTMLElement;
+  text: string;
   key: string;
+}
+
+interface ContentMatch {
+  node: HTMLElement;
+  text: string;
 }
 
 interface RuntimeState {
@@ -373,7 +379,7 @@ function renderResponseFolding(): void {
   // 读写分批：先统一测量所有候选节点的折叠条件，再批量写 DOM，避免交替读写触发布局抖动。
   const measured = candidates.map((candidate) => ({
     candidate,
-    foldable: isFoldable(candidate.content),
+    foldable: isFoldable(candidate.content, candidate.text.length),
     isTall: candidate.content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT
   }));
 
@@ -427,19 +433,20 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
       continue;
     }
 
-    const content = pickBestContentNode(root);
-    if (!content) {
+    const picked = pickBestContentNode(root);
+    if (!picked) {
       continue;
     }
 
-    const stableKey = deriveStableResponseKey(root, content);
+    const stableKey = deriveStableResponseKey(root, picked.node, picked.text);
     if (!stableKey) {
       continue;
     }
 
     candidates.push({
       root,
-      content,
+      content: picked.node,
+      text: picked.text,
       key: `${conversationId}::${stableKey}`
     });
   }
@@ -447,7 +454,7 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
   return candidates;
 }
 
-function pickBestContentNode(root: HTMLElement): HTMLElement | null {
+function pickBestContentNode(root: HTMLElement): ContentMatch | null {
   // 优先选择内部正文容器，避免选中 root 自身导致折叠遮罩淡化注入在 root 内的展开按钮。
   const innerCandidates = new Set<HTMLElement>();
   for (const selector of RESPONSE_CONTENT_SELECTORS) {
@@ -456,9 +463,8 @@ function pickBestContentNode(root: HTMLElement): HTMLElement | null {
     });
   }
 
-  const pickBest = (candidates: Iterable<HTMLElement>): HTMLElement | null => {
-    let bestNode: HTMLElement | null = null;
-    let bestScore = 0;
+  const pickBest = (candidates: Iterable<HTMLElement>): ContentMatch | null => {
+    let best: ContentMatch | null = null;
 
     for (const node of candidates) {
       if (!isUsableNode(node) || isUserContent(node)) {
@@ -473,20 +479,18 @@ function pickBestContentNode(root: HTMLElement): HTMLElement | null {
       if (score < runtime.minTextLength) {
         continue;
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestNode = node;
+      if (score > (best?.text.length ?? 0)) {
+        best = { node, text };
       }
     }
 
-    return bestNode;
+    return best;
   };
 
   return pickBest(innerCandidates) ?? pickBest([root]);
 }
 
-function isFoldable(content: HTMLElement): boolean {
-  const textLen = getCleanText(content).length;
+function isFoldable(content: HTMLElement, textLen: number): boolean {
   if (textLen < runtime.minTextLength) {
     return false;
   }
@@ -683,20 +687,19 @@ function clearRootUi(root: HTMLElement): void {
   root.querySelector<HTMLElement>(`:scope > .${BOTTOM_BUTTON_CLASS}`)?.remove();
 }
 
-function deriveStableResponseKey(root: HTMLElement, content: HTMLElement): string | null {
+function deriveStableResponseKey(root: HTMLElement, content: HTMLElement, cleanText: string): string | null {
   const stableById = findStableId(root) || findStableId(content);
   if (stableById) {
     return `id:${stableById}`;
   }
 
-  const normalized = getCleanText(content);
-  if (normalized.length < runtime.minTextLength) {
+  if (cleanText.length < runtime.minTextLength) {
     return null;
   }
 
-  const head = normalized.slice(0, 320);
-  const tail = normalized.slice(-320);
-  return `hash:${fnv1a(`${head}|${normalized.length}|${tail}`)}`;
+  const head = cleanText.slice(0, 320);
+  const tail = cleanText.slice(-320);
+  return `hash:${fnv1a(`${head}|${cleanText.length}|${tail}`)}`;
 }
 
 function findStableId(start: HTMLElement): string | null {

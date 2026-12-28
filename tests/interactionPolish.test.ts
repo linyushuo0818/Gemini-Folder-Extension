@@ -14,6 +14,7 @@ import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { evaluatePendingNewChatTransition, extractAppConversationId, extractUserSlot, isBlankNewChatUrl } from '../src/content/pendingNewChat';
 import {
+  disposeGeminiResponseFolding,
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
   mergeFoldDelta,
@@ -21,7 +22,7 @@ import {
   setResponseFoldingEnabled
 } from '../src/content/gemini/responseFolding';
 import { exportAllData, fetchBackupPayload, importData } from '../src/shared/backup';
-import { addElement, createDomFixture, restoreDomGlobals } from './helpers/domFixture';
+import { addElement, createDomFixture, FakeMutationObserver, restoreDomGlobals } from './helpers/domFixture';
 import { computePromptPickerPlacement, tokenizePromptPreview } from '../src/content/prompts/composer';
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, computeNewChatTooltipPosition, computePendingNewChatPillPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
@@ -31,7 +32,7 @@ import { renderUiIcon } from '../src/content/ui/uiIcons';
 import { createBackgroundService } from '../src/background/service';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { createDefaultSyncStatus } from '../src/shared/sync';
-import type { BackgroundRequest, ChatRef, Project, RuntimeState } from '../src/shared/types';
+import type { BackgroundRequest, BackgroundResponse, ChatRef, Project, RuntimeState } from '../src/shared/types';
 
 const RIGHT_SUBMENU = { left: 240, top: 100, right: 460, bottom: 320 };
 const LEFT_SUBMENU = { left: 20, top: 100, right: 240, bottom: 320 };
@@ -971,10 +972,151 @@ test('backup export/import and response folding preference route exclusively thr
     await setResponseFoldingEnabled(true);
     assert.equal(store.get(RESPONSE_FOLDING_ENABLED_KEY), true);
   } finally {
+    disposeGeminiResponseFolding();
     restoreDomGlobals();
     service.dispose();
     if (prevChrome) Object.defineProperty(globalThis, 'chrome', prevChrome);
     else Reflect.deleteProperty(globalThis, 'chrome');
+  }
+});
+
+test('response folding extracts winning content text once per scan across text-key, stable-ID, candidate-order, threshold, and characterData updates', async () => {
+  const dom = createDomFixture({ lang: 'en', url: 'https://gemini.google.com/app/conv-reuse' });
+  const sendMessage = async (msg: BackgroundRequest): Promise<BackgroundResponse> => {
+    if (msg.type === 'getResponseFoldingState') {
+      return { ok: true, responseFoldingEnabled: true, foldedKeys: [] };
+    }
+    if (msg.type === 'mergeResponseFolds') {
+      return { ok: true, foldedKeys: [] };
+    }
+    return { ok: true };
+  };
+
+  const countTextReads = (el: object): { count: () => number; reset: () => void } => {
+    let proto: object | null = Object.getPrototypeOf(el);
+    let desc: PropertyDescriptor | undefined;
+    while (proto && !desc) {
+      desc = Object.getOwnPropertyDescriptor(proto, 'textContent');
+      proto = Object.getPrototypeOf(proto);
+    }
+    assert.ok(desc?.get && desc?.set, 'Fixture element must expose textContent accessor');
+    const origGet = desc.get;
+    const origSet = desc.set;
+    let reads = 0;
+    Object.defineProperty(el, 'textContent', {
+      configurable: true,
+      get() {
+        reads += 1;
+        return origGet.call(this);
+      },
+      set(value: string) {
+        origSet.call(this, value);
+      }
+    });
+    return {
+      count: () => reads,
+      reset: () => {
+        reads = 0;
+      }
+    };
+  };
+
+  try {
+    const main = addElement(dom.body, 'main');
+
+    // 1. Text-key response (no stable ID): should read textContent once per scan (down from 3).
+    const textRoot = addElement(main, 'model-response');
+    const textMarkdown = addElement(textRoot, 'div', { class: 'markdown' }, 'Text response body '.repeat(8));
+    textRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    textMarkdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    Object.defineProperty(textMarkdown, 'scrollHeight', { configurable: true, get: () => 720 });
+    const textCounter = countTextReads(textMarkdown);
+
+    // 2. Stable-ID response: should prefer id key and read textContent once per scan (down from 2).
+    const idRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-stable-1' });
+    const idMarkdown = addElement(idRoot, 'div', { class: 'markdown' }, 'Stable id response '.repeat(8));
+    idRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    idMarkdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    Object.defineProperty(idMarkdown, 'scrollHeight', { configurable: true, get: () => 720 });
+    const idCounter = countTextReads(idMarkdown);
+
+    // 3. Candidate selection order & filtering: skip editable node, prefer longer inner candidate, keep earlier on tie.
+    const multiRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-multi-1' });
+    const editableCandidate = addElement(multiRoot, 'div', { class: 'markdown' }, 'Editable '.repeat(40));
+    addElement(editableCandidate, 'textarea', {}, '');
+    const shorterCandidate = addElement(multiRoot, 'div', { class: 'markdown' }, 'Short '.repeat(10));
+    const winnerCandidate = addElement(multiRoot, 'div', { class: 'response-content' }, 'Winner '.repeat(20));
+    const tieCandidate = addElement(multiRoot, 'article', {}, 'Tied!! '.repeat(20));
+    for (const el of [multiRoot, editableCandidate, shorterCandidate, winnerCandidate, tieCandidate]) {
+      el.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 720 });
+    }
+    const winnerCounter = countTextReads(winnerCandidate);
+
+    // 4. Zero-height fallback threshold: textLen > minTextLength * 2 folds; <= minTextLength * 2 does not.
+    const zeroShortRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-zero-short' });
+    const zeroShortMd = addElement(zeroShortRoot, 'div', { class: 'markdown' }, 'Z'.repeat(60));
+    zeroShortMd.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 0 });
+    Object.defineProperty(zeroShortMd, 'scrollHeight', { configurable: true, get: () => 0 });
+    const zeroShortCounter = countTextReads(zeroShortMd);
+
+    const zeroLongRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-zero-long' });
+    const zeroLongMd = addElement(zeroLongRoot, 'div', { class: 'markdown' }, 'L'.repeat(100));
+    zeroLongMd.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 0 });
+    Object.defineProperty(zeroLongMd, 'scrollHeight', { configurable: true, get: () => 0 });
+    const zeroLongCounter = countTextReads(zeroLongMd);
+
+    initGeminiResponseFolding({ minTextLength: 40, sendMessage });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const initialTextKey = textRoot.getAttribute('data-gp-rf-key');
+    assert.match(initialTextKey ?? '', /^conv-reuse::hash:[0-9a-f]+$/);
+    assert.equal(idRoot.getAttribute('data-gp-rf-key'), 'conv-reuse::id:resp-stable-1');
+    assert.equal(multiRoot.getAttribute('data-gp-rf-key'), 'conv-reuse::id:resp-multi-1');
+
+    assert.ok(textRoot.querySelector('.gp-rf-button'));
+    assert.ok(idRoot.querySelector('.gp-rf-button'));
+    assert.ok(multiRoot.querySelector('.gp-rf-button'));
+    assert.equal(Boolean(zeroShortRoot.querySelector('.gp-rf-button')), false);
+    assert.ok(zeroLongRoot.querySelector('.gp-rf-button'));
+
+    // Verify tie-breaking chose winnerCandidate (earlier) by clicking fold and checking collapsed class target.
+    (multiRoot.querySelector('.gp-rf-button') as HTMLElement).click();
+    assert.equal(winnerCandidate.classList.contains('gp-rf-collapsed'), true);
+    assert.equal(tieCandidate.classList.contains('gp-rf-collapsed'), false);
+
+    // Every winning candidate had its text extracted exactly once on the initial scan.
+    assert.equal(textCounter.count(), 1, 'Text-key candidate should extract text once per scan');
+    assert.equal(idCounter.count(), 1, 'Stable-ID candidate should extract text once per scan');
+    assert.equal(winnerCounter.count(), 1, 'Winning multi-candidate node should extract text once per scan');
+    assert.equal(zeroShortCounter.count(), 1, 'Unfoldable candidate should extract text once per scan');
+    assert.equal(zeroLongCounter.count(), 1, 'Zero-height foldable candidate should extract text once per scan');
+
+    // Streaming characterData update must re-extract fresh text once and update the text hash key in place.
+    textCounter.reset();
+    idCounter.reset();
+    const textNode = textMarkdown.childNodes[0] as unknown as { data: string };
+    textNode.data += ' streamed update';
+    FakeMutationObserver.flush([{ type: 'characterData', target: textMarkdown.childNodes[0] }]);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+
+    const updatedTextKey = textRoot.getAttribute('data-gp-rf-key');
+    assert.match(updatedTextKey ?? '', /^conv-reuse::hash:[0-9a-f]+$/);
+    assert.notEqual(updatedTextKey, initialTextKey, 'characterData update must refresh text-hash key in place');
+    assert.equal(textCounter.count(), 1, 'Streaming incremental scan should extract text once');
+    assert.equal(idCounter.count(), 0, 'Untouched response should not be re-extracted during targeted scan');
+
+    // Shrinking text below the zero-height fold threshold on a subsequent scan clears fold UI without stale cache.
+    zeroLongCounter.reset();
+    const zeroLongText = zeroLongMd.childNodes[0] as unknown as { data: string };
+    zeroLongText.data = 'L'.repeat(60);
+    FakeMutationObserver.flush([{ type: 'characterData', target: zeroLongMd.childNodes[0] }]);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    assert.equal(Boolean(zeroLongRoot.querySelector('.gp-rf-button')), false);
+    assert.equal(zeroLongCounter.count(), 1);
+  } finally {
+    disposeGeminiResponseFolding();
+    restoreDomGlobals();
   }
 });
 
