@@ -57,3 +57,13 @@ npm run package:github
 ```
 
 Tests that cover content-to-background flows (storage routing, account/mode switches, backup/restore, sync triggers) should exercise the real message payloads emitted by content scripts and stores, not only direct `service.handleMessage()` calls with synthetic arguments.
+
+## Parallel Worktree & Review Checklist
+
+- **Isolated worktrees**: Keep parallel feature work and read-only audits in separate Git worktrees (running `npm ci` inside each fresh worktree) so concurrent edits, tests, and `dist/` builds do not collide.
+- **Defensive audit checklist**: Before merging non-trivial changes to `main`, verify:
+  1. All durable storage writes route through `src/background/service.ts` with no cross-queue AB-BA lock nesting.
+  2. Scope/account checks fail closed and discard stale async responses across navigation or identity switches.
+  3. All UI stays inside the Shadow DOM with zero native browser dialogs and narrow Gemini DOM selectors.
+  4. Manifest permissions remain minimal and no OAuth tokens or plaintext email identifiers leak to Drive sync payloads, exported JSON backups, or page-accessible storage.
+  5. `npm run lint`, `npm test`, and `npm run build` pass cleanly on the exact commit under review.
