@@ -155,3 +155,72 @@ test('package-store cleans stale staging files and verifies exact ZIP entries fo
     await rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('package-store --firefox builds sanitized AMO-ready package and rejects --github combination', async () => {
+  const conflictRun = spawnSync(
+    process.execPath,
+    [resolve(REPO_ROOT, 'scripts/package-store.mjs'), '--github', '--firefox'],
+    { cwd: REPO_ROOT, encoding: 'utf8' }
+  );
+  assert.notEqual(conflictRun.status, 0);
+  assert.match(conflictRun.stderr, /Cannot combine --github and --firefox/);
+
+  const workDir = await mkdtemp(join(tmpdir(), 'gemini-projects-ff-pkg-test-'));
+
+  try {
+    const firefoxOut = join(workDir, 'firefox');
+    const firefoxRun = spawnSync(
+      process.execPath,
+      [resolve(REPO_ROOT, 'scripts/package-store.mjs'), '--firefox', '--out-dir', firefoxOut],
+      { cwd: REPO_ROOT, encoding: 'utf8' }
+    );
+    assert.equal(firefoxRun.status, 0, firefoxRun.stderr || firefoxRun.stdout);
+
+    const firefoxManifest = JSON.parse(await readFile(join(firefoxOut, 'unpacked/manifest.json'), 'utf8'));
+    assert.equal('key' in firefoxManifest, false, 'Firefox manifest must strip key');
+    assert.deepEqual(firefoxManifest.background, { scripts: ['background.js'] });
+    assert.equal('service_worker' in firefoxManifest.background, false);
+    assert.equal('type' in firefoxManifest.background, false);
+    assert.deepEqual(firefoxManifest.browser_specific_settings?.gecko, {
+      id: 'gemini-projects@linyushuo0818.github',
+      strict_min_version: '142.0',
+      data_collection_permissions: {
+        required: ['none']
+      }
+    });
+    assert.deepEqual(firefoxManifest.permissions, ['storage', 'identity']);
+    assert.equal(firefoxManifest.host_permissions, undefined);
+    assert.deepEqual(firefoxManifest.content_scripts?.[0]?.matches, ['https://gemini.google.com/*']);
+
+    const expectedZipEntries = [
+      ...EXPECTED_LOCALES.map((loc) => `_locales/${loc}/messages.json`),
+      'background.js',
+      'content.js',
+      'icons/icon-128.png',
+      'icons/icon-16.png',
+      'icons/icon-32.png',
+      'icons/icon-48.png',
+      'manifest.json'
+    ].sort();
+
+    const zipName = (await readdir(firefoxOut)).find((name) => name.endsWith('.zip'));
+    assert.ok(zipName, 'Missing Firefox ZIP archive');
+    assert.match(
+      zipName!,
+      new RegExp(`^gemini-projects-${firefoxManifest.version.replaceAll('.', '\\.')}-firefox-\\d{8}T\\d{6}Z\\.zip$`)
+    );
+
+    const zipEntries = readZipEntryNames(await readFile(join(firefoxOut, zipName!)))
+      .map((name) => name.replace(/\\/g, '/'))
+      .filter((name) => !name.endsWith('/'))
+      .sort();
+    assert.deepEqual(zipEntries, expectedZipEntries);
+
+    const contentJs = await readFile(join(firefoxOut, 'unpacked/content.js'), 'utf8');
+    const backgroundJs = await readFile(join(firefoxOut, 'unpacked/background.js'), 'utf8');
+    assert.equal(contentJs.includes('sourceMappingURL'), false);
+    assert.equal(backgroundJs.includes('sourceMappingURL'), false);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});

@@ -85,6 +85,56 @@ function sanitizeLoginHint(raw: unknown): string | undefined {
   return trimmed;
 }
 
+const FIREFOX_REDIRECT_SUFFIX = '.extensions.allizom.org';
+const FIREFOX_REDIRECT_SUBDOMAIN_PATTERN = /^[a-z0-9-]+$/i;
+
+/**
+ * Resolves browser.identity.getRedirectURL() into an OAuth-compatible redirect URI.
+ * Firefox 86+ supports the RFC 8252 loopback format `http://127.0.0.1/mozoauth2/<subdomain>`
+ * derived from `https://<subdomain>.extensions.allizom.org/` so providers like Google OAuth
+ * do not require verifying ownership of `extensions.allizom.org`.
+ */
+export function resolveOAuthRedirectUrl(rawRedirectUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawRedirectUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'extensions.allizom.org' ||
+    hostname === 'extensions.allizom.org.' ||
+    hostname.endsWith('.extensions.allizom.org.')
+  ) {
+    return null;
+  }
+  if (hostname.endsWith(FIREFOX_REDIRECT_SUFFIX)) {
+    const subdomain = hostname.slice(0, -FIREFOX_REDIRECT_SUFFIX.length);
+    if (!subdomain || !FIREFOX_REDIRECT_SUBDOMAIN_PATTERN.test(subdomain)) {
+      return null;
+    }
+    return `http://127.0.0.1/mozoauth2/${subdomain}`;
+  }
+  return rawRedirectUrl;
+}
+
+export function isSupportedOAuthRedirectUrl(redirectUrl: string): boolean {
+  return resolveOAuthRedirectUrl(redirectUrl) !== null;
+}
+
+function isIdentityRedirectSupported(identity: IdentityAuthLike | null): boolean {
+  if (!identity) return false;
+  try {
+    return isSupportedOAuthRedirectUrl(identity.getRedirectURL());
+  } catch {
+    return false;
+  }
+}
+
 export function buildGoogleOAuthUrl(
   redirectUri: string,
   state: string,
@@ -114,7 +164,8 @@ export function parseGoogleOAuthRedirect(
   redirectUrl: string,
   expectedState: string,
   now: number,
-  interactive: boolean
+  interactive: boolean,
+  expectedRedirectUri?: string
 ): DriveAuthToken {
   let parsed: URL;
   try {
@@ -124,6 +175,21 @@ export function parseGoogleOAuthRedirect(
       interactive ? 'auth_failed' : 'auth_expired',
       interactive ? 'Invalid Google Drive sign-in response.' : DRIVE_SESSION_EXPIRED_MESSAGE
     );
+  }
+
+  if (expectedRedirectUri) {
+    let expected: URL;
+    try {
+      expected = new URL(expectedRedirectUri);
+    } catch {
+      throw new DriveAuthError(
+        interactive ? 'auth_failed' : 'auth_expired',
+        interactive ? 'Invalid Google Drive sign-in response.' : DRIVE_SESSION_EXPIRED_MESSAGE
+      );
+    }
+    if (parsed.origin !== expected.origin || parsed.pathname !== expected.pathname) {
+      throw new DriveAuthError('auth_failed', 'Google Drive sign-in verification failed.');
+    }
   }
 
   const hash = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash;
@@ -215,6 +281,7 @@ export class GoogleDriveSyncClient {
   private readonly requestTimeoutMs: number;
   private readonly uploadTimeoutMs: number;
   private readonly retryDelayMs: number;
+  private readonly redirectSupported: boolean;
 
   constructor(options: GoogleDriveClientOptions) {
     this.local = options.local;
@@ -225,10 +292,11 @@ export class GoogleDriveSyncClient {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.uploadTimeoutMs = options.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
     this.retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+    this.redirectSupported = isIdentityRedirectSupported(this.identity);
   }
 
   public get available(): boolean {
-    return this.identity !== null;
+    return this.redirectSupported;
   }
 
   public async readCachedToken(): Promise<DriveAuthToken | null> {
@@ -264,13 +332,22 @@ export class GoogleDriveSyncClient {
     if (!this.identity) {
       throw new DriveAuthError('unavailable', 'Google Drive sync is unavailable in this browser.');
     }
+    let rawRedirectUrl: string;
+    try {
+      rawRedirectUrl = this.identity.getRedirectURL();
+    } catch {
+      throw new DriveAuthError('unavailable', 'Google Drive sync is unavailable in this browser.');
+    }
+    const redirectUri = resolveOAuthRedirectUrl(rawRedirectUrl);
+    if (!redirectUri) {
+      throw new DriveAuthError('unavailable', 'Google Drive sync is unavailable in this browser.');
+    }
     const safeHint = sanitizeLoginHint(loginHint);
     if (!interactive && !safeHint) {
       // 未绑定具体账号时拒绝静默续签，防止多账号环境下静默切号。
       throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
     }
     const state = this.generateState();
-    const redirectUri = this.identity.getRedirectURL();
     const url = buildGoogleOAuthUrl(redirectUri, state, interactive, safeHint);
 
     let redirectUrl: string | undefined;
@@ -300,7 +377,7 @@ export class GoogleDriveSyncClient {
       );
     }
 
-    const parsedToken = parseGoogleOAuthRedirect(redirectUrl, state, this.clockNow(), interactive);
+    const parsedToken = parseGoogleOAuthRedirect(redirectUrl, state, this.clockNow(), interactive, redirectUri);
     if (!interactive) {
       const actualEmail = await this.fetchAccountEmail(parsedToken.accessToken);
       if (!actualEmail) {

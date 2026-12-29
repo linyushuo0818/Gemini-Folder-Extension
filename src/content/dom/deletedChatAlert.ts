@@ -40,7 +40,16 @@ const DELETED_CHAT_ALERT_PHRASES: readonly string[] = [
   'no se pudo cargar este chat',
   // Portuguese
   'não existe ou foi excluído',
-  'não foi possível carregar esta conversa'
+  'não foi possível carregar esta conversa',
+  // Italian
+  'non esiste o è stata eliminata',
+  'non esiste o è stato eliminato',
+  'impossibile caricare questa chat',
+  'impossibile caricare la chat',
+  // Vietnamese
+  'không tồn tại hoặc đã bị xóa',
+  'không thể tải cuộc trò chuyện này',
+  'không thể tải đoạn chat này'
 ];
 
 function decodeBase64(base64: string): string | null {

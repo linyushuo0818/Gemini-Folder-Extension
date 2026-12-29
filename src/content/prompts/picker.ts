@@ -3,6 +3,7 @@ import {
   captureComposer,
   ComposerSession,
   computePromptPickerPlacement,
+  findComposerRoot,
   insertPrompt,
   isCurrentComposer,
   PROMPT_PICKER_GAP,
@@ -345,9 +346,7 @@ export class PromptPicker {
     if (!this.session) return;
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     const composer = this.session.composer;
-    const anchorEl =
-      composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ??
-      composer;
+    const anchorEl = findComposerRoot(composer);
     const rect = anchorEl.getBoundingClientRect();
     const effectiveAnchorTop = this.getPendingNewChatClearanceTop(rect.top) ?? rect.top;
     const margin = PROMPT_PICKER_MARGIN;

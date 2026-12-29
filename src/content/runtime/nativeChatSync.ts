@@ -1,3 +1,4 @@
+import { TRAILING_PINNED_TITLE_PATTERN } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse, NativeChatMetadata, RuntimeState } from '../../shared/types';
 import {
   findChatRowElement,
@@ -91,7 +92,7 @@ function hasNewOlderTail(
 function normalizeTitle(value: string): string {
   return value
     .replace(/\s+/g, ' ')
-    .replace(/\s*(?:Pinned|已置顶|置顶)\s*$/i, '')
+    .replace(TRAILING_PINNED_TITLE_PATTERN, '')
     .trim();
 }
 

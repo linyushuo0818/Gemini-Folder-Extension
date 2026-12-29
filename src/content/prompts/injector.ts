@@ -1,22 +1,192 @@
 import { CIRCLE_RADIUS } from '../ui/radii';
 import { renderUiIcon } from '../ui/uiIcons';
-import { findComposer } from './composer';
+import { findComposer, findComposerRoot } from './composer';
 const PROMPT_BTN_ATTR = 'data-gp-prompt-btn';
 const PROMPT_BTN_ID = 'gp-prompt-btn';
-const TOOL_HINTS = ['tools', '\u5de5\u5177'];
+const TOOL_HINTS = [
+    'tools',
+    'werkzeuge',
+    'strumenti',
+    'ツール',
+    '도구',
+    'ferramentas',
+    'công cụ',
+    '工具'
+];
 const UPLOAD_HINTS = [
     'upload',
     'add files',
     'add file',
     'input menu',
-    '\u9644\u4ef6',
-    '\u4e0a\u4f20',
-    '\u6587\u4ef6',
-    '\u8f93\u5165\u83dc\u5355'
+    'hochladen',
+    'dateien hinzufügen',
+    'datei hinzufügen',
+    'anhang',
+    'eingabemenü',
+    'carica',
+    'aggiungi file',
+    'allega',
+    'allegato',
+    'allegati',
+    'allegare',
+    'menu di input',
+    'アップロード',
+    'ファイルを追加',
+    '添付',
+    '入力メニュー',
+    'ファイル',
+    '업로드',
+    '파일 추가',
+    '첨부',
+    '입력 메뉴',
+    '파일',
+    'fazer upload',
+    'enviar arquivo',
+    'adicionar arquivos',
+    'adicionar arquivo',
+    'anexar',
+    'anexo',
+    'menu de entrada',
+    'tải lên',
+    'thêm tệp',
+    'đính kèm',
+    'menu nhập',
+    '附件',
+    '上传',
+    '上傳',
+    '文件',
+    '檔案',
+    '输入菜单',
+    '輸入選單'
 ];
-const MIC_HINTS = ['mic', 'microphone', 'dictate', 'voice', '\u9ea6\u514b\u98ce', '\u8bed\u97f3'];
-const SPEED_HINTS = ['fast', 'quick', '\u5feb\u901f'];
-const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406'];
+const MIC_HINTS = [
+    'mic',
+    'microphone',
+    'dictate',
+    'voice',
+    'mikrofon',
+    'diktieren',
+    'diktiermodus',
+    'diktierfunktion',
+    'diktat',
+    'spracheingabe',
+    'sprachaufnahme',
+    'microfono',
+    'detta',
+    'dettatura',
+    'voce',
+    'vocale',
+    'マイク',
+    '音声',
+    'ディクテーション',
+    '마이크',
+    '음성',
+    '받아쓰기',
+    'microfone',
+    'ditado',
+    'ditar',
+    'entrada de voz',
+    'voz',
+    'micrô',
+    'đọc chính tả',
+    'giọng nói',
+    'nhập bằng giọng',
+    '麦克风',
+    '麥克風',
+    '语音',
+    '語音',
+    '听写',
+    '聽寫'
+];
+const SPEED_HINTS = [
+    'fast',
+    'quick',
+    'schnell',
+    'veloce',
+    'rapido',
+    'rapida',
+    '高速',
+    'クイック',
+    '빠름',
+    '빠른',
+    'rápido',
+    'rápida',
+    'nhanh',
+    '快速',
+    '极速',
+    '極速'
+];
+const THINKING_HINTS = [
+    'thinking',
+    'reasoning',
+    'denken',
+    'denkt',
+    'nachdenken',
+    'überlegen',
+    'schlussfolgern',
+    'schlussfolgerung',
+    'ragionamento',
+    'pensiero',
+    'riflessione',
+    'riflettere',
+    'シンキング',
+    '思考',
+    '推論',
+    '사고',
+    '추론',
+    '생각',
+    'raciocínio',
+    'pensamento',
+    'pensando',
+    'suy luận',
+    'tư duy',
+    'đang suy nghĩ',
+    'suy nghĩ',
+    '推理'
+];
+const CHAT_TASK_TOGGLE_LABELS = new Set([
+    'chat',
+    'task',
+    'aufgabe',
+    'aufgaben',
+    'attività',
+    'チャット',
+    'タスク',
+    '채팅',
+    '작업',
+    'conversa',
+    'tarefa',
+    'tarefas',
+    'trò chuyện',
+    'tác vụ',
+    'nhiệm vụ',
+    '聊天',
+    '对话',
+    '對話',
+    '任务',
+    '任務'
+]);
+
+const LATIN_HINT_RE = /^[a-z0-9\u00C0-\u024F\u1E00-\u1EFF\s'-]+$/i;
+const hintRegexCache = new Map<string, RegExp>();
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesHint(text: string, rawHint: string): boolean {
+    const hint = normalize(rawHint);
+    if (!hint) return false;
+    if (!LATIN_HINT_RE.test(hint)) {
+        return text.includes(hint);
+    }
+    let pattern = hintRegexCache.get(hint);
+    if (!pattern) {
+        pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(hint)}(?![\\p{L}\\p{N}])`, 'u');
+        hintRegexCache.set(hint, pattern);
+    }
+    return pattern.test(text);
+}
 
 let observer: MutationObserver | null = null;
 let buttonSizeObserver: ResizeObserver | null = null;
@@ -53,7 +223,7 @@ function elementLabel(el: Element): string {
 }
 
 function containsAnyHint(text: string, hints: string[]): boolean {
-    return hints.some((hint) => text.includes(normalize(hint)));
+    return hints.some((hint) => matchesHint(text, hint));
 }
 
 function elementVisibleText(el: Element): string {
@@ -77,16 +247,17 @@ function hasUploadHint(el: HTMLElement): boolean {
     return containsAnyHint(elementLabel(el), UPLOAD_HINTS);
 }
 
-function isIgnoredControl(el: HTMLElement): boolean {
-    if (el.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) return true;
+export function isIgnoredControl(el: HTMLElement): boolean {
+    if (el.closest('chat-spark-toggle, gem-segmented-button-row, gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) return true;
     if (el.getAttribute('data-test-id') === 'bard-mode-menu-button' || el.closest('[data-test-id="bard-mode-menu-button"]')) {
         return true;
     }
+    const ariaLabel = normalize(el.getAttribute('aria-label'));
     const label = elementLabel(el);
     const text = elementVisibleText(el);
     const nodeType = normalize(el.getAttribute('data-node-type'));
     const tag = normalize(el.tagName);
-    if (['chat', 'task', '聊天', '任务'].includes(text)) return true;
+    if (CHAT_TASK_TOGGLE_LABELS.has(text) || (!text && CHAT_TASK_TOGGLE_LABELS.has(ariaLabel))) return true;
     if (containsAnyHint(label, MIC_HINTS) || containsAnyHint(text, MIC_HINTS)) return true;
     if (containsAnyHint(label, SPEED_HINTS) || containsAnyHint(text, SPEED_HINTS)) return true;
     if (containsAnyHint(label, THINKING_HINTS) || containsAnyHint(text, THINKING_HINTS)) return true;
@@ -126,14 +297,6 @@ function uniqueElements(elements: HTMLElement[]): HTMLElement[] {
         }
     }
     return out;
-}
-
-function findComposerRoot(composer: HTMLElement): HTMLElement {
-    return (
-        composer.closest<HTMLElement>('input-area-v2, [data-node-type="input-area"], .input-area, form') ||
-        composer.parentElement ||
-        composer
-    );
 }
 
 function isInSidebar(el: Element): boolean {
@@ -183,18 +346,7 @@ function findToolsAnchorByText(composer: HTMLElement): HTMLElement | undefined {
                 isNearComposer(el, composer) &&
                 !isIgnoredControl(el)
         )
-        .filter((el) => {
-            const label = normalize(el.getAttribute('aria-label'));
-            const text = elementVisibleText(el);
-            const className = normalize(el.className);
-            const hasExactToolSignal =
-                hasToolHint(el) ||
-                label === 'tools' ||
-                label === '\u5de5\u5177' ||
-                className.includes('toolbox-drawer-button');
-            const hasLooseToolSignal = text === 'tools' || text === '\u5de5\u5177' || /\btools\b/.test(text) || text.includes('\u5de5\u5177');
-            return hasExactToolSignal || hasLooseToolSignal;
-        });
+        .filter((el) => isToolsAnchor(el));
     if (globalTools.length) {
         const cr = composer.getBoundingClientRect();
         return [...uniqueElements(globalTools)].sort((a, b) => {
@@ -215,18 +367,7 @@ function findToolsAnchorByText(composer: HTMLElement): HTMLElement | undefined {
         ...collectNearComposerControls(composer, root),
         ...collectNearComposerControls(composer, document)
     ]).filter((el) => isButtonLikeElement(el));
-    const tools = uniqueElements(candidates).filter((el) => {
-        const label = normalize(el.getAttribute('aria-label'));
-        const text = elementVisibleText(el);
-        const className = normalize(el.className);
-        const hasExactToolSignal =
-            hasToolHint(el) ||
-                label === 'tools' ||
-            label === '\u5de5\u5177' ||
-            className.includes('toolbox-drawer-button');
-        const hasLooseToolSignal = text === 'tools' || text === '\u5de5\u5177' || /\btools\b/.test(text) || text.includes('\u5de5\u5177');
-        return hasExactToolSignal || hasLooseToolSignal;
-    });
+    const tools = uniqueElements(candidates).filter((el) => isToolsAnchor(el));
     if (!tools.length) return undefined;
 
     const cr = composer.getBoundingClientRect();
@@ -270,7 +411,7 @@ function pickBestAnchor(candidates: HTMLElement[], composer: HTMLElement): HTMLE
         .sort((a, b) => getAnchorScore(b, composer) - getAnchorScore(a, composer))[0];
 }
 
-function pickLeftSideFallbackAnchor(candidates: HTMLElement[], composer: HTMLElement): HTMLElement | undefined {
+export function pickLeftSideFallbackAnchor(candidates: HTMLElement[], composer: HTMLElement): HTMLElement | undefined {
     if (!candidates.length) return undefined;
     const cr = composer.getBoundingClientRect();
     const midX = cr.left + cr.width / 2;
@@ -291,18 +432,8 @@ function pickLeftSideFallbackAnchor(candidates: HTMLElement[], composer: HTMLEle
 }
 
 function isToolsAnchor(el: HTMLElement): boolean {
-    const label = normalize(el.getAttribute('aria-label'));
-    const text = elementVisibleText(el);
     const className = normalize(el.className);
-    return (
-        label === 'tools' ||
-        label === '\u5de5\u5177' ||
-        text === 'tools' ||
-        text === '\u5de5\u5177' ||
-        /\btools\b/.test(text) ||
-        text.includes('\u5de5\u5177') ||
-        className.includes('toolbox-drawer-button')
-    );
+    return hasToolHint(el) || className.includes('toolbox-drawer-button');
 }
 
 function findHorizontalActionRowTarget(
@@ -484,7 +615,7 @@ function tryInject() {
     if (currentButton && document.body.contains(currentButton)) {
         const inValidRoot =
             root.contains(currentButton) &&
-            !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]');
+            !currentButton.closest('chat-spark-toggle, gem-segmented-button-row, gem-segmented-button, gem-segmented-button-group, [role="tablist"]');
         if (inValidRoot) {
             const buttonRect = currentButton.getBoundingClientRect();
             if (buttonRect.width > 0 && buttonRect.height > 0) {

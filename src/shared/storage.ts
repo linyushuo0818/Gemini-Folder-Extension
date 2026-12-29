@@ -49,15 +49,21 @@ export function createEmptyState(): StoredState {
   };
 }
 
+const PINNED_LATIN_TOKENS = 'pinned|angeheftet|épinglé|fijado|fixado|fissato|đã\\s+ghim';
+const PINNED_CJK_TOKENS = '已置顶|置顶|已置頂|置頂|固定|고정';
+
+export const TRAILING_PINNED_TITLE_PATTERN = new RegExp(
+  `(?:(?:^|\\s*(?:[-–—|·•]\\s*|\\s+))(?:${PINNED_LATIN_TOKENS})|\\s*(?:[-–—|·•]?\\s*)(?:${PINNED_CJK_TOKENS}))(?:\\.{3}|…)?\\s*$`,
+  'i'
+);
+
 function normalizeStoredTitle(title: string): { title: string; isPinned: boolean } {
   const source = (title || '').trim();
   if (!source) return { title: '', isPinned: false };
 
-  const hasPinnedToken = /(?:\bpinned\b|已置顶|置顶)/i.test(source);
-  const cleaned = source
-    .replace(/\s*(?:[-–—|·•]?\s*)?(?:pinned)(?:\.{3}|…)?\s*$/i, '')
-    .replace(/\s*(?:[-–—|·•]?\s*)?(?:已置顶|置顶)(?:\.{3}|…)?\s*$/i, '')
-    .trim();
+  const hasPinnedToken =
+    TRAILING_PINNED_TITLE_PATTERN.test(source) || /(?:\bpinned\b|已置顶|置顶|已置頂|置頂)/i.test(source);
+  const cleaned = source.replace(TRAILING_PINNED_TITLE_PATTERN, '').trim();
 
   return {
     title: cleaned || source,

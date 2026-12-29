@@ -23,8 +23,35 @@ const CLOSING_MENU_CLEANUP_MS = 600;
 const DELETE_CONFIRM_WATCH_MS = 60_000;
 
 const DELETE_CONFIRM_TEST_IDS = ['confirm-button', 'delete-confirm-button', 'confirm-delete-button'];
-const DELETE_CONFIRM_TEXT_TOKENS = ['delete', '删除', '刪除', '削除', '삭제'];
-const CANCEL_TEXT_TOKENS = ['cancel', '取消', 'キャンセル', '취소', 'close', '关闭', '關閉'];
+const DELETE_CONFIRM_TEXT_TOKENS = [
+  'delete',
+  '删除',
+  '刪除',
+  '削除',
+  '삭제',
+  'löschen',
+  'supprimer',
+  'eliminar',
+  'borrar',
+  'elimina',
+  'excluir',
+  'apagar',
+  'xóa'
+];
+const CANCEL_TEXT_TOKENS = [
+  'cancel',
+  '取消',
+  'キャンセル',
+  '취소',
+  'close',
+  '关闭',
+  '關閉',
+  'abbrechen',
+  'annuler',
+  'cancelar',
+  'annulla',
+  'hủy'
+];
 
 let proxyActiveCount = 0;
 let activeProxyPromise: Promise<boolean> | null = null;
@@ -323,9 +350,13 @@ export function findNativeChatRowById(
   return rows.find((row) => !isExtensionDomElement(row) && getConversationIdFromChatRow(row) === conversationId) ?? null;
 }
 
+function isEnabledKebabTrigger(el: HTMLElement): boolean {
+  return !(el instanceof HTMLButtonElement && el.disabled) && el.getAttribute('aria-disabled') !== 'true';
+}
+
 export function findNativeKebabControl(row: HTMLElement | null): {
   triggerHost: HTMLElement;
-  clickTarget: HTMLButtonElement;
+  clickTarget: HTMLElement;
 } | null {
   if (!row || !row.isConnected) return null;
 
@@ -335,17 +366,15 @@ export function findNativeKebabControl(row: HTMLElement | null): {
     row.querySelector<HTMLElement>('[aria-haspopup="menu"]');
 
   if (host) {
-    const innerButton = host instanceof HTMLButtonElement
+    const innerButton = host instanceof HTMLButtonElement || host.getAttribute('role') === 'button'
       ? host
-      : host.querySelector<HTMLButtonElement>('button');
-    if (innerButton && !innerButton.disabled && innerButton.getAttribute('aria-disabled') !== 'true') {
+      : host.querySelector<HTMLElement>('button, [role="button"]');
+    if (innerButton && isEnabledKebabTrigger(innerButton)) {
       return { triggerHost: host, clickTarget: innerButton };
     }
   }
 
-  const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).filter(
-    (btn) => !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'
-  );
+  const buttons = Array.from(row.querySelectorAll<HTMLElement>('button, [role="button"]')).filter(isEnabledKebabTrigger);
   const byIconOrLabel = buttons.find((btn) =>
     isNativeKebabElement(btn, { allowBroadLabelTokens: false })
   );
@@ -448,7 +477,7 @@ function waitForNativeMenu(
   triggerHost: HTMLElement,
   preExistingMenus: Set<HTMLElement>,
   ownerLabel: string | null,
-  clickTarget: HTMLButtonElement,
+  clickTarget: HTMLElement,
   hadPreExistingOwnedMenu: boolean
 ): Promise<HTMLElement | null> {
   return new Promise((resolve) => {
@@ -481,7 +510,7 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function dismissMenuForcefully(menu: HTMLElement | null, clickTarget: HTMLButtonElement): void {
+function dismissMenuForcefully(menu: HTMLElement | null, clickTarget: HTMLElement): void {
   if (!menu || !menu.isConnected) return;
   // menu 可能已经被设为 visibility:hidden，依次派发 Escape 给菜单与 document，兼容 Angular CDK 与 Base UI。
   dispatchMenuEscapeSequence(menu);

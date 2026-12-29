@@ -31,7 +31,7 @@ function invokeCompat<T>(fn: AnyFn, args: unknown[]): Promise<T> {
 
   return new Promise<T>((resolve, reject) => {
     fn(...args, (value: T) => {
-      const runtimeError = globalApi.chrome?.runtime?.lastError;
+      const runtimeError = globalApi.chrome?.runtime?.lastError ?? getWebext()?.runtime?.lastError;
       if (runtimeError) {
         reject(new Error(runtimeError.message || 'WebExtension API call failed.'));
         return;

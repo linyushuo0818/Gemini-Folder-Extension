@@ -5,11 +5,15 @@ import { StorageAreaLike } from '../src/background/cloudSync';
 import {
   DRIVE_SESSION_EXPIRED_MESSAGE,
   DriveApiError,
+  DriveAuthError,
   DriveAuthToken,
   GOOGLE_DRIVE_CLIENT_ID,
   GOOGLE_DRIVE_SCOPE,
   GoogleDriveSyncClient,
-  IdentityAuthLike
+  IdentityAuthLike,
+  isSupportedOAuthRedirectUrl,
+  parseGoogleOAuthRedirect,
+  resolveOAuthRedirectUrl
 } from '../src/background/googleDriveSync';
 import {
   computeSnapshotHash,
@@ -2348,4 +2352,213 @@ test('mergeSyncData avoids redundant serialization on identical records and igno
   assert.equal(changedRes.promptsChanged, true);
   assert.equal(changedRes.state.projects[0].name, 'Renamed 0');
   assert.equal(changedRes.prompts.prompts['pr-0'].title, 'Renamed Prompt');
+});
+
+test('resolveOAuthRedirectUrl and isSupportedOAuthRedirectUrl handle Firefox loopback and reject invalid URLs', () => {
+  const ffRaw = 'https://0123456789abcdef.extensions.allizom.org/';
+  const ffExpected = 'http://127.0.0.1/mozoauth2/0123456789abcdef';
+  assert.equal(resolveOAuthRedirectUrl(ffRaw), ffExpected);
+  assert.equal(isSupportedOAuthRedirectUrl(ffRaw), true);
+  assert.equal(resolveOAuthRedirectUrl('https://abc-123.extensions.allizom.org/'), 'http://127.0.0.1/mozoauth2/abc-123');
+  assert.equal(resolveOAuthRedirectUrl('https://ABCDEF.extensions.allizom.org/'), 'http://127.0.0.1/mozoauth2/abcdef');
+
+  const chromeRaw = 'https://okjjhdoncledadkchbbbcddpopbbgbic.chromiumapp.org/';
+  assert.equal(resolveOAuthRedirectUrl(chromeRaw), chromeRaw);
+  assert.equal(isSupportedOAuthRedirectUrl(chromeRaw), true);
+  const chromeWithAllizomPrefix = 'https://extensions.allizom.org.chromiumapp.org/';
+  assert.equal(resolveOAuthRedirectUrl(chromeWithAllizomPrefix), chromeWithAllizomPrefix);
+  assert.equal(isSupportedOAuthRedirectUrl(chromeWithAllizomPrefix), true);
+
+  const rejected = [
+    'https://extensions.allizom.org/',
+    'https://a.b.extensions.allizom.org/',
+    'https://evil.chromiumapp.org.extensions.allizom.org/',
+    'http://abc.extensions.allizom.org/',
+    'http://127.0.0.1/mozoauth2/0123456789abcdef',
+    'javascript:alert(1)',
+    'https://extensions.allizom.org./',
+    'https://0123456789abcdef.extensions.allizom.org./',
+    'not-a-url'
+  ];
+  for (const raw of rejected) {
+    assert.equal(resolveOAuthRedirectUrl(raw), null, `Expected null for ${raw}`);
+    assert.equal(isSupportedOAuthRedirectUrl(raw), false, `Expected false for ${raw}`);
+  }
+});
+
+test('Firefox loopback redirect supports full interactive, silent renewal, and CloudSyncManager flows', async (t) => {
+  const clock = createClock();
+  const server = new MockGoogleDriveServer();
+  const subdomain = '0123456789abcdef';
+  const expectedRedirectUri = `http://127.0.0.1/mozoauth2/${subdomain}`;
+  const observedRedirectUris: string[] = [];
+  const observedInteractive: boolean[] = [];
+  let tokenSeq = 0;
+  let nextCallbackOverride: ((state: string) => string) | null = null;
+
+  const firefoxIdentity: IdentityAuthLike = {
+    getRedirectURL: (path = '') => `https://${subdomain}.extensions.allizom.org/${path}`,
+    launchWebAuthFlow: async (details) => {
+      const authUrl = new URL(details.url);
+      const redirectUri = authUrl.searchParams.get('redirect_uri') || '';
+      const state = authUrl.searchParams.get('state') || '';
+      observedRedirectUris.push(redirectUri);
+      observedInteractive.push(details.interactive);
+
+      assert.equal(redirectUri, expectedRedirectUri);
+      assert.equal(
+        details.url.includes('redirect_uri=http%3A%2F%2F127.0.0.1%2Fmozoauth2%2F0123456789abcdef'),
+        true,
+        'launchWebAuthFlow must receive URL-encoded Firefox loopback redirect_uri'
+      );
+
+      if (nextCallbackOverride) {
+        const fn = nextCallbackOverride;
+        nextCallbackOverride = null;
+        return fn(state);
+      }
+
+      if (!details.interactive) {
+        assert.equal(authUrl.searchParams.get('prompt'), 'none');
+        assert.equal(authUrl.searchParams.get('login_hint'), server.accountEmail);
+      }
+
+      tokenSeq += 1;
+      const token = `tok_ff_${tokenSeq}`;
+      server.validTokens.add(token);
+      return `${expectedRedirectUri}#access_token=${encodeURIComponent(token)}&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(state)}`;
+    }
+  };
+
+  const local = new MockLocalStorage();
+  const drive = new GoogleDriveSyncClient({
+    local,
+    identity: firefoxIdentity,
+    fetchImpl: server.fetchImpl,
+    now: clock.now
+  });
+  assert.equal(drive.available, true);
+
+  // Mismatched callback origin/path fails closed with auth_failed and persists no token.
+  for (const badCallbackBase of [
+    `https://evil.example/mozoauth2/${subdomain}`,
+    `http://127.0.0.1/mozoauth2/other-subdomain`,
+    `http://127.0.0.1/mozoauth2/${subdomain}/`,
+    `http://localhost/mozoauth2/${subdomain}`,
+    `http://127.0.0.1:8080/mozoauth2/${subdomain}`
+  ]) {
+    nextCallbackOverride = (state) =>
+      `${badCallbackBase}#access_token=tok_spoofed&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(state)}`;
+    await assert.rejects(
+      () => drive.authenticate(true),
+      (err: unknown) => err instanceof DriveAuthError && err.code === 'auth_failed'
+    );
+    assert.equal(local.data[DRIVE_AUTH_STORAGE_KEY], undefined, `Spoofed callback ${badCallbackBase} must not persist token`);
+  }
+
+  // Direct parseGoogleOAuthRedirect mismatch check (while keeping optional arg compatible).
+  assert.throws(
+    () =>
+      parseGoogleOAuthRedirect(
+        'https://wrong.example/#access_token=tok&state=s1&expires_in=3600',
+        's1',
+        clock.now(),
+        true,
+        expectedRedirectUri
+      ),
+    (err: unknown) => err instanceof DriveAuthError && err.code === 'auth_failed'
+  );
+  assert.equal(
+    parseGoogleOAuthRedirect(
+      'https://okjjhdoncledadkchbbbcddpopbbgbic.chromiumapp.org/#access_token=tok&state=s1&expires_in=3600',
+      's1',
+      clock.now(),
+      true
+    ).accessToken,
+    'tok'
+  );
+
+  // Interactive authenticate() succeeds and persists token with loginHint locally only.
+  const interactiveToken = await drive.authenticate(true);
+  assert.equal(interactiveToken.accessToken, 'tok_ff_1');
+  assert.equal(interactiveToken.loginHint, server.accountEmail);
+  assert.ok(local.data[DRIVE_AUTH_STORAGE_KEY]);
+
+  // Silent renewal succeeds on loopback redirect URI with loginHint verification.
+  clock.tick(3_550_000);
+  const silentToken = await drive.authenticate(false, server.accountEmail);
+  assert.equal(silentToken.accessToken, 'tok_ff_2');
+  assert.equal(silentToken.loginHint, server.accountEmail);
+
+  // Full CloudSyncManager connect + mutation push + sync flow via BackgroundService.
+  const ffLocal = new MockLocalStorage();
+  const ffDrive = new GoogleDriveSyncClient({
+    local: ffLocal,
+    identity: firefoxIdentity,
+    fetchImpl: server.fetchImpl,
+    now: clock.now
+  });
+  const service = createBackgroundService({ local: ffLocal, drive: ffDrive, now: clock.now, debounceMs: 15 });
+  t.after(() => service.dispose());
+
+  const initialStatus = await service.handleMessage({ type: 'getSyncStatus' });
+  assert.equal(initialStatus.ok, true);
+  assert.equal(initialStatus.syncStatus?.available, true);
+  assert.equal(initialStatus.syncStatus?.state, 'disabled');
+
+  const connectRes = await service.handleMessage({ type: 'connectGoogleDrive' });
+  assert.equal(connectRes.ok, true);
+  assert.equal(connectRes.syncStatus?.enabled, true);
+  assert.equal(connectRes.syncStatus?.available, true);
+  assert.equal(connectRes.syncStatus?.state, 'synced');
+
+  const upsertRes = await service.handleMessage({
+    type: 'upsertProject',
+    project: makeProject('p-ff-sync', 'Firefox Synced Project', clock.tick(10)),
+    editing: false
+  });
+  assert.equal(upsertRes.ok, true);
+  await service.flushSync();
+
+  assert.equal(server.files.length, 1);
+  assert.equal(server.files[0].content.includes('tok_ff_'), false, 'OAuth token must never enter Drive payload');
+  assert.equal(server.files[0].content.includes(server.accountEmail), false, 'Email must never enter Drive payload');
+  const envelope = JSON.parse(server.files[0].content) as DriveSyncEnvelopeV1;
+  assert.deepEqual(envelope.snapshot.projects.map((p) => p.id), ['p-ff-sync']);
+
+  // Verify token refresh during syncNow after expiry works transparently over loopback redirect.
+  clock.tick(3_700_000);
+  const syncAfterExpiry = await service.handleMessage({ type: 'syncNow' });
+  assert.equal(syncAfterExpiry.ok, true);
+  assert.equal(syncAfterExpiry.syncStatus?.state, 'synced');
+  assert.ok(observedRedirectUris.every((uri) => uri === expectedRedirectUri));
+  assert.ok(observedInteractive.includes(true));
+  assert.ok(observedInteractive.includes(false));
+
+  // Throwing getRedirectURL still fails closed with unavailable and zero OAuth/network calls.
+  let throwAuthCalls = 0;
+  let throwFetchCalls = 0;
+  const throwingDrive = new GoogleDriveSyncClient({
+    local: new MockLocalStorage(),
+    identity: {
+      getRedirectURL: () => {
+        throw new Error('Identity unavailable');
+      },
+      launchWebAuthFlow: async () => {
+        throwAuthCalls += 1;
+        return undefined;
+      }
+    },
+    fetchImpl: async () => {
+      throwFetchCalls += 1;
+      throw new Error('fetch must not be called');
+    }
+  });
+  assert.equal(throwingDrive.available, false);
+  await assert.rejects(
+    () => throwingDrive.authenticate(true),
+    (err: unknown) => err instanceof DriveAuthError && err.code === 'unavailable'
+  );
+  assert.equal(throwAuthCalls, 0);
+  assert.equal(throwFetchCalls, 0);
 });

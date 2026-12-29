@@ -1525,3 +1525,87 @@ test('chatsObserver scopes unread status inspection strictly to affected convers
   await flushTicks(20);
   assert.equal(ctx.runtime.getStateSnapshot().unreadConversationIds.has('chat-target'), true);
 });
+
+test('isSparkSurface cleans up injected Projects UI on /u/<n>/spark and /u/<n>/spark/* routes', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/u/1/app/chat-a`,
+    reducedMotion: true,
+    projectId: 'p-spark',
+    projectName: 'Spark Cleanup',
+    nativeChats: [{ id: 'chat-a', title: 'Chat A' }],
+    assignedChatIds: ['chat-a']
+  });
+  assert.ok(ctx.dom.document.getElementById('gemini-projects-host'));
+
+  ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/spark`;
+  ctx.dom.window.dispatchEvent(new FixtureEvent('popstate'));
+  await flushTicks(20);
+  assert.equal(ctx.dom.document.getElementById('gemini-projects-host'), null);
+  assert.equal(ctx.dom.document.getElementById('gemini-projects-overlay'), null);
+
+  ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app/chat-a`;
+  ctx.dom.window.dispatchEvent(new FixtureEvent('popstate'));
+  await flushTicks(20);
+  assert.ok(ctx.dom.document.getElementById('gemini-projects-host'));
+
+  ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/spark/explore`;
+  ctx.dom.window.dispatchEvent(new FixtureEvent('popstate'));
+  await flushTicks(20);
+  assert.equal(ctx.dom.document.getElementById('gemini-projects-host'), null);
+});
+
+test('rootObserver detects direct inline [role="alert"] inside main during pending deleted-chat check without subtree queries', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app/chat-other`,
+    reducedMotion: true,
+    projectId: 'p-inline',
+    projectName: 'Inline Alert',
+    nativeChats: [{ id: 'chat-other', title: 'Other' }],
+    extraAssignedChats: [{ id: 'chat-inline-deleted', title: 'Inline Deleted' }],
+    assignedChatIds: ['chat-other', 'chat-inline-deleted']
+  });
+  attachSessionStorage(ctx.dom.window);
+  const panelShadow = ctx.dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  panelShadow.querySelector('.gp-project[data-gp-project-id="p-inline"] [data-gp-action="toggle-project"]')!.click();
+  panelShadow.querySelector('.gp-chat-row[data-gp-chat-id="chat-inline-deleted"]')!.click();
+  ctx.dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+
+  const inlineAlert = addElement(
+    ctx.surface.main,
+    'div',
+    { role: 'alert' },
+    'Cuộc trò chuyện này không tồn tại hoặc đã bị xóa.'
+  );
+  let subtreeQueries = 0;
+  const origQuerySelector = inlineAlert.querySelector.bind(inlineAlert);
+  inlineAlert.querySelector = ((selector: string) => {
+    subtreeQueries += 1;
+    return origQuerySelector(selector);
+  }) as typeof inlineAlert.querySelector;
+
+  FakeMutationObserver.flush([{ type: 'childList', target: ctx.surface.main, addedNodes: [inlineAlert] }]);
+  assert.equal(subtreeQueries, 0, 'Inline alert check inside main must stay O(1) without subtree querySelector');
+  await flushTicks(20);
+  assert.equal(await ctx.getPersistedProjectId('chat-inline-deleted'), null);
+});
+
+test('nativeChatSync strips localized trailing Pinned labels from synced chat metadata', async () => {
+  const ctx = await setupSyncedRuntime({
+    url: `${DEFAULT_GEMINI_ORIGIN}/app/chat-pin-de`,
+    reducedMotion: true,
+    projectId: 'p-pin',
+    projectName: 'Pin Titles',
+    nativeChats: [
+      { id: 'chat-pin-de', title: 'Quartalsplan Angeheftet' },
+      { id: 'chat-pin-vi', title: 'Kế hoạch Đã ghim' },
+      { id: 'chat-pin-ko', title: '회의록 고정' }
+    ],
+    assignedChatIds: []
+  });
+  await flushTicks(20);
+  const res = await ctx.service.handleMessage({ type: 'getState' });
+  assert.equal(res.ok, true);
+  assert.equal(res.state?.chatIndex['chat-pin-de']?.title, 'Quartalsplan');
+  assert.equal(res.state?.chatIndex['chat-pin-vi']?.title, 'Kế hoạch');
+  assert.equal(res.state?.chatIndex['chat-pin-ko']?.title, '회의록');
+});

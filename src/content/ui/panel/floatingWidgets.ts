@@ -1,5 +1,5 @@
 import type { Project } from '../../../shared/types';
-import { findComposer } from '../../prompts/composer';
+import { findComposer, findComposerRoot } from '../../prompts/composer';
 import { renderIconSvg } from '../icons';
 import { renderUiIcon } from '../uiIcons';
 
@@ -241,7 +241,7 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
     if (!currentProject) return;
     const composer = findComposer();
     const liveComposer = composer?.isConnected ? composer : null;
-    const container = liveComposer?.closest('input-area-v2, [data-node-type="input-area"], .input-area, form, input-area, rich-textarea') ?? liveComposer;
+    const container = liveComposer ? findComposerRoot(liveComposer) : null;
     const liveContainer = container?.isConnected ? container : null;
     const main = document.querySelector('main, [role="main"]');
     const liveMain = main?.isConnected ? main : null;

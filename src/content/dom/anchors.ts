@@ -4,12 +4,36 @@ import { isVerifiedNativeChatLink, queryVerifiedNativeChatLinks } from './chatDo
 const PROJECTS_HOST_ID = 'gemini-projects-host';
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
 const CONVERSATION_ROW_SELECTOR = 'gem-nav-list-item, [data-test-id="conversation"], [role="listitem"], li';
-const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems', 'Notebooks'];
-const CHATS_SECTION_LABELS_EN = ['Chats', 'Recent', 'Recents', 'Recent chats', 'All'];
-const SIDEBAR_LANDMARK_LABELS_EN = ['New chat', 'Search chats', 'Gems', 'Notebooks', 'Recents', 'Library'];
-const GEMS_SECTION_LABELS_ZH = ['\u5b9d\u77f3', '\u6211\u7684 Gem', '\u6211\u7684 Gems', '\u7b14\u8bb0\u672c'];
-const CHATS_SECTION_LABELS_ZH = ['\u804a\u5929\u8bb0\u5f55', '\u6700\u8fd1', '\u6700\u8fd1\u804a\u5929', '\u6700\u8fd1\u5bf9\u8bdd', '\u5168\u90e8'];
-const SIDEBAR_LANDMARK_LABELS_ZH = ['\u65b0\u5bf9\u8bdd', '\u641c\u7d22\u804a\u5929', '\u641c\u7d22\u5bf9\u8bdd', '\u6211\u7684 Gem', '\u7b14\u8bb0\u672c', '\u6700\u8fd1'];
+const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems', 'Notebooks', 'My Stuff', 'Projects', 'Scheduled'];
+const CHATS_SECTION_LABELS_EN = ['Chats', 'Recent', 'Recents', 'Recent chats', 'All', 'Pinned'];
+const SIDEBAR_LANDMARK_LABELS_EN = [
+  'New chat',
+  'Search chats',
+  'Gems',
+  'Notebooks',
+  'Recents',
+  'Library',
+  'My Stuff',
+  'Projects',
+  'Scheduled',
+  'All',
+  'Pinned'
+];
+const GEMS_SECTION_LABELS_ZH = ['\u5b9d\u77f3', '\u6211\u7684 Gem', '\u6211\u7684 Gems', '\u7b14\u8bb0\u672c', '\u6211\u7684\u5185\u5bb9', '\u9879\u76ee', '\u5df2\u8ba1\u5212'];
+const CHATS_SECTION_LABELS_ZH = ['\u804a\u5929\u8bb0\u5f55', '\u6700\u8fd1', '\u6700\u8fd1\u804a\u5929', '\u6700\u8fd1\u5bf9\u8bdd', '\u5168\u90e8', '\u5df2\u7f6e\u9876'];
+const SIDEBAR_LANDMARK_LABELS_ZH = [
+  '\u65b0\u5bf9\u8bdd',
+  '\u641c\u7d22\u804a\u5929',
+  '\u641c\u7d22\u5bf9\u8bdd',
+  '\u6211\u7684 Gem',
+  '\u7b14\u8bb0\u672c',
+  '\u6700\u8fd1',
+  '\u6211\u7684\u5185\u5bb9',
+  '\u9879\u76ee',
+  '\u5df2\u8ba1\u5212',
+  '\u5168\u90e8',
+  '\u5df2\u7f6e\u9876'
+];
 
 function normalizeText(value: string | null): string {
   return (value || '').trim().toLowerCase();
@@ -82,7 +106,7 @@ function isVisibleElement(element: HTMLElement): boolean {
 function isGeminiSidebarRoot(element: HTMLElement): boolean {
   const tag = element.tagName.toLowerCase();
   const ariaLabel = normalizeText(element.getAttribute('aria-label'));
-  return tag === 'bard-sidenav' || ariaLabel === 'side navigation';
+  return tag === 'bard-sidenav' || ariaLabel === 'side navigation' || ariaLabel === '侧边导航栏';
 }
 
 function collectNativeConversationLinks(root: ParentNode): HTMLAnchorElement[] {
@@ -143,7 +167,12 @@ function isNonChatNavAnchor(anchor: HTMLAnchorElement | null): boolean {
   if (!anchor?.href) return false;
   try {
     const url = new URL(anchor.href, window.location.origin);
-    return url.origin === window.location.origin && /^\/(?:u\/\d+\/)?(?:gems?|notebooks?)(?:\/|$)/i.test(url.pathname);
+    return (
+      url.origin === window.location.origin &&
+      /^\/(?:u\/\d+\/)?(?:gems?|notebooks?|library|scheduled|images?|videos?|mystuff|my-stuff|projects?|agent|feature|spark|students|settings|activity)(?:\/|$)/i.test(
+        url.pathname
+      )
+    );
   } catch {
     return false;
   }
@@ -204,16 +233,42 @@ function isPrimaryNavAction(normalizedText: string): boolean {
     'library',
     'gems',
     'notebooks',
+    'my stuff',
+    'projects',
+    'scheduled',
     '\u65b0\u5bf9\u8bdd',
     '\u641c\u7d22\u804a\u5929',
     '\u641c\u7d22\u5bf9\u8bdd',
     '\u56fe\u50cf',
+    '\u56fe\u7247',
+    '\u667a\u80fd\u4f53',
     '\u89c6\u9891',
     '\u5a92\u4f53\u5e93',
     '\u8d44\u6599\u5e93',
     '\u6211\u7684 gem',
     '\u6211\u7684 gems',
-    '\u7b14\u8bb0\u672c'
+    '\u7b14\u8bb0\u672c',
+    '\u6211\u7684\u5185\u5bb9',
+    '\u9879\u76ee',
+    '\u5df2\u8ba1\u5212',
+    '\u5c08\u6848',
+    '\u5df2\u6392\u7a0b',
+    '\u30de\u30a4 \u30b3\u30f3\u30c6\u30f3\u30c4',
+    '\u30d7\u30ed\u30b8\u30a7\u30af\u30c8',
+    '\u30b9\u30b1\u30b8\u30e5\u30fc\u30eb',
+    '\ud504\ub85c\uc81d\ud2b8',
+    '\uc608\uc57d\ub428',
+    'meine inhalte',
+    'projekte',
+    'geplant',
+    'i miei contenuti',
+    'progetti',
+    'pianificati',
+    'meus conte\u00fados',
+    'projetos',
+    'programados',
+    'd\u1ef1 \u00e1n',
+    '\u0111\u00e3 l\u00ean l\u1ecbch'
   ];
   return labels.some((label) => normalizedText === label || normalizedText.startsWith(`${label} `));
 }
@@ -673,6 +728,7 @@ function findConversationIdByTitle(title: string): string | null {
 
   const links = Array.from(sidebar.querySelectorAll<HTMLAnchorElement>('a[href]'));
   for (const link of links) {
+    if (!isVerifiedNativeChatLink(link)) continue;
     if ((link.textContent || '').trim() === trimmed) {
       const parsed = getConversationId(link.href);
       if (parsed) return parsed;
@@ -683,6 +739,7 @@ function findConversationIdByTitle(title: string): string | null {
     sidebar.querySelectorAll<HTMLElement>('[data-conversation-id], [data-id], [data-chat-id]')
   );
   for (const node of dataNodes) {
+    if (node.closest('#' + PROJECTS_HOST_ID)) continue;
     if ((node.textContent || '').trim() === trimmed) {
       const datasetId = node.dataset?.conversationId || node.dataset?.id || node.dataset?.chatId;
       if (datasetId && looksLikeId(datasetId)) {
