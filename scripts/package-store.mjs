@@ -12,6 +12,8 @@ import {
 } from './package-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const FIREFOX_GECKO_ID = 'gemini-projects@linyushuo0818.github';
+const FIREFOX_STRICT_MIN_VERSION = '142.0';
 
 function run(command, args, cwd = root) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
@@ -21,11 +23,14 @@ function run(command, args, cwd = root) {
 
 function parseArgs(argv) {
   let isGithubUnpacked = false;
+  let isFirefox = false;
   let customOutDir = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--github') {
       isGithubUnpacked = true;
+    } else if (arg === '--firefox') {
+      isFirefox = true;
     } else if (arg === '--out-dir') {
       const value = argv[i + 1];
       if (!value || value.startsWith('-')) {
@@ -37,7 +42,10 @@ function parseArgs(argv) {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { isGithubUnpacked, customOutDir };
+  if (isGithubUnpacked && isFirefox) {
+    throw new Error('Cannot combine --github and --firefox.');
+  }
+  return { isGithubUnpacked, isFirefox, customOutDir };
 }
 
 function collectAllowedDirEntries(sortedFiles) {
@@ -52,24 +60,30 @@ function collectAllowedDirEntries(sortedFiles) {
   return dirs;
 }
 
-const { isGithubUnpacked, customOutDir } = parseArgs(process.argv.slice(2));
+const { isGithubUnpacked, isFirefox, customOutDir } = parseArgs(process.argv.slice(2));
 run(process.execPath, [resolve(root, 'scripts/build.mjs')]);
 const dist = resolve(root, 'dist');
 const manifest = JSON.parse(await readFile(resolve(dist, 'manifest.json'), 'utf8'));
 if (!/^\d+(?:\.\d+){0,3}$/.test(manifest.version)) throw new Error('Invalid extension version');
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+const outputDirPrefix = isGithubUnpacked
+  ? 'github-release'
+  : isFirefox
+    ? 'firefox-upload'
+    : 'store-upload';
+const archiveChannel = isGithubUnpacked
+  ? 'github'
+  : isFirefox
+    ? 'firefox'
+    : 'webstore';
 const output = customOutDir ?? resolve(
   root,
-  isGithubUnpacked
-    ? `release/github-release-${manifest.version}-${stamp}`
-    : `release/store-upload-${manifest.version}-${stamp}`
+  `release/${outputDirPrefix}-${manifest.version}-${stamp}`
 );
 const unpacked = resolve(output, 'unpacked');
 const archive = resolve(
   output,
-  isGithubUnpacked
-    ? `gemini-projects-${manifest.version}-github-${stamp}.zip`
-    : `gemini-projects-${manifest.version}-webstore-${stamp}.zip`
+  `gemini-projects-${manifest.version}-${archiveChannel}-${stamp}.zip`
 );
 
 // 每次打包前清空暂存目录并删除同名旧归档，杜绝历史残留文件混入 ZIP。
@@ -80,6 +94,7 @@ await mkdir(unpacked, { recursive: true });
 // 仅打包清单实际引用的资源与多语言目录，排除 source map、历史脚本、隐藏文件和开发文档。
 const files = new Set(['manifest.json']);
 if (manifest.background?.service_worker) files.add(manifest.background.service_worker);
+for (const file of manifest.background?.scripts ?? []) files.add(file);
 for (const script of manifest.content_scripts ?? []) {
   for (const file of [...(script.js ?? []), ...(script.css ?? [])]) files.add(file);
 }
@@ -107,17 +122,56 @@ for (const file of files) {
     assertSanitizedText(file, text);
     await writeFile(target, text);
   } else if (file === 'manifest.json') {
-    // 商店上传包不能携带公钥 key；GitHub 手动加载包保留固定公钥以保证 OAuth 重定向 ID 一致。
+    // 商店与 Firefox 上传包不能携带公钥 key；GitHub 手动加载包保留固定公钥以保证 OAuth 重定向 ID 一致。
     let outputManifest;
     if (isGithubUnpacked) {
       outputManifest = manifest;
     } else {
       const { key: _devKey, ...storeManifest } = manifest;
       if ('key' in storeManifest) throw new Error('Store manifest must not contain key.');
-      outputManifest = storeManifest;
+      if (isFirefox) {
+        const backgroundScripts = manifest.background?.service_worker
+          ? [manifest.background.service_worker]
+          : [...(manifest.background?.scripts ?? [])];
+        if (backgroundScripts.length === 0) {
+          throw new Error('Firefox manifest requires a background script.');
+        }
+        outputManifest = {
+          ...storeManifest,
+          background: { scripts: backgroundScripts },
+          browser_specific_settings: {
+            ...storeManifest.browser_specific_settings,
+            gecko: {
+              id: FIREFOX_GECKO_ID,
+              strict_min_version: FIREFOX_STRICT_MIN_VERSION,
+              data_collection_permissions: {
+                required: ['none']
+              }
+            }
+          }
+        };
+      } else {
+        outputManifest = storeManifest;
+      }
     }
     const serialized = `${JSON.stringify(outputManifest, null, 4)}\n`;
-    assertSanitizedJson(file, serialized);
+    if (isFirefox) {
+      // Gecko ID uses an email-like format required by AMO; validate it exactly and sanitize every other field.
+      const { id: geckoId, ...restGecko } = outputManifest.browser_specific_settings.gecko;
+      if (geckoId !== FIREFOX_GECKO_ID) {
+        throw new Error(`Unexpected Firefox gecko.id: ${geckoId}`);
+      }
+      const sanitizedCopy = {
+        ...outputManifest,
+        browser_specific_settings: {
+          ...outputManifest.browser_specific_settings,
+          gecko: restGecko
+        }
+      };
+      assertSanitizedJson(file, JSON.stringify(sanitizedCopy, null, 4));
+    } else {
+      assertSanitizedJson(file, serialized);
+    }
     await writeFile(target, serialized);
   } else if (file.endsWith('.json')) {
     // 写回规范化重序列化 JSON，杜绝重复键覆盖导致被忽略的转义敏感文本残留在包内。

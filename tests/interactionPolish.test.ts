@@ -10,6 +10,7 @@ import {
   selectOwnedNativeMenu
 } from '../src/content/dom/nativeChatActions';
 import { dispatchMenuEscapeSequence } from '../src/content/dom/chatDom';
+import { findDeletedChatAlert, matchesDeletedChatAlertText } from '../src/content/dom/deletedChatAlert';
 import { resolveUnscaledAnchorRect } from '../src/content/dom/menus';
 import { projectOptimisticState } from '../src/content/optimisticState';
 import { evaluatePendingNewChatTransition, extractAppConversationId, extractUserSlot, isBlankNewChatUrl } from '../src/content/pendingNewChat';
@@ -27,10 +28,12 @@ import { computePromptPickerPlacement, tokenizePromptPreview } from '../src/cont
 import { MOVE_PIN_CSS, renderProjectPin, sortedProjects } from '../src/content/ui/projectList';
 import { buildPanelMarkup, computeNewChatTooltipPosition, computePendingNewChatPillPosition, getSectionMenuBounds } from '../src/content/ui/projectsPanel';
 import { SURFACE_THEME_CSS } from '../src/content/ui/surfaceTheme';
+import { observeGeminiTheme, resolveGeminiTheme } from '../src/content/ui/theme';
 import { PANEL_TITLE_TYPOGRAPHY, UI_FONT_STACK } from '../src/content/ui/typography';
 import { renderUiIcon } from '../src/content/ui/uiIcons';
 import { createBackgroundService } from '../src/background/service';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
+import { CURRENT_SCHEMA_VERSION, normalizeProjectsState } from '../src/shared/storage';
 import { createDefaultSyncStatus } from '../src/shared/sync';
 import type { BackgroundRequest, BackgroundResponse, ChatRef, Project, RuntimeState } from '../src/shared/types';
 
@@ -1148,4 +1151,136 @@ test('findNativeMenuActionButton resolves Korean and Japanese Share items withou
   } finally {
     restoreDomGlobals();
   }
+});
+
+test('responseFolding supports [role="main"], uses strict /app/ IDs, and prevents shared ancestor ID collisions', async () => {
+  const dom = createDomFixture({
+    url: 'https://gemini.google.com/library?cid=should-not-leak',
+    lang: 'en'
+  });
+  const sendMessage = async (msg: BackgroundRequest): Promise<BackgroundResponse> => {
+    if (msg.type === 'getResponseFoldingState') {
+      return { ok: true, responseFoldingEnabled: true, foldedKeys: [] };
+    }
+    return { ok: true, foldedKeys: [] };
+  };
+
+  try {
+    const main = addElement(dom.body, 'div', { role: 'main', id: 'main-thread-container' });
+    const sharedWrapper = addElement(main, 'div', { id: 'shared-turn-wrapper', 'data-id': 'shared-data-id' });
+
+    const respA = addElement(sharedWrapper, 'div', { 'data-message-author-role': 'assistant' });
+    const mdA = addElement(respA, 'div', { class: 'markdown' }, 'Alpha response text '.repeat(12));
+    mdA.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
+    Object.defineProperty(mdA, 'scrollHeight', { configurable: true, get: () => 420 });
+    Object.defineProperty(mdA, 'clientHeight', { configurable: true, get: () => 420 });
+
+    const respB = addElement(sharedWrapper, 'div', { 'data-message-author-role': 'assistant' });
+    const mdB = addElement(respB, 'div', { class: 'markdown' }, 'Beta response text '.repeat(12));
+    mdB.setBoundingClientRect({ top: 440, left: 0, width: 640, height: 420 });
+    Object.defineProperty(mdB, 'scrollHeight', { configurable: true, get: () => 420 });
+    Object.defineProperty(mdB, 'clientHeight', { configurable: true, get: () => 420 });
+
+    // Outside [role="main"] must be ignored
+    const outside = addElement(dom.body, 'div', { 'data-message-author-role': 'assistant' });
+    const mdOutside = addElement(outside, 'div', { class: 'markdown' }, 'Outside main text '.repeat(12));
+    mdOutside.setBoundingClientRect({ top: 900, left: 0, width: 640, height: 420 });
+    Object.defineProperty(mdOutside, 'scrollHeight', { configurable: true, get: () => 420 });
+
+    initGeminiResponseFolding({ minTextLength: 40, sendMessage });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const keyA = respA.getAttribute('data-gp-rf-key') ?? '';
+    const keyB = respB.getAttribute('data-gp-rf-key') ?? '';
+    assert.match(keyA, /^gemini-home::hash:[0-9a-f]+$/, 'Non-/app/ ?cid= must not pollute fold key; shared ancestor id must not be used');
+    assert.match(keyB, /^gemini-home::hash:[0-9a-f]+$/, 'Shared ancestor id must not be used on sibling response');
+    assert.notEqual(keyA, keyB, 'Sibling responses must produce distinct fold keys');
+    assert.equal(outside.getAttribute('data-gp-rf-key'), null, 'Responses outside [role="main"] must not be folded');
+    assert.ok(respA.querySelector('.gp-rf-button'));
+    assert.ok(respB.querySelector('.gp-rf-button'));
+  } finally {
+    disposeGeminiResponseFolding();
+    restoreDomGlobals();
+  }
+});
+
+test('theme.ts observes data-color-mode and parses color(srgb r g b) channels accurately', () => {
+  const dom = createDomFixture({ lang: 'en' });
+  try {
+    dom.body.style.setProperty('background-color', 'color(srgb 0.96 0.96 0.95)');
+    assert.equal(resolveGeminiTheme(), 'light');
+
+    dom.body.style.setProperty('background-color', 'color(srgb 0.08 0.08 0.09)');
+    assert.equal(resolveGeminiTheme(), 'dark');
+
+    dom.body.style.setProperty('background-color', 'color(srgb 95% 95% 95%)');
+    assert.equal(resolveGeminiTheme(), 'light');
+
+    const observed: string[] = [];
+    const stop = observeGeminiTheme((theme) => observed.push(theme));
+    try {
+      dom.document.documentElement.setAttribute('data-color-mode', 'dark');
+      FakeMutationObserver.flush([
+        { type: 'attributes', target: dom.document.documentElement, attributeName: 'data-color-mode' }
+      ]);
+      assert.deepEqual(observed, ['light', 'dark']);
+      const observer = Array.from(FakeMutationObserver.instances)[0];
+      assert.ok(observer.observed.every((entry) => entry.options?.attributeFilter?.includes('data-color-mode')));
+    } finally {
+      stop();
+    }
+  } finally {
+    restoreDomGlobals();
+  }
+});
+
+test('deletedChatAlert recognizes Italian and Vietnamese missing-chat alerts without matching generic errors', () => {
+  const dom = createDomFixture({ lang: 'it' });
+  try {
+    assert.equal(matchesDeletedChatAlertText('Questa chat non esiste o è stata eliminata.'), true);
+    assert.equal(matchesDeletedChatAlertText('Impossibile caricare questa chat.'), true);
+    assert.equal(matchesDeletedChatAlertText('Cuộc trò chuyện này không tồn tại hoặc đã bị xóa.'), true);
+    assert.equal(matchesDeletedChatAlertText('Không thể tải cuộc trò chuyện này.'), true);
+    assert.equal(matchesDeletedChatAlertText('Si è verificato un errore di rete.'), false);
+    assert.equal(matchesDeletedChatAlertText('Lỗi kết nối mạng, vui lòng thử lại.'), false);
+
+    const itAlert = addElement(dom.body, 'div', { role: 'alert' }, 'Impossibile caricare la chat.');
+    assert.equal(findDeletedChatAlert(dom.document, 'chat-it'), itAlert);
+    itAlert.remove();
+
+    addElement(dom.body, 'div', { role: 'alert' }, 'Không thể tải đoạn chat này.');
+    assert.ok(findDeletedChatAlert(dom.document, 'chat-vi'));
+  } finally {
+    restoreDomGlobals();
+  }
+});
+
+test('normalizeProjectsState strips localized trailing Pinned tokens without corrupting normal titles', () => {
+  const cases = [
+    { raw: 'Roadmap 고정', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap 固定', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Angeheftet', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Épinglé', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Fijado', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Fixado', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Fissato', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Roadmap Đã ghim…', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: 'Unpinned', expectedTitle: 'Unpinned', expectedPinned: false },
+    { raw: 'CSS 固定布局', expectedTitle: 'CSS 固定布局', expectedPinned: false }
+  ];
+
+  const chatIndex = Object.fromEntries(
+    cases.map((c, i) => [`chat-${i}`, { conversationId: `chat-${i}`, title: c.raw, projectId: null, updatedAt: 1 }])
+  );
+  const normalized = normalizeProjectsState({
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    projects: [],
+    chatIndex
+  });
+  assert.ok(normalized);
+  cases.forEach((c, i) => {
+    const entry = normalized.chatIndex[`chat-${i}`];
+    assert.equal(entry.title, c.expectedTitle, `title mismatch for "${c.raw}"`);
+    assert.equal(entry.isPinned, c.expectedPinned, `isPinned mismatch for "${c.raw}"`);
+  });
 });

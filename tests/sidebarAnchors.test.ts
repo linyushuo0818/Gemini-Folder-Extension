@@ -6,6 +6,7 @@ import {
   findChatsSection,
   findSidebarRoot,
   getConversationId,
+  getConversationIdFromChatRow,
   injectProjectsSection
 } from '../src/content/dom/anchors';
 import { findMenuListContainer, isGeminiChatMenu } from '../src/content/dom/menus';
@@ -20,11 +21,18 @@ import {
 } from '../src/content/dom/unread';
 import { findNativeNewChatButton, isNativeNewChatButtonElement } from '../src/content/pendingNewChat';
 import {
+  collectNativeMenuItemIconNames,
   findVerifiedNativeChatLink,
+  isNativeKebabElement,
   navigateToNativeConversation,
   queryVerifiedNativeChatLinks
 } from '../src/content/dom/chatDom';
-import { findNativeChatRowById } from '../src/content/dom/nativeChatActions';
+import {
+  findNativeChatRowById,
+  findNativeKebabControl,
+  isDeleteConfirmButtonDescriptor,
+  matchNativeMenuAction
+} from '../src/content/dom/nativeChatActions';
 import { findNativeChatLink, prepareProjectRows, updateProjectChatUnreads } from '../src/content/ui/projectsPanel';
 import type { RuntimeState } from '../src/shared/types';
 import {
@@ -605,5 +613,139 @@ test('unified chatDom link queries reject cross-origin, downgraded-scheme, proto
   assert.equal(window.location.href, 'https://gemini.google.com/u/1/app/chat-target');
 
   navigateToNativeConversation('chat-unmounted', 'https://evil.invalid/app/chat-unmounted');
+  assert.equal(window.location.href, 'https://gemini.google.com/u/1/app/chat-unmounted');
+
+  // Outside /u/<n>/, invalid fallbackHref falls back to /app/<id>
+  window.location.href = 'https://gemini.google.com/app/chat-target';
+  navigateToNativeConversation('chat-unmounted', '');
   assert.equal(window.location.href, 'https://gemini.google.com/app/chat-unmounted');
+});
+
+test('non-chat nav anchors, primary nav labels, and verified title fallback avoid misclassifying Gemini hubs', () => {
+  const body = createDocument('en');
+  const sidebar = addElement(body, 'bard-sidenav');
+
+  const nonChatPaths = [
+    '/library',
+    '/u/1/library',
+    '/scheduled',
+    '/images',
+    '/u/0/image',
+    '/videos',
+    '/mystuff',
+    '/my-stuff',
+    '/projects',
+    '/u/2/project/alpha',
+    '/agent',
+    '/feature/agent',
+    '/u/1/feature/agent',
+    '/image',
+    '/spark',
+    '/students',
+    '/settings',
+    '/activity'
+  ];
+  for (const path of nonChatPaths) {
+    addElement(sidebar, 'a', { href: path }, 'All');
+  }
+  addElement(sidebar, 'a', { href: '/my-stuff' }, 'My Stuff');
+  addElement(sidebar, 'a', { href: '/projects' }, 'Projects');
+  addElement(sidebar, 'a', { href: '/scheduled' }, 'Scheduled');
+
+  const section = addElement(sidebar, 'section');
+  const chatsHeading = addElement(section, 'h2', {}, 'All');
+  const list = addElement(section, 'div', { class: 'chat-list' });
+  const row = addElement(list, 'div', { 'data-test-id': 'conversation' });
+  addElement(row, 'a', { href: '/app/real-chat-1' }, 'Real chat');
+
+  const foundSection = findChatsSection(sidebar as unknown as HTMLElement);
+  assert.equal(foundSection, chatsHeading);
+  assert.equal(findChatsListContainer(foundSection, sidebar as unknown as HTMLElement), list);
+
+  // findConversationIdByTitle must ignore non-/app/ links (e.g. /library?cid=...) and extension mirrors
+  addElement(sidebar, 'a', { href: '/library?cid=spoofed-id' }, 'Library Item');
+  const extHost = addElement(sidebar, 'div', { id: PROJECTS_HOST_ID });
+  addElement(extHost, 'a', { href: '/app/ext-only-id' }, 'Extension Only');
+
+  const libraryRow = addElement(body, 'div', {}, 'Library Item');
+  const extRow = addElement(body, 'div', {}, 'Extension Only');
+  const realTitleRow = addElement(body, 'div', {}, 'Real chat');
+  assert.equal(getConversationIdFromChatRow(libraryRow as unknown as Element), null);
+  assert.equal(getConversationIdFromChatRow(extRow as unknown as Element), null);
+  assert.equal(getConversationIdFromChatRow(realTitleRow as unknown as Element), 'real-chat-1');
+});
+
+test('gem-icon, ligature span, [role="button"] kebabs, and shipped locale action/confirm tokens are supported', () => {
+  const body = createDocument('de');
+
+  // gem-icon kebab trigger inside [role="button"]
+  const gemRow = addElement(body, 'div', { 'data-test-id': 'conversation' });
+  const gemTrigger = addElement(gemRow, 'div', { role: 'button' });
+  addElement(gemTrigger, 'gem-icon', { fonticon: 'more_vert' });
+  assert.equal(isNativeKebabElement(gemTrigger as unknown as HTMLElement, { allowBroadLabelTokens: false }), true);
+  assert.deepEqual(findNativeKebabControl(gemRow as unknown as HTMLElement), {
+    triggerHost: gemTrigger,
+    clickTarget: gemTrigger
+  });
+
+  // ligature span icon with Material/Google Symbols font family
+  const ligatureRow = addElement(body, 'div', { 'data-test-id': 'conversation' });
+  const ligatureBtn = addElement(ligatureRow, 'button');
+  const ligatureSpan = addElement(ligatureBtn, 'span', {}, 'more_horiz');
+  ligatureSpan.style.setProperty('font-family', 'Google Symbols');
+  assert.equal(isNativeKebabElement(ligatureBtn as unknown as HTMLElement, { allowBroadLabelTokens: false }), true);
+  assert.deepEqual(findNativeKebabControl(ligatureRow as unknown as HTMLElement), {
+    triggerHost: ligatureBtn,
+    clickTarget: ligatureBtn
+  });
+
+  // gem-icon inside menu item
+  const menuItem = addElement(body, 'button', { role: 'menuitem' });
+  addElement(menuItem, 'gem-icon', { 'data-mat-icon-name': 'delete' });
+  assert.ok(collectNativeMenuItemIconNames(menuItem as unknown as HTMLElement).includes('delete'));
+
+  // Localized kebab labels (de, fr, es, it, pt_BR, vi)
+  for (const label of [
+    'Weitere Optionen',
+    "Plus d'options",
+    'Más opciones',
+    'Altre opzioni',
+    'Mais opções',
+    'Tùy chọn khác'
+  ]) {
+    const btn = addElement(body, 'button', { 'aria-label': label });
+    assert.equal(isNativeKebabElement(btn as unknown as HTMLElement), true, `Expected kebab match for "${label}"`);
+  }
+
+  // Localized menu action & delete confirm tokens
+  assert.equal(matchNativeMenuAction({ text: 'Unterhaltung teilen' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Teilen' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Mitteilen' }, 'share'), false);
+  assert.equal(matchNativeMenuAction({ text: 'Verteilen' }, 'share'), false);
+  assert.equal(matchNativeMenuAction({ text: 'Anheften' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Umbenennen' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Löschen' }, 'delete'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Condividi' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Fissa' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Rinomina' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Elimina' }, 'delete'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Compartilhar' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Fixar' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Renomear' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Excluir' }, 'delete'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Chia sẻ' }, 'share'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Ghim' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Đổi tên' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Xóa' }, 'delete'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Épingler' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Fijar' }, 'pin'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Cambiar nombre' }, 'rename'), true);
+  assert.equal(matchNativeMenuAction({ text: 'Eliminar' }, 'delete'), true);
+
+  for (const confirmText of ['Löschen', 'Supprimer', 'Eliminar', 'Elimina', 'Excluir', 'Xóa']) {
+    assert.equal(isDeleteConfirmButtonDescriptor({ text: confirmText }), true, `Expected confirm match for "${confirmText}"`);
+  }
+  for (const cancelText of ['Abbrechen', 'Annuler', 'Cancelar', 'Annulla', 'Hủy']) {
+    assert.equal(isDeleteConfirmButtonDescriptor({ text: cancelText }), false, `Expected cancel reject for "${cancelText}"`);
+  }
 });

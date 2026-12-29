@@ -1,7 +1,8 @@
 import { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
+import { isSafeId } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import { getWebext, runtimeSendMessage } from '../../shared/webext';
-import { getConversationId } from '../dom/anchors';
+import { extractAppConversationId } from '../pendingNewChat';
 import { shouldAnimateMotion } from '../ui/motion';
 import { PILL_RADIUS } from '../ui/radii';
 import { observeGeminiTheme } from '../ui/theme';
@@ -35,15 +36,19 @@ const DEFAULT_ERROR_THRESHOLD = 3;
 const PERSIST_DELAY_MS = 180;
 const SCAN_THROTTLE_MS = 220;
 
-const RESPONSE_ROOT_SELECTOR = [
-  'main model-response',
-  'main [data-message-author-role="assistant"]',
-  'main [data-message-author-role="model"]',
-  'main [data-test-id*="model-response"]',
-  'main [data-testid*="model-response"]',
-  'main [class*="model-response"]',
-  'main [class*="assistant-response"]'
-].join(', ');
+const RESPONSE_ROOT_TARGETS = [
+  'model-response',
+  '[data-message-author-role="assistant"]',
+  '[data-message-author-role="model"]',
+  '[data-test-id*="model-response"]',
+  '[data-testid*="model-response"]',
+  '[class*="model-response"]',
+  '[class*="assistant-response"]'
+];
+
+const RESPONSE_ROOT_SELECTOR = ['main', '[role="main"]']
+  .flatMap((container) => RESPONSE_ROOT_TARGETS.map((target) => `${container} ${target}`))
+  .join(', ');
 
 const RESPONSE_CONTENT_SELECTORS = [
   '.markdown',
@@ -423,7 +428,8 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
   if (!main || isExcluded(main)) return [];
 
   const candidates: ResponseCandidate[] = [];
-  const conversationId = getConversationId(window.location.href) || 'gemini-home';
+  const rawConversationId = extractAppConversationId(window.location.href, window.location.origin);
+  const conversationId = isSafeId(rawConversationId) ? rawConversationId : 'gemini-home';
   for (const root of changed ?? main.querySelectorAll<HTMLElement>(RESPONSE_ROOT_SELECTOR)) {
     if (!main.contains(root) || root.parentElement?.closest(RESPONSE_ROOT_SELECTOR)) continue;
     if (!isUsableNode(root)) {
@@ -438,7 +444,7 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
       continue;
     }
 
-    const stableKey = deriveStableResponseKey(root, picked.node, picked.text);
+    const stableKey = deriveStableResponseKey(root, picked.node, picked.text, main);
     if (!stableKey) {
       continue;
     }
@@ -449,6 +455,17 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
       text: picked.text,
       key: `${conversationId}::${stableKey}`
     });
+  }
+
+  // 若多个回复根仍解析出相同 id 键，回退到内容哈希避免碰撞。
+  const keyCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    keyCounts.set(candidate.key, (keyCounts.get(candidate.key) ?? 0) + 1);
+  }
+  for (const candidate of candidates) {
+    if ((keyCounts.get(candidate.key) ?? 0) > 1 && candidate.key.includes('::id:')) {
+      candidate.key = `${conversationId}::${hashContentKey(candidate.text)}`;
+    }
   }
 
   return candidates;
@@ -687,8 +704,19 @@ function clearRootUi(root: HTMLElement): void {
   root.querySelector<HTMLElement>(`:scope > .${BOTTOM_BUTTON_CLASS}`)?.remove();
 }
 
-function deriveStableResponseKey(root: HTMLElement, content: HTMLElement, cleanText: string): string | null {
-  const stableById = findStableId(root) || findStableId(content);
+function hashContentKey(cleanText: string): string {
+  const head = cleanText.slice(0, 320);
+  const tail = cleanText.slice(-320);
+  return `hash:${fnv1a(`${head}|${cleanText.length}|${tail}`)}`;
+}
+
+function deriveStableResponseKey(
+  root: HTMLElement,
+  content: HTMLElement,
+  cleanText: string,
+  main: HTMLElement
+): string | null {
+  const stableById = findStableId(root, main, root) || findStableId(content, main, root);
   if (stableById) {
     return `id:${stableById}`;
   }
@@ -697,16 +725,40 @@ function deriveStableResponseKey(root: HTMLElement, content: HTMLElement, cleanT
     return null;
   }
 
-  const head = cleanText.slice(0, 320);
-  const tail = cleanText.slice(-320);
-  return `hash:${fnv1a(`${head}|${cleanText.length}|${tail}`)}`;
+  return hashContentKey(cleanText);
 }
 
-function findStableId(start: HTMLElement): string | null {
+function containsOtherResponseRoot(container: HTMLElement, ownerRoot: HTMLElement): boolean {
+  const matches = container.querySelectorAll<HTMLElement>(RESPONSE_ROOT_SELECTOR);
+  for (const el of Array.from(matches)) {
+    if (el !== ownerRoot && !ownerRoot.contains(el) && !el.contains(ownerRoot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findStableId(start: HTMLElement, main: HTMLElement, ownerRoot: HTMLElement): string | null {
   let current: HTMLElement | null = start;
-  const attrCandidates = ['data-message-id', 'data-response-id', 'data-turn-id', 'data-id', 'id'];
+  const scopedAttrCandidates = ['data-message-id', 'data-response-id', 'data-turn-id', 'data-id', 'id'];
+  const ancestorAttrCandidates = ['data-message-id', 'data-response-id', 'data-turn-id'];
 
   for (let i = 0; i < 5 && current; i += 1) {
+    if (
+      current === main ||
+      current === document.body ||
+      current === document.documentElement ||
+      current.matches('main, [role="main"]')
+    ) {
+      break;
+    }
+
+    const isInsideOwner = current === ownerRoot || ownerRoot.contains(current);
+    if (!isInsideOwner && containsOtherResponseRoot(current, ownerRoot)) {
+      break;
+    }
+
+    const attrCandidates = isInsideOwner ? scopedAttrCandidates : ancestorAttrCandidates;
     for (const attr of attrCandidates) {
       const value = current.getAttribute(attr);
       if (looksStableId(value)) {

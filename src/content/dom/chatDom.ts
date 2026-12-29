@@ -7,7 +7,7 @@ export const SIDEBAR_NAV_CONTAINER_SELECTOR =
   'bard-sidenav, nav, aside, [role="navigation"], [role="complementary"], side-nav, mat-sidenav';
 
 const EXTENSION_MENU_ITEM_ATTR = 'data-gp-item';
-const MENU_ACTION_ICON_SELECTOR = 'mat-icon, [aria-hidden="true"]';
+const MENU_ACTION_ICON_SELECTOR = 'mat-icon, gem-icon, [aria-hidden="true"]';
 const DEFAULT_GEMINI_ORIGIN = 'https://gemini.google.com';
 
 export type ChatMenuActionKind = 'share' | 'pin' | 'rename' | 'delete';
@@ -24,22 +24,92 @@ export const CHAT_MENU_ACTION_SPECS: Record<ChatMenuActionKind, ChatMenuActionSp
   share: {
     testIds: ['share-button'],
     iconNames: ['share_2', 'share', 'ios_share'],
-    textTokens: ['share conversation', 'share', '分享', '共享', '공유', '共有']
+    textTokens: [
+      'share conversation',
+      'share',
+      '分享',
+      '共享',
+      '공유',
+      '共有',
+      'unterhaltung teilen',
+      'chat teilen',
+      'teilen',
+      'partager la discussion',
+      'partager',
+      'compartir chat',
+      'compartir conversación',
+      'compartir',
+      'condividi chat',
+      'condividi conversazione',
+      'condividi',
+      'compartilhar conversa',
+      'compartilhar',
+      'chia sẻ cuộc trò chuyện',
+      'chia sẻ'
+    ]
   },
   pin: {
     testIds: ['pin-button'],
     iconNames: ['push_pin', 'keep', 'keep_off'],
-    textTokens: ['pin', 'unpin', '置顶', '置頂', '固定', '고정']
+    textTokens: [
+      'pin',
+      'unpin',
+      '置顶',
+      '置頂',
+      '固定',
+      '고정',
+      'anheften',
+      'loslösen',
+      'nicht mehr anheften',
+      'épingler',
+      'détacher',
+      'désépingler',
+      'fijar',
+      'desfijar',
+      'fissa',
+      'non fissare',
+      'fixar',
+      'desafixar',
+      'ghim',
+      'bỏ ghim'
+    ]
   },
   rename: {
     testIds: ['rename-button'],
     iconNames: ['edit', 'drive_file_rename_outline'],
-    textTokens: ['rename', '重命名', '重新命名', '이름 변경', '名前を変更']
+    textTokens: [
+      'rename',
+      '重命名',
+      '重新命名',
+      '이름 변경',
+      '名前を変更',
+      'umbenennen',
+      'renommer',
+      'cambiar nombre',
+      'renombrar',
+      'rinomina',
+      'renomear',
+      'đổi tên'
+    ]
   },
   delete: {
     testIds: ['delete-button'],
     iconNames: ['delete', 'delete_outline'],
-    textTokens: ['delete', '删除', '刪除', '삭제', '削除']
+    textTokens: [
+      'delete',
+      '删除',
+      '刪除',
+      '삭제',
+      '削除',
+      'löschen',
+      'supprimer',
+      'eliminar',
+      'borrar',
+      'elimina',
+      'excluir',
+      'apagar',
+      'xóa'
+    ]
   }
 };
 
@@ -60,7 +130,27 @@ export const CHAT_KEBAB_LABEL_TOKENS = [
   '더보기',
   '옵션',
   'メニュー',
-  'その他のオプション'
+  'その他のオプション',
+  'weitere optionen',
+  'menü öffnen',
+  'unterhaltungsaktionen',
+  "plus d'options",
+  'autres options',
+  'ouvrir le menu',
+  'actions de la discussion',
+  'más opciones',
+  'abrir menú',
+  'acciones de la conversación',
+  'altre opzioni',
+  'apri menu',
+  'azioni conversazione',
+  'mais opções',
+  'abrir menu',
+  'ações da conversa',
+  'tùy chọn khác',
+  'thêm tùy chọn',
+  'mở menu',
+  'thao tác cuộc trò chuyện'
 ] as const;
 
 const CHAT_KEBAB_DOT_TEXTS = new Set(['⋮', '...', '…']);
@@ -178,9 +268,11 @@ export function navigateToNativeConversation(conversationId: string, fallbackHre
   if (!isSafeId(conversationId)) return;
   const expectedOrigin = resolveCurrentOrigin();
   const before = window.location.href;
+  const slotMatch = /^\/u\/(\d+)(?:\/|$)/.exec(window.location.pathname || '');
+  const fallbackPath = slotMatch ? `/u/${slotMatch[1]}/app/${conversationId}` : `/app/${conversationId}`;
   const targetUrl =
     normalizeChatUrl(fallbackHref, conversationId) ??
-    new URL(`/app/${conversationId}`, expectedOrigin).href;
+    new URL(fallbackPath, expectedOrigin).href;
   if (before === targetUrl) {
     return;
   }
@@ -207,6 +299,15 @@ export interface NativeMenuActionDescriptor {
   disabled?: boolean;
 }
 
+function matchesMenuActionToken(normalizedText: string, token: string): boolean {
+  if (normalizedText === token) return true;
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(token)) {
+    return normalizedText.includes(token);
+  }
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!\\p{L})${escaped}(?!\\p{L})`, 'u').test(normalizedText);
+}
+
 export function matchNativeMenuAction(
   item: NativeMenuActionDescriptor,
   kind: ChatMenuActionKind
@@ -222,7 +323,7 @@ export function matchNativeMenuAction(
 
   const normalizedText = (item.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (!normalizedText || normalizedText.length > 64) return false;
-  return spec.textTokens.some((token) => normalizedText === token || normalizedText.includes(token));
+  return spec.textTokens.some((token) => matchesMenuActionToken(normalizedText, token));
 }
 
 export function collectNativeMenuItemIconNames(node: HTMLElement): string[] {
@@ -291,14 +392,9 @@ export function isNativeKebabElement(
     return true;
   }
 
-  const matIcon = element.querySelector('mat-icon');
-  const iconName = (
-    matIcon?.getAttribute('fonticon') ||
-    matIcon?.getAttribute('data-mat-icon-name') ||
-    (matIcon && matIcon.children.length === 0 ? matIcon.textContent : '') ||
-    ''
-  ).trim().toLowerCase();
-  if (CHAT_KEBAB_ICON_NAMES.has(iconName)) return true;
+  if (collectNativeMenuItemIconNames(element).some((name) => CHAT_KEBAB_ICON_NAMES.has(name.trim().toLowerCase()))) {
+    return true;
+  }
 
   const text = (element.textContent || '').trim();
   if (CHAT_KEBAB_DOT_TEXTS.has(text)) return true;

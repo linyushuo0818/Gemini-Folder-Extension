@@ -8,7 +8,8 @@
     "lint": "tsc -p tsconfig.json --noEmit",
     "test": "node ./scripts/test.mjs",
     "package:store": "node ./scripts/package-store.mjs",
-    "package:github": "node ./scripts/package-store.mjs --github"
+    "package:github": "node ./scripts/package-store.mjs --github",
+    "package:firefox": "node ./scripts/package-store.mjs --firefox"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.262",

@@ -1,5 +1,6 @@
 const COMPOSER_SELECTOR = [
   '[data-test-id="prompt-input"]',
+  '[data-lexical-editor="true"]',
   'rich-textarea [contenteditable="true"]',
   'div[contenteditable="true"][role="textbox"]',
   'rich-textarea textarea',
@@ -8,8 +9,78 @@ const COMPOSER_SELECTOR = [
   'textarea[placeholder*="Ask"]'
 ].join(', ');
 
+const LEXICAL_EDITOR_SELECTOR = '[data-lexical-editor="true"]';
+const COMPOSER_ROOT_SELECTOR = 'input-area-v2, [data-node-type="input-area"], .input-area, form';
+const COMPOSER_TOOLBAR_CONTROL_SELECTOR = 'button, [role="button"], [mat-icon-button], [mat-button]';
+const COMPOSER_LAYOUT_BOUNDARY_SELECTOR =
+  'model-response, user-query, [data-message-author-role], article.markdown, nav, aside, bard-sidenav, [role="navigation"], [role="complementary"], main, [role="main"]';
+const MAX_COMPOSER_ROOT_DEPTH = 5;
+const MAX_COMPOSER_WRAPPER_HEIGHT_DELTA = 180;
+const MAX_COMPOSER_WRAPPER_HEIGHT_FALLBACK = 480;
+const MAX_COMPOSER_WRAPPER_BUTTON_COUNT = 16;
+const MAX_COMPOSER_TOOLBAR_CONTROL_HEIGHT = 96;
+
 const EXCLUDED_COMPOSER_ANCESTOR =
   '#gp-prompt-picker-root, #gemini-projects-host, #gemini-projects-overlay, bard-sidenav, nav, aside, [role="navigation"], [role="complementary"]';
+
+function isLexicalElement(el: HTMLElement): boolean {
+  const value = el.getAttribute('data-lexical-editor');
+  return value === 'true' || value === '';
+}
+
+export function findLexicalEditor(composer: HTMLElement): HTMLElement | null {
+  if (isLexicalElement(composer)) return composer;
+  return composer.querySelector<HTMLElement>(LEXICAL_EDITOR_SELECTOR);
+}
+
+function isForbiddenComposerRoot(el: HTMLElement): boolean {
+  if (el === document.body || el === document.documentElement) return true;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'main' || tag === 'body' || tag === 'html') return true;
+  if ((el.getAttribute('role') || '').trim().toLowerCase() === 'main') return true;
+  return el.matches(EXCLUDED_COMPOSER_ANCESTOR);
+}
+
+export function findComposerRoot(composer: HTMLElement): HTMLElement {
+  const knownRoot = composer.closest<HTMLElement>(COMPOSER_ROOT_SELECTOR);
+  if (knownRoot) return knownRoot;
+
+  const composerRect = composer.getBoundingClientRect();
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
+  const heightLimitBase = composerRect.height > 0
+    ? Math.min(Math.max(composerRect.height + MAX_COMPOSER_WRAPPER_HEIGHT_DELTA, 260), MAX_COMPOSER_WRAPPER_HEIGHT_FALLBACK)
+    : MAX_COMPOSER_WRAPPER_HEIGHT_FALLBACK;
+  const maxWrapperHeight = viewportHeight > 0
+    ? Math.min(heightLimitBase, Math.max(260, Math.floor(viewportHeight * 0.65)))
+    : heightLimitBase;
+
+  // Base UI may render the composer card and toolbar row without <form>; walk up a bounded depth safely.
+  let current: HTMLElement | null = composer;
+  for (let depth = 0; depth < MAX_COMPOSER_ROOT_DEPTH; depth += 1) {
+    const parent: HTMLElement | null = current?.parentElement ?? null;
+    if (!parent || isForbiddenComposerRoot(parent)) break;
+    if (parent.querySelector(COMPOSER_LAYOUT_BOUNDARY_SELECTOR)) break;
+
+    const parentRect = parent.getBoundingClientRect();
+    if (parentRect.height > 0 && parentRect.height > maxWrapperHeight) break;
+
+    const display = typeof getComputedStyle === 'function' ? getComputedStyle(parent).display : '';
+    if (display !== 'contents') {
+      const externalControls = Array.from(parent.querySelectorAll<HTMLElement>(COMPOSER_TOOLBAR_CONTROL_SELECTOR))
+        .filter((ctrl) => !composer.contains(ctrl) && !ctrl.hasAttribute('data-gp-prompt-btn'));
+      if (externalControls.length > MAX_COMPOSER_WRAPPER_BUTTON_COUNT) break;
+      const hasCompactControl = externalControls.some((ctrl) => {
+        const ctrlRect = ctrl.getBoundingClientRect();
+        return ctrlRect.height === 0 || ctrlRect.height <= MAX_COMPOSER_TOOLBAR_CONTROL_HEIGHT;
+      });
+      if (hasCompactControl) return parent;
+    }
+
+    current = parent;
+  }
+
+  return composer;
+}
 
 export function findComposer(): HTMLElement | null {
   const composers = Array.from(document.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR))
@@ -62,7 +133,9 @@ export function isCurrentComposer(session: ComposerSession): boolean {
 export function restoreComposerFocus(session: ComposerSession): boolean {
   if (!isCurrentComposer(session)) return false;
   const { composer, textareaSelection, range } = session;
-  composer.focus({ preventScroll: true });
+  const lexicalTarget = findLexicalEditor(composer);
+  const focusTarget = lexicalTarget ?? composer;
+  focusTarget.focus({ preventScroll: true });
   if (draftOf(composer) !== session.draft) return false;
 
   if (composer instanceof HTMLTextAreaElement && textareaSelection) {
@@ -73,7 +146,7 @@ export function restoreComposerFocus(session: ComposerSession): boolean {
     const currentRange = range && composer.contains(range.commonAncestorContainer) && range.cloneRange();
     const target = currentRange || document.createRange();
     if (!currentRange) {
-      target.selectNodeContents(composer);
+      target.selectNodeContents(focusTarget);
       target.collapse(false);
     }
     selection.removeAllRanges();
@@ -137,25 +210,29 @@ function dispatchLexicalPaste(composer: HTMLElement, text: string): boolean {
 export function insertPrompt(session: ComposerSession, text: string): boolean {
   if (!restoreComposerFocus(session)) return false;
   const { composer } = session;
+  const lexicalTarget = findLexicalEditor(composer);
+  const isLexical = lexicalTarget !== null;
+  const textRoot = lexicalTarget ?? composer;
   const selection = window.getSelection();
   if (session.slash && getComposerPlainText(composer).trim() === '/') {
     if (composer instanceof HTMLTextAreaElement) {
       composer.select();
     } else if (selection) {
       const range = document.createRange();
-      range.selectNodeContents(composer);
+      range.selectNodeContents(textRoot);
       selection.removeAllRanges();
       selection.addRange(range);
     }
   }
 
-  const start = composer instanceof HTMLTextAreaElement ? composer.selectionStart : textBeforeSelection(composer);
+  const start = composer instanceof HTMLTextAreaElement
+    ? composer.selectionStart
+    : (textBeforeSelection(textRoot) ?? (textRoot !== composer ? textBeforeSelection(composer) : null));
   if (start === null) return false;
 
-  const isLexical = composer.hasAttribute('data-lexical-editor');
   // 新版 Gemini 输入框基于 Lexical：execCommand('insertText') 会吞掉换行符，走 paste 事件可同步保留多行段落。
-  const inserted = isLexical
-    ? dispatchLexicalPaste(composer, text) || document.execCommand('insertText', false, text)
+  const inserted = lexicalTarget
+    ? dispatchLexicalPaste(lexicalTarget, text) || document.execCommand('insertText', false, text)
     : document.execCommand('insertText', false, text);
   if (!inserted) return false;
 
@@ -166,7 +243,7 @@ export function insertPrompt(session: ComposerSession, text: string): boolean {
     } else {
       // execCommand 与 Lexical 段落对换行使用块节点，Range.toString() 只计入文本节点的字符。
       const insertedPrefix = text.slice(0, placeholder.index).replace(/[\r\n]/g, '');
-      selectTextAt(composer, start + insertedPrefix.length, placeholder[0]);
+      selectTextAt(textRoot, start + insertedPrefix.length, placeholder[0]);
       if (isLexical) document.dispatchEvent(new Event('selectionchange'));
     }
   }

@@ -130,7 +130,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
   }
 
   function isSparkSurface(): boolean {
-    return win.location.pathname === '/spark' || win.location.pathname.startsWith('/spark/');
+    return /^\/(?:u\/\d+\/)?spark(?:\/|$)/.test(win.location.pathname);
   }
 
   function releaseSidebarWatchers() {
@@ -331,8 +331,20 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
           if (targetEl.closest(EXTENSION_HOST_SELECTOR)) {
             continue;
           }
-          // 流式输出与对话水合在 main 区域高频增删子节点；原生告警挂在 body 外层区域，跳过 main 以免每次打开对话后扫描子树。
+          // 流式输出与对话水合在 main 区域高频增删子节点；保留 f2cdd3a 跳过子树 querySelector 扫描的优化，
+          // 仅在等待删除告警时对直接插入的 alert/snackbar 节点做 O(1) matches 检查。
           if (sidebarRoot && sidebarRoot.isConnected && targetEl.closest('main, [role="main"]')) {
+            if (
+              checkPendingAlert &&
+              mutation.addedNodes.length > 0 &&
+              Array.from(mutation.addedNodes).some(
+                (node) => node instanceof Element && !node.closest(EXTENSION_HOST_SELECTOR) && node.matches(DELETED_CHAT_ALERT_SELECTOR)
+              )
+            ) {
+              sawPendingAlert = true;
+              hasRelevantChange = true;
+              break;
+            }
             continue;
           }
         }
