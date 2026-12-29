@@ -894,3 +894,52 @@ test('live Gemini DOM shapes: chat-spark-toggle, 对话/對話, 上传和工具,
     env.cleanup();
   }
 });
+
+test('findComposerRoot skips inner inline-button wrapper to enclosing card without swallowing chat-spark-toggle or thrashing injected button', () => {
+  const env = setupComposerEnv();
+  try {
+    const main = addElement(env.dom.document.body, 'main');
+    main.setBoundingClientRect({ left: 0, top: 0, width: 1280, height: 900 });
+
+    const outerFooter = addElement(main, 'div', { class: 'footer-shell' });
+    outerFooter.setBoundingClientRect({ left: 260, top: 680, width: 740, height: 190 });
+
+    const card = addElement(outerFooter, 'div', { class: 'composer-card' });
+    card.setBoundingClientRect({ left: 280, top: 690, width: 700, height: 130 });
+
+    const editorRow = addElement(card, 'div', { class: 'editor-row' });
+    editorRow.setBoundingClientRect({ left: 292, top: 700, width: 676, height: 58 });
+    const editor = addElement(editorRow, 'div', { 'data-lexical-editor': 'true', contenteditable: 'true' });
+    editor.setBoundingClientRect({ left: 292, top: 700, width: 620, height: 58 });
+    const clearBtn = addElement(editorRow, 'button', { 'aria-label': 'Clear' });
+    clearBtn.setBoundingClientRect({ left: 924, top: 710, width: 32, height: 32 });
+
+    const toolbarRow = addElement(card, 'div', { class: 'toolbar-row' });
+    toolbarRow.style.setProperty('display', 'flex');
+    toolbarRow.style.setProperty('flex-direction', 'row');
+    toolbarRow.setBoundingClientRect({ left: 292, top: 766, width: 676, height: 42 });
+    const toolsBtn = addElement(toolbarRow, 'button', { 'aria-label': 'Tools' }, 'Tools');
+    toolsBtn.setBoundingClientRect({ left: 300, top: 769, width: 84, height: 36 });
+
+    const sparkToggle = addElement(outerFooter, 'chat-spark-toggle');
+    addElement(sparkToggle, 'button', {}, 'Chat');
+    addElement(sparkToggle, 'button', {}, 'Task');
+
+    assert.equal(findComposerRoot(asHtml(editor)), asHtml(card));
+
+    const dispose = injectPromptButton(() => {});
+    const injected = env.dom.document.getElementById('gp-prompt-btn');
+    assert.ok(injected);
+    assert.equal(injected.parentElement, toolbarRow);
+    assert.equal(injected.previousSibling, toolsBtn);
+
+    // Subsequent unrelated DOM mutation must keep the same injected button instance in place
+    const stray = addElement(main, 'div');
+    env.dom.window.dispatchEvent(new FixtureEvent('popstate'));
+    assert.equal(env.dom.document.getElementById('gp-prompt-btn'), injected);
+    stray.remove();
+    dispose();
+  } finally {
+    env.cleanup();
+  }
+});

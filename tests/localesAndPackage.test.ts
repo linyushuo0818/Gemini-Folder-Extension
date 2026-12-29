@@ -178,9 +178,8 @@ test('package-store --firefox builds sanitized AMO-ready package and rejects --g
 
     const firefoxManifest = JSON.parse(await readFile(join(firefoxOut, 'unpacked/manifest.json'), 'utf8'));
     assert.equal('key' in firefoxManifest, false, 'Firefox manifest must strip key');
-    assert.deepEqual(firefoxManifest.background, { scripts: ['background.js'] });
+    assert.deepEqual(firefoxManifest.background, { scripts: ['background.js'], type: 'module' });
     assert.equal('service_worker' in firefoxManifest.background, false);
-    assert.equal('type' in firefoxManifest.background, false);
     assert.deepEqual(firefoxManifest.browser_specific_settings?.gecko, {
       id: 'gemini-projects@linyushuo0818.github',
       strict_min_version: '142.0',

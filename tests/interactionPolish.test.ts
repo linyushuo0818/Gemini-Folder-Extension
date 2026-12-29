@@ -1158,11 +1158,16 @@ test('responseFolding supports [role="main"], uses strict /app/ IDs, and prevent
     url: 'https://gemini.google.com/library?cid=should-not-leak',
     lang: 'en'
   });
+  let storedFolds: string[] = [];
   const sendMessage = async (msg: BackgroundRequest): Promise<BackgroundResponse> => {
     if (msg.type === 'getResponseFoldingState') {
-      return { ok: true, responseFoldingEnabled: true, foldedKeys: [] };
+      return { ok: true, responseFoldingEnabled: true, foldedKeys: [...storedFolds] };
     }
-    return { ok: true, foldedKeys: [] };
+    if (msg.type === 'mergeResponseFolds') {
+      storedFolds = mergeFoldDelta(storedFolds, msg.adds, msg.deletes, msg.maxRemembered);
+      return { ok: true, foldedKeys: [...storedFolds] };
+    }
+    return { ok: true, foldedKeys: [...storedFolds] };
   };
 
   try {
@@ -1198,6 +1203,68 @@ test('responseFolding supports [role="main"], uses strict /app/ IDs, and prevent
     assert.equal(outside.getAttribute('data-gp-rf-key'), null, 'Responses outside [role="main"] must not be folded');
     assert.ok(respA.querySelector('.gp-rf-button'));
     assert.ok(respB.querySelector('.gp-rf-button'));
+  } finally {
+    disposeGeminiResponseFolding();
+    restoreDomGlobals();
+  }
+});
+
+test('responseFolding keeps duplicate-ID hash fallback stable during single-root incremental scans', async () => {
+  const dom = createDomFixture({
+    url: 'https://gemini.google.com/app/conv-dup-inc',
+    lang: 'en'
+  });
+  let storedFolds: string[] = [];
+  const sendMessage = async (msg: BackgroundRequest): Promise<BackgroundResponse> => {
+    if (msg.type === 'getResponseFoldingState') {
+      return { ok: true, responseFoldingEnabled: true, foldedKeys: [...storedFolds] };
+    }
+    if (msg.type === 'mergeResponseFolds') {
+      storedFolds = mergeFoldDelta(storedFolds, msg.adds, msg.deletes, msg.maxRemembered);
+      return { ok: true, foldedKeys: [...storedFolds] };
+    }
+    return { ok: true, foldedKeys: [...storedFolds] };
+  };
+
+  try {
+    const main = addElement(dom.body, 'main');
+    const respA = addElement(main, 'model-response', { 'data-message-id': 'dup-msg-1' });
+    const mdA = addElement(respA, 'div', { class: 'markdown' }, 'First duplicated response body '.repeat(10));
+    mdA.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 420 });
+    Object.defineProperty(mdA, 'scrollHeight', { configurable: true, get: () => 420 });
+    Object.defineProperty(mdA, 'clientHeight', { configurable: true, get: () => 420 });
+
+    const respB = addElement(main, 'model-response', { 'data-message-id': 'dup-msg-1' });
+    const mdB = addElement(respB, 'div', { class: 'markdown' }, 'Second duplicated response body '.repeat(10));
+    mdB.setBoundingClientRect({ top: 440, left: 0, width: 640, height: 420 });
+    Object.defineProperty(mdB, 'scrollHeight', { configurable: true, get: () => 420 });
+    Object.defineProperty(mdB, 'clientHeight', { configurable: true, get: () => 420 });
+
+    initGeminiResponseFolding({ minTextLength: 40, sendMessage });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const initialKeyA = respA.getAttribute('data-gp-rf-key') ?? '';
+    const initialKeyB = respB.getAttribute('data-gp-rf-key') ?? '';
+    assert.match(initialKeyA, /^conv-dup-inc::hash:[0-9a-f]+$/);
+    assert.match(initialKeyB, /^conv-dup-inc::hash:[0-9a-f]+$/);
+    assert.notEqual(initialKeyA, initialKeyB);
+
+    // Fold respA and trigger an incremental single-root mutation inside respA only
+    const foldBtn = respA.querySelector('.gp-rf-button');
+    assert.ok(foldBtn);
+    foldBtn!.click();
+    assert.equal(mdA.classList.contains('gp-rf-collapsed'), true);
+
+    const badge = addElement(respA, 'span', { class: 'meta-badge' }, 'Updated');
+    FakeMutationObserver.flush([{ type: 'childList', target: respA, addedNodes: [badge] }]);
+    await new Promise((resolve) => setTimeout(resolve, 260));
+
+    assert.equal(
+      respA.getAttribute('data-gp-rf-key'),
+      initialKeyA,
+      'Incremental scan of one duplicate-ID response must not flip back to ::id:'
+    );
+    assert.equal(mdA.classList.contains('gp-rf-collapsed'), true, 'Collapsed response must stay collapsed');
   } finally {
     disposeGeminiResponseFolding();
     restoreDomGlobals();
@@ -1265,8 +1332,12 @@ test('normalizeProjectsState strips localized trailing Pinned tokens without cor
     { raw: 'Roadmap Fixado', expectedTitle: 'Roadmap', expectedPinned: true },
     { raw: 'Roadmap Fissato', expectedTitle: 'Roadmap', expectedPinned: true },
     { raw: 'Roadmap Đã ghim…', expectedTitle: 'Roadmap', expectedPinned: true },
+    { raw: '标题 - 固定', expectedTitle: '标题', expectedPinned: true },
     { raw: 'Unpinned', expectedTitle: 'Unpinned', expectedPinned: false },
-    { raw: 'CSS 固定布局', expectedTitle: 'CSS 固定布局', expectedPinned: false }
+    { raw: 'CSS 固定布局', expectedTitle: 'CSS 固定布局', expectedPinned: false },
+    { raw: '表头固定', expectedTitle: '表头固定', expectedPinned: false },
+    { raw: 'CSS 定位固定', expectedTitle: 'CSS 定位固定', expectedPinned: false },
+    { raw: '가격고정', expectedTitle: '가격고정', expectedPinned: false }
   ];
 
   const chatIndex = Object.fromEntries(

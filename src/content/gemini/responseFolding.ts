@@ -101,6 +101,7 @@ interface RuntimeState {
   persistTail: Promise<void>;
   pendingRoots: Set<HTMLElement> | null;
   observedRoots: Set<HTMLElement>;
+  idKeyByRoot: Map<HTMLElement, string>;
   contentByRoot: WeakMap<HTMLElement, HTMLElement>;
   observer: MutationObserver | null;
   stopThemeObserver: (() => void) | null;
@@ -130,6 +131,7 @@ const runtime: RuntimeState = {
   persistTail: Promise.resolve(),
   pendingRoots: null,
   observedRoots: new Set<HTMLElement>(),
+  idKeyByRoot: new Map<HTMLElement, string>(),
   contentByRoot: new WeakMap<HTMLElement, HTMLElement>(),
   observer: null,
   stopThemeObserver: null,
@@ -212,6 +214,7 @@ export function disposeGeminiResponseFolding(): void {
   runtime.foldState.clear();
   runtime.pendingAdds.clear();
   runtime.pendingDeletes.clear();
+  runtime.idKeyByRoot.clear();
   runtime.initialized = false;
   runtime.desiredEnabled = null;
   runtime.tripped = false;
@@ -417,6 +420,7 @@ function renderResponseFolding(): void {
     if (!seenRoots.has(root) && runtime.observedRoots.has(root)) {
       clearRootUi(root);
       runtime.observedRoots.delete(root);
+      runtime.idKeyByRoot.delete(root);
       runtime.contentByRoot.delete(root);
     }
   }
@@ -430,42 +434,75 @@ function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[
   const candidates: ResponseCandidate[] = [];
   const rawConversationId = extractAppConversationId(window.location.href, window.location.origin);
   const conversationId = isSafeId(rawConversationId) ? rawConversationId : 'gemini-home';
+  if (changed === null) {
+    runtime.idKeyByRoot.clear();
+  } else {
+    for (const trackedRoot of Array.from(runtime.idKeyByRoot.keys())) {
+      if (!main.contains(trackedRoot)) {
+        runtime.idKeyByRoot.delete(trackedRoot);
+      }
+    }
+  }
   for (const root of changed ?? main.querySelectorAll<HTMLElement>(RESPONSE_ROOT_SELECTOR)) {
     if (!main.contains(root) || root.parentElement?.closest(RESPONSE_ROOT_SELECTOR)) continue;
     if (!isUsableNode(root)) {
+      runtime.idKeyByRoot.delete(root);
       continue;
     }
     if (isUserContent(root)) {
+      runtime.idKeyByRoot.delete(root);
       continue;
     }
 
     const picked = pickBestContentNode(root);
     if (!picked) {
+      runtime.idKeyByRoot.delete(root);
       continue;
     }
 
     const stableKey = deriveStableResponseKey(root, picked.node, picked.text, main);
     if (!stableKey) {
+      runtime.idKeyByRoot.delete(root);
       continue;
+    }
+
+    const fullKey = `${conversationId}::${stableKey}`;
+    if (stableKey.startsWith('id:')) {
+      runtime.idKeyByRoot.set(root, fullKey);
+    } else {
+      runtime.idKeyByRoot.delete(root);
     }
 
     candidates.push({
       root,
       content: picked.node,
       text: picked.text,
-      key: `${conversationId}::${stableKey}`
+      key: fullKey
     });
   }
 
-  // 若多个回复根仍解析出相同 id 键，回退到内容哈希避免碰撞。
+  // 基于当前对话全部已追踪回复根统计重复 id 键，保证增量扫描与全量扫描的碰撞回退结果一致。
   const keyCounts = new Map<string, number>();
-  for (const candidate of candidates) {
-    keyCounts.set(candidate.key, (keyCounts.get(candidate.key) ?? 0) + 1);
+  for (const idKey of runtime.idKeyByRoot.values()) {
+    keyCounts.set(idKey, (keyCounts.get(idKey) ?? 0) + 1);
   }
+  let needsFullCollisionRescan = false;
   for (const candidate of candidates) {
     if ((keyCounts.get(candidate.key) ?? 0) > 1 && candidate.key.includes('::id:')) {
+      const collidingIdKey = candidate.key;
       candidate.key = `${conversationId}::${hashContentKey(candidate.text)}`;
+      if (changed !== null && !needsFullCollisionRescan) {
+        for (const [trackedRoot, trackedKey] of runtime.idKeyByRoot.entries()) {
+          if (trackedRoot !== candidate.root && trackedKey === collidingIdKey && trackedRoot.getAttribute(ROOT_KEY_ATTR) === collidingIdKey) {
+            needsFullCollisionRescan = true;
+            break;
+          }
+        }
+      }
     }
+  }
+  if (needsFullCollisionRescan) {
+    scheduleScan(0);
   }
 
   return candidates;
@@ -957,6 +994,7 @@ function stopRuntime(): void {
     storageOnChanged.removeListener(runtime.storageChangeListener);
     runtime.storageChangeListener = null;
   }
+  runtime.idKeyByRoot.clear();
 }
 
 function removeInjectedUi(): void {

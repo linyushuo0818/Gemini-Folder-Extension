@@ -192,7 +192,9 @@ let observer: MutationObserver | null = null;
 let buttonSizeObserver: ResizeObserver | null = null;
 let navController: AbortController | null = null;
 let currentButton: HTMLElement | null = null;
+let currentComposer: HTMLElement | null = null;
 let currentComposerRoot: HTMLElement | null = null;
+let currentButtonContainer: HTMLElement | null = null;
 let onClickHandler: (() => void) | null = null;
 let injectTimer: number | null = null;
 const INJECT_THROTTLE_MS = 160;
@@ -555,7 +557,9 @@ export function disposePromptButton(): void {
     navController = null;
     currentButton?.remove();
     currentButton = null;
+    currentComposer = null;
     currentComposerRoot = null;
+    currentButtonContainer = null;
     onClickHandler = null;
     document.getElementById('gp-prompt-button-style')?.remove();
 }
@@ -577,6 +581,7 @@ function startObserver() {
                 target === currentButton && !contentRect.width && !contentRect.height
             )) {
                 currentComposerRoot = null;
+                currentButtonContainer = null;
                 scheduleTryInject();
             }
         });
@@ -584,8 +589,9 @@ function startObserver() {
     observer = new MutationObserver((mutations) => {
         if (
             currentButton?.isConnected &&
-            currentComposerRoot?.isConnected &&
-            currentComposerRoot.contains(currentButton)
+            currentComposer?.isConnected &&
+            currentButtonContainer?.isConnected &&
+            currentButtonContainer.contains(currentButton)
         ) {
             return;
         }
@@ -607,18 +613,25 @@ function startObserver() {
 function tryInject() {
     const composer = findComposer();
     if (!composer) {
+        currentComposer = null;
         currentComposerRoot = null;
+        currentButtonContainer = null;
         return;
     }
     const root = findComposerRoot(composer);
     let hiddenReusableButton: HTMLElement | null = null;
     if (currentButton && document.body.contains(currentButton)) {
+        const sameComposerSiblingHost =
+            currentComposer === composer &&
+            Boolean(currentButtonContainer?.isConnected && currentButtonContainer.contains(currentButton)) &&
+            isNearComposer(currentButton, composer);
         const inValidRoot =
-            root.contains(currentButton) &&
+            (root.contains(currentButton) || sameComposerSiblingHost) &&
             !currentButton.closest('chat-spark-toggle, gem-segmented-button-row, gem-segmented-button, gem-segmented-button-group, [role="tablist"]');
         if (inValidRoot) {
             const buttonRect = currentButton.getBoundingClientRect();
             if (buttonRect.width > 0 && buttonRect.height > 0) {
+                currentComposer = composer;
                 currentComposerRoot = root;
                 return;
             }
@@ -629,7 +642,9 @@ function tryInject() {
             buttonSizeObserver?.disconnect();
             currentButton.remove();
             currentButton = null;
+            currentComposer = null;
             currentComposerRoot = null;
+            currentButtonContainer = null;
         }
     }
 
@@ -654,11 +669,15 @@ function tryInject() {
         buttonSizeObserver?.disconnect();
         hiddenReusableButton.remove();
         currentButton = null;
+        currentComposer = null;
         currentComposerRoot = null;
+        currentButtonContainer = null;
     }
 
     createAndInjectButton(targetContainer, insertion.sibling, anchorButton);
+    currentComposer = composer;
     currentComposerRoot = root;
+    currentButtonContainer = targetContainer;
 }
 
 function createAndInjectButton(container: HTMLElement, sibling: Element, anchorButton: HTMLElement) {

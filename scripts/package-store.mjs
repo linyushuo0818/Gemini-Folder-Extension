@@ -138,7 +138,10 @@ for (const file of files) {
         }
         outputManifest = {
           ...storeManifest,
-          background: { scripts: backgroundScripts },
+          background: {
+            scripts: backgroundScripts,
+            ...(manifest.background?.type ? { type: manifest.background.type } : {})
+          },
           browser_specific_settings: {
             ...storeManifest.browser_specific_settings,
             gecko: {

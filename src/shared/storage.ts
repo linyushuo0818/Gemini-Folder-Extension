@@ -49,11 +49,12 @@ export function createEmptyState(): StoredState {
   };
 }
 
-const PINNED_LATIN_TOKENS = 'pinned|angeheftet|épinglé|fijado|fixado|fissato|đã\\s+ghim';
-const PINNED_CJK_TOKENS = '已置顶|置顶|已置頂|置頂|固定|고정';
+// 拉丁词与易作中文/韩文正常词尾的 固定/고정 要求前置空白或分隔符，避免误截断“表头固定”等标题。
+const PINNED_SEPARATED_TOKENS = 'pinned|angeheftet|épinglé|fijado|fixado|fissato|đã\\s+ghim|固定|고정';
+const PINNED_UNSEPARATED_CJK_TOKENS = '已置顶|置顶|已置頂|置頂';
 
 export const TRAILING_PINNED_TITLE_PATTERN = new RegExp(
-  `(?:(?:^|\\s*(?:[-–—|·•]\\s*|\\s+))(?:${PINNED_LATIN_TOKENS})|\\s*(?:[-–—|·•]?\\s*)(?:${PINNED_CJK_TOKENS}))(?:\\.{3}|…)?\\s*$`,
+  `(?:(?:^|\\s*(?:[-–—|·•]\\s*|\\s+))(?:${PINNED_SEPARATED_TOKENS})|\\s*(?:[-–—|·•]?\\s*)(?:${PINNED_UNSEPARATED_CJK_TOKENS}))(?:\\.{3}|…)?\\s*$`,
   'i'
 );
 

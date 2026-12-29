@@ -13,7 +13,7 @@ const LEXICAL_EDITOR_SELECTOR = '[data-lexical-editor="true"]';
 const COMPOSER_ROOT_SELECTOR = 'input-area-v2, [data-node-type="input-area"], .input-area, form';
 const COMPOSER_TOOLBAR_CONTROL_SELECTOR = 'button, [role="button"], [mat-icon-button], [mat-button]';
 const COMPOSER_LAYOUT_BOUNDARY_SELECTOR =
-  'model-response, user-query, [data-message-author-role], article.markdown, nav, aside, bard-sidenav, [role="navigation"], [role="complementary"], main, [role="main"]';
+  'model-response, user-query, [data-message-author-role], article.markdown, chat-spark-toggle, nav, aside, bard-sidenav, [role="navigation"], [role="complementary"], main, [role="main"]';
 const MAX_COMPOSER_ROOT_DEPTH = 5;
 const MAX_COMPOSER_WRAPPER_HEIGHT_DELTA = 180;
 const MAX_COMPOSER_WRAPPER_HEIGHT_FALLBACK = 480;
@@ -54,8 +54,10 @@ export function findComposerRoot(composer: HTMLElement): HTMLElement {
     ? Math.min(heightLimitBase, Math.max(260, Math.floor(viewportHeight * 0.65)))
     : heightLimitBase;
 
-  // Base UI may render the composer card and toolbar row without <form>; walk up a bounded depth safely.
+  // Base UI 可能无 <form> 且输入行内带内联按钮；在有界深度内选覆盖更多工具栏控件的最紧凑卡片容器。
   let current: HTMLElement | null = composer;
+  let bestRoot: HTMLElement | null = null;
+  let bestControlCount = 0;
   for (let depth = 0; depth < MAX_COMPOSER_ROOT_DEPTH; depth += 1) {
     const parent: HTMLElement | null = current?.parentElement ?? null;
     if (!parent || isForbiddenComposerRoot(parent)) break;
@@ -73,13 +75,16 @@ export function findComposerRoot(composer: HTMLElement): HTMLElement {
         const ctrlRect = ctrl.getBoundingClientRect();
         return ctrlRect.height === 0 || ctrlRect.height <= MAX_COMPOSER_TOOLBAR_CONTROL_HEIGHT;
       });
-      if (hasCompactControl) return parent;
+      if (hasCompactControl && externalControls.length > bestControlCount) {
+        bestRoot = parent;
+        bestControlCount = externalControls.length;
+      }
     }
 
     current = parent;
   }
 
-  return composer;
+  return bestRoot ?? composer;
 }
 
 export function findComposer(): HTMLElement | null {

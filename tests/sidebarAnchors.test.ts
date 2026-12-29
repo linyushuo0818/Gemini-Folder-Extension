@@ -749,3 +749,32 @@ test('gem-icon, ligature span, [role="button"] kebabs, and shipped locale action
     assert.equal(isDeleteConfirmButtonDescriptor({ text: cancelText }), false, `Expected cancel reject for "${cancelText}"`);
   }
 });
+
+test('findChatsListContainer spans both Pinned and All sections when sidebar splits them into sibling lists', () => {
+  const body = createDocument('en');
+  const sidebar = addElement(body, 'bard-sidenav');
+  const scroller = addElement(sidebar, 'div', { class: 'history-scroller' });
+
+  const pinnedSection = addElement(scroller, 'section', { class: 'pinned-section' });
+  const pinnedHeading = addElement(pinnedSection, 'h2', {}, 'Pinned');
+  const pinnedList = addElement(pinnedSection, 'div', { class: 'pinned-list' });
+  const pinnedRow = addElement(pinnedList, 'div', { 'data-test-id': 'conversation' });
+  const pinnedLink = addElement(pinnedRow, 'a', { href: '/app/pinned-chat-1' }, 'Pinned Chat');
+
+  const allSection = addElement(scroller, 'section', { class: 'all-section' });
+  addElement(allSection, 'h2', {}, 'All');
+  const allList = addElement(allSection, 'div', { class: 'all-list' });
+  const chatRow1 = addElement(allList, 'div', { 'data-test-id': 'conversation' });
+  const chatLink1 = addElement(chatRow1, 'a', { href: '/app/recent-chat-1' }, 'Recent Chat 1');
+  const chatRow2 = addElement(allList, 'div', { 'data-test-id': 'conversation' });
+  const chatLink2 = addElement(chatRow2, 'a', { href: '/app/recent-chat-2' }, 'Recent Chat 2');
+
+  const foundSection = findChatsSection(sidebar as unknown as HTMLElement);
+  assert.equal(foundSection, pinnedHeading);
+
+  const listContainer = findChatsListContainer(foundSection, sidebar as unknown as HTMLElement);
+  assert.equal(listContainer, scroller);
+  assert.equal(listContainer?.contains(pinnedLink as unknown as Node), true);
+  assert.equal(listContainer?.contains(chatLink1 as unknown as Node), true);
+  assert.equal(listContainer?.contains(chatLink2 as unknown as Node), true);
+});

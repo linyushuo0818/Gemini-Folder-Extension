@@ -368,14 +368,19 @@ export function findChatsListContainer(
   if (!boundary || !boundary.contains(chatsHeader)) {
     return null;
   }
-  if (hasConversationLinks(chatsHeader)) {
+  // 当侧栏将“已置顶”与“全部/最近”拆成多个同级列表时，避免只锁定单个子列表而漏掉其余对话。
+  const totalSidebarLinks = countConversationLinks(boundary);
+  const coversAllSidebarLinks = (el: HTMLElement) =>
+    totalSidebarLinks > 0 ? countConversationLinks(el) >= totalSidebarLinks : hasConversationLinks(el);
+
+  if (coversAllSidebarLinks(chatsHeader)) {
     return chatsHeader;
   }
 
   if (chatsHeader !== boundary) {
     let sibling = chatsHeader.nextElementSibling as HTMLElement | null;
     while (sibling) {
-      if (hasConversationLinks(sibling)) {
+      if (coversAllSidebarLinks(sibling)) {
         return sibling;
       }
       sibling = sibling.nextElementSibling as HTMLElement | null;
@@ -386,11 +391,11 @@ export function findChatsListContainer(
       const children = Array.from(parent.children) as HTMLElement[];
       const headerIndex = children.indexOf(chatsHeader);
       const afterHeader = headerIndex >= 0 ? children.slice(headerIndex + 1) : children;
-      const siblingList = afterHeader.find((child) => hasConversationLinks(child));
+      const siblingList = afterHeader.find((child) => coversAllSidebarLinks(child));
       if (siblingList) {
         return siblingList;
       }
-      if (hasConversationLinks(parent)) {
+      if (coversAllSidebarLinks(parent)) {
         return parent;
       }
       if (parent === boundary) {
