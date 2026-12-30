@@ -17,6 +17,7 @@ export type ProjectsBackgroundRequest = Extract<
       | 'getState'
       | 'upsertProject'
       | 'setProjectPinned'
+      | 'reorderProjects'
       | 'deleteProject'
       | 'moveChat'
       | 'upsertChatRefs'
@@ -51,6 +52,79 @@ function buildDeleteProjectState(state: StoredState, projectId: string): StoredS
     chatIndex[key] = chat.projectId === projectId ? { ...chat, projectId: null } : chat;
   }
   return { ...state, projects, chatIndex };
+}
+
+function reorderProjectGroup(
+  currentGroup: Project[],
+  requestedIds: string[],
+  seen: Set<string>,
+  now: number
+): { projects: Project[]; changed: boolean } {
+  const groupById = new Map(currentGroup.map((project) => [project.id, project]));
+  const ordered: Project[] = [];
+  for (const id of requestedIds) {
+    const project = groupById.get(id);
+    if (project) ordered.push(project);
+  }
+  for (const project of currentGroup) {
+    if (!seen.has(project.id)) ordered.push(project);
+  }
+
+  const orderUnchanged = ordered.every((project, index) => project.id === currentGroup[index].id);
+  const strictlyAscending = ordered.every(
+    (project, index) => index === 0 || ordered[index - 1].sortIndex < project.sortIndex
+  );
+  if (orderUnchanged && strictlyAscending) {
+    return { projects: ordered, changed: false };
+  }
+
+  let changed = false;
+  const projects = ordered.map((project, index) => {
+    if (project.sortIndex === index) return project;
+    changed = true;
+    return {
+      ...project,
+      sortIndex: index,
+      updatedAt: Math.max(now, project.updatedAt + 1)
+    };
+  });
+  return { projects, changed };
+}
+
+function buildReorderProjectsState(
+  state: StoredState,
+  orderedIds: string[],
+  now: number
+): { nextState: StoredState; changed: boolean } {
+  const existingIds = new Set(state.projects.map((project) => project.id));
+  const requestedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    if (typeof id !== 'string' || !existingIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    requestedIds.push(id);
+  }
+
+  // 保持置顶与普通分组边界，避免重排跨组或丢失未出现在请求列表中的项目。
+  const currentPinned = state.projects
+    .filter((project) => project.isPinned === true)
+    .sort((a, b) => a.sortIndex - b.sortIndex);
+  const currentUnpinned = state.projects
+    .filter((project) => project.isPinned !== true)
+    .sort((a, b) => a.sortIndex - b.sortIndex);
+
+  const pinned = reorderProjectGroup(currentPinned, requestedIds, seen, now);
+  const unpinned = reorderProjectGroup(currentUnpinned, requestedIds, seen, now);
+  const changed = pinned.changed || unpinned.changed;
+  if (!changed) return { nextState: state, changed: false };
+
+  return {
+    nextState: {
+      ...state,
+      projects: [...pinned.projects, ...unpinned.projects]
+    },
+    changed: true
+  };
 }
 
 function mergeNativeMetadata(existing: ChatRef | undefined, chat: NativeChatMetadata, now: number): ChatRef {
@@ -144,6 +218,16 @@ export async function handleProjectsRequest(
         });
         ctx.cloudSync.scheduleImmediatePush();
         return { ok: true, state: nextState };
+      }
+      case 'reorderProjects': {
+        if (!Array.isArray(message.orderedIds)) {
+          return { ok: false, error: 'Invalid project order.' };
+        }
+        const { nextState, changed } = buildReorderProjectsState(state, message.orderedIds, ctx.clockNow());
+        if (!changed) return { ok: true, state };
+        const committed = await ctx.commitState(nextState);
+        ctx.cloudSync.scheduleImmediatePush();
+        return { ok: true, state: committed };
       }
       case 'deleteProject': {
         const target = state.projects.find((item) => item.id === message.projectId);

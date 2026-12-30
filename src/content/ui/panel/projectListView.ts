@@ -209,14 +209,14 @@ function renderProjectRow(row: ProjectRow): string {
   const projectAriaLabel = hasUnread ? `${project.name} (Unread)` : project.name;
   return `
     <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}${hasUnread ? ' has-unread' : ''}"${hasUnread ? ' data-gp-unread="true"' : ''} data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(projectAriaLabel)}" aria-expanded="${isExpanded}">
+      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}${hasUnread ? ' has-unread' : ''}"${hasUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(projectAriaLabel)}" aria-expanded="${isExpanded}">
         <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
         <span class="gp-label">${escapeHtml(project.name)}</span>
         ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
-          <button class="gp-row-action gp-new-chat" type="button" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
-          <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
+          <button class="gp-row-action gp-new-chat" type="button" draggable="false" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
+          <button class="gp-kebab" draggable="false" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
         </span>
       </div>
       <div class="gp-project-collapse ${isExpanded ? '' : 'collapsed'}" ${isExpanded ? '' : 'inert'}>

@@ -23,6 +23,7 @@ import {
 import {
   type PendingChatMoveOverlay,
   type PendingPinOverlay,
+  type PendingProjectOrderOverlay,
   projectOptimisticState
 } from '../optimisticState';
 import * as prompts from '../prompts';
@@ -112,6 +113,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let storageSyncSeq = 0;
   let optimisticSeq = 0;
   const pendingProjectPins = new Map<string, PendingPinOverlay>();
+  let pendingProjectOrder: PendingProjectOrderOverlay | null = null;
   const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
   let reviewPromptTimer: number | null = null;
   let reviewPromptCheckedInSession = false;
@@ -151,7 +153,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       committedProjects,
       committedChatIndex,
       pendingProjectPins,
-      pendingChatMoves
+      pendingChatMoves,
+      pendingProjectOrder
     );
     state.projects = projected.projects;
     state.chatIndex = projected.chatIndex;
@@ -373,6 +376,31 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     } finally {
       if (pendingProjectPins.get(projectId)?.token === token) {
         pendingProjectPins.delete(projectId);
+      }
+      if (!disposed) {
+        reprojectState();
+        sidebarLifecycle.getPanel()?.render(state);
+      }
+    }
+  }
+
+  async function handleReorderProjects(orderedIds: string[]) {
+    const token = ++optimisticSeq;
+    const beforeStorageSeq = storageSyncSeq;
+    pendingProjectOrder = { token, orderedIds: [...orderedIds] };
+    reprojectState();
+    sidebarLifecycle.getPanel()?.render(state);
+
+    try {
+      const response = await sendMessage({ type: 'reorderProjects', orderedIds });
+      if (!response.ok) throw new Error(response.error);
+      if (!disposed && response.state && storageSyncSeq === beforeStorageSeq) {
+        committedProjects = response.state.projects;
+        committedChatIndex = new Map(Object.entries(response.state.chatIndex));
+      }
+    } finally {
+      if (pendingProjectOrder?.token === token) {
+        pendingProjectOrder = null;
       }
       if (!disposed) {
         reprojectState();
@@ -625,6 +653,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       onToggleProjectPin: handleToggleProjectPin,
       onToggleProjectExpand: handleToggleProjectExpand,
       onDeleteProject: handleDeleteProject,
+      onReorderProjects: handleReorderProjects,
       onNewChatInProject: (projectId) => newChatCoordinator.handleNewChatInProject(projectId),
       onCancelPendingNewChat: () => newChatCoordinator.clearPendingNewChat()
     },
@@ -797,6 +826,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
 
     pendingProjectPins.clear();
+    pendingProjectOrder = null;
     pendingChatMoves.clear();
     doc.getElementById(NATIVE_HIDE_STYLE_ID)?.remove();
     doc.getElementById('gp-review-prompt-host')?.remove();

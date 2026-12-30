@@ -92,6 +92,7 @@ export type BackgroundRequest =
   | { type: 'getState' }
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
+  | { type: 'reorderProjects'; orderedIds: string[] }
   | { type: 'deleteProject'; projectId: string }
   | {
       type: 'moveChat';

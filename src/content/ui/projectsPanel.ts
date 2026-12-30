@@ -2,7 +2,14 @@ import { exportAllData, triggerImport } from '../../shared/backup';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
 import type { Project, RuntimeState } from '../../shared/types';
 import { findSidebarNativeChatLink, navigateToNativeConversation } from '../dom/chatDom';
-import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
+import {
+  clearActiveDraggedChat,
+  clearActiveDraggedProject,
+  getActiveDraggedChat,
+  getActiveDraggedProject,
+  setActiveDraggedChat,
+  setActiveDraggedProject
+} from '../dom/dragState';
 import type { NativeChatAction } from '../dom/nativeChatActions';
 import { installMotionStyles, isKeyboardInput } from './motion';
 import { createChatMenu } from './panel/chatMenu';
@@ -26,6 +33,7 @@ import { createProjectModal, type ProjectModalCreateOptions } from './panel/proj
 import { createSectionMenu, getSectionMenuBounds, getSyncWarningTitle } from './panel/sectionMenu';
 import { createToast, type ToastAction } from './panel/toast';
 import { bindProjectIconMotion } from './projectIconMotion';
+import { computeReorderedProjectIds } from './projectList';
 import { getOpenReviewPromptCardHeight } from './reviewPromptCard';
 import { observeGeminiTheme } from './theme';
 
@@ -45,6 +53,7 @@ export interface ProjectsPanelProjectActions {
   onToggleProjectPin: (projectId: string, isPinned: boolean) => Promise<void>;
   onToggleProjectExpand: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
+  onReorderProjects?: (orderedIds: string[]) => Promise<void>;
   onNewChatInProject?: (projectId: string) => void;
   onCancelPendingNewChat?: () => void;
 }
@@ -117,6 +126,7 @@ function resolvePanelDelegates(options: ProjectsPanelOptions): GroupedProjectsPa
       onToggleProjectPin: options.onToggleProjectPin,
       onToggleProjectExpand: options.onToggleProjectExpand,
       onDeleteProject: options.onDeleteProject,
+      onReorderProjects: options.onReorderProjects,
       onNewChatInProject: options.onNewChatInProject,
       onCancelPendingNewChat: options.onCancelPendingNewChat
     },
@@ -144,6 +154,13 @@ function resolvePanelDelegates(options: ProjectsPanelOptions): GroupedProjectsPa
 }
 
 const DRAG_EXPAND_DELAY_MS = 450;
+export const PROJECT_DRAG_MIME = 'application/x-gemini-project-id';
+
+function getProjectDropPlacement(projectEl: HTMLElement, clientY: number): 'before' | 'after' {
+  const rowEl = projectEl.querySelector<HTMLElement>('.gp-project-row') ?? projectEl;
+  const rect = rowEl.getBoundingClientRect();
+  return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+}
 
 export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   const {
@@ -175,6 +192,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   let currentSyncStatus: CloudSyncStatus = syncActions.getSyncStatus?.() ?? createDefaultSyncStatus();
   let dragExpandTimer: number | null = null;
   let dragExpandProjectId: string | null = null;
+  let activeProjectDrop: { projectId: string; placement: 'before' | 'after' } | null = null;
 
   const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
   const isResponseFoldingEnabled = () => preferenceActions.getResponseFoldingEnabled();
@@ -284,9 +302,31 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     panelRoot.querySelectorAll('.gp-drop-target').forEach((node) => node.classList.remove('gp-drop-target'));
   }
 
+  function clearProjectDropIndicator() {
+    activeProjectDrop = null;
+    panelRoot
+      .querySelectorAll('.gp-project-drop-before, .gp-project-drop-after')
+      .forEach((node) => node.classList.remove('gp-project-drop-before', 'gp-project-drop-after'));
+  }
+
+  function setProjectDropIndicator(projectEl: HTMLElement, projectId: string, placement: 'before' | 'after') {
+    const nextClass = placement === 'before' ? 'gp-project-drop-before' : 'gp-project-drop-after';
+    if (
+      activeProjectDrop?.projectId === projectId &&
+      activeProjectDrop.placement === placement &&
+      projectEl.classList.contains(nextClass)
+    ) {
+      return;
+    }
+    clearProjectDropIndicator();
+    projectEl.classList.add(nextClass);
+    activeProjectDrop = { projectId, placement };
+  }
+
   function clearDragFeedback() {
     clearDragExpandTimer();
     clearDropTargets();
+    clearProjectDropIndicator();
     panelRoot.querySelectorAll('.gp-dragging').forEach((node) => node.classList.remove('gp-dragging'));
   }
 
@@ -569,20 +609,74 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     panelRoot.addEventListener('dragstart', (event) => {
       const target = event.target as HTMLElement | null;
       const chatRow = target?.closest<HTMLElement>('[data-gp-chat-id]');
-      if (!chatRow || chatRow.hasAttribute('data-gp-chat-exiting') || target?.closest('[data-gp-action="chat-menu"]')) return;
-      const conversationId = chatRow.dataset.gpChatId;
-      const sourceProjectId = chatRow.dataset.gpProjectId || null;
-      if (!conversationId) return;
+      if (chatRow) {
+        if (chatRow.hasAttribute('data-gp-chat-exiting') || target?.closest('[data-gp-action="chat-menu"]')) return;
+        const conversationId = chatRow.dataset.gpChatId;
+        const sourceProjectId = chatRow.dataset.gpProjectId || null;
+        if (!conversationId) return;
 
-      setActiveDraggedChat({ conversationId, sourceProjectId });
-      chatRow.classList.add('gp-dragging');
+        clearProjectDropIndicator();
+        setActiveDraggedChat({ conversationId, sourceProjectId });
+        chatRow.classList.add('gp-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.setData('application/x-gemini-chat-id', conversationId);
+          event.dataTransfer.effectAllowed = 'move';
+        }
+        return;
+      }
+
+      const projectRow = target?.closest<HTMLElement>('.gp-project-row');
+      if (!projectRow) return;
+      if (target?.closest('button, [data-gp-action="new-chat-in-project"], [data-gp-action="project-menu"]')) {
+        event.preventDefault();
+        return;
+      }
+      const projectId = projectRow.closest<HTMLElement>('.gp-project')?.dataset.gpProjectId;
+      const project = projectId ? currentState?.projects.find((item) => item.id === projectId) : undefined;
+      if (!projectId || !project) return;
+
+      clearDragExpandTimer();
+      clearDropTargets();
+      clearProjectDropIndicator();
+      projectMenu.close();
+      sectionMenu.close();
+      chatMenu.close();
+      newChatTooltip.hide();
+      setActiveDraggedProject({ projectId, isPinned: project.isPinned === true });
+      projectRow.classList.add('gp-dragging');
       if (event.dataTransfer) {
-        event.dataTransfer.setData('application/x-gemini-chat-id', conversationId);
+        event.dataTransfer.setData(PROJECT_DRAG_MIME, projectId);
         event.dataTransfer.effectAllowed = 'move';
       }
     }, { signal });
 
     panelRoot.addEventListener('dragover', (event) => {
+      const draggedProject = getActiveDraggedProject();
+      if (draggedProject) {
+        const target = event.target as HTMLElement | null;
+        const projectEl = target?.closest<HTMLElement>('.gp-project');
+        const targetProjectId = projectEl?.dataset.gpProjectId;
+        if (!projectEl || !targetProjectId || !currentState) {
+          clearProjectDropIndicator();
+          return;
+        }
+        const placement = getProjectDropPlacement(projectEl, event.clientY);
+        const orderedIds = computeReorderedProjectIds(
+          currentState.projects,
+          draggedProject.projectId,
+          targetProjectId,
+          placement
+        );
+        if (!orderedIds) {
+          clearProjectDropIndicator();
+          return;
+        }
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        setProjectDropIndicator(projectEl, targetProjectId, placement);
+        return;
+      }
+
       const dragged = getActiveDraggedChat();
       if (!dragged) return;
       const target = event.target as HTMLElement | null;
@@ -608,6 +702,17 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       const target = event.target as HTMLElement | null;
       const projectEl = target?.closest<HTMLElement>('.gp-project');
       const related = event.relatedTarget as Node | null;
+      if (getActiveDraggedProject()) {
+        if (!projectEl || !related || !projectEl.contains(related)) {
+          if (projectEl && activeProjectDrop?.projectId === projectEl.dataset.gpProjectId) {
+            clearProjectDropIndicator();
+          } else {
+            projectEl?.classList.remove('gp-project-drop-before', 'gp-project-drop-after');
+          }
+        }
+        return;
+      }
+
       if (!projectEl || !related || !projectEl.contains(related)) {
         if (projectEl?.dataset.gpProjectId === dragExpandProjectId) {
           clearDragExpandTimer();
@@ -617,6 +722,44 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     }, { signal });
 
     panelRoot.addEventListener('drop', (event) => {
+      const draggedProject = getActiveDraggedProject();
+      if (draggedProject) {
+        const target = event.target as HTMLElement | null;
+        const projectEl = target?.closest<HTMLElement>('.gp-project');
+        const targetProjectId = projectEl?.dataset.gpProjectId;
+        let placement: 'before' | 'after' | null = null;
+        if (projectEl && targetProjectId) {
+          const rowEl = projectEl.querySelector<HTMLElement>('.gp-project-row') ?? projectEl;
+          const rowRect = rowEl.getBoundingClientRect();
+          // 合成测试事件省略 clientY（默认 0）时，复用最近一次有效 dragover 记录的落点方向。
+          placement =
+            event.clientY === 0 &&
+            rowRect.top > 0 &&
+            activeProjectDrop?.projectId === targetProjectId
+              ? activeProjectDrop.placement
+              : getProjectDropPlacement(projectEl, event.clientY);
+        }
+        const orderedIds =
+          currentState && targetProjectId && placement
+            ? computeReorderedProjectIds(
+                currentState.projects,
+                draggedProject.projectId,
+                targetProjectId,
+                placement
+              )
+            : null;
+        clearDragFeedback();
+        clearActiveDraggedProject();
+        if (!orderedIds) return;
+
+        event.preventDefault();
+        void projectActions.onReorderProjects?.(orderedIds)?.catch((error) => {
+          console.warn('[Gemini Projects] Could not reorder projects', error);
+          showToast('Could not reorder projects. Please try again.');
+        });
+        return;
+      }
+
       const dragged = getActiveDraggedChat();
       clearDragFeedback();
       if (!dragged) return;
@@ -638,6 +781,12 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       }
       void chatActions.onMoveChatToProject(dragged.conversationId, targetProjectId).catch(showMoveError);
     }, { signal });
+
+    panelRoot.addEventListener('dragend', () => {
+      clearDragFeedback();
+      clearActiveDraggedProject();
+      clearActiveDraggedChat();
+    }, { signal });
   }
 
   installPanelEvents();
@@ -653,6 +802,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
 
   function destroy() {
     clearDragFeedback();
+    clearActiveDraggedProject();
     closeAllOverlays();
     listView.dispose();
     if (!sharedOverlayWidgets) {
