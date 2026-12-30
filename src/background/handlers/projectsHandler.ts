@@ -112,7 +112,8 @@ export async function handleProjectsRequest(
     return { ok: true, state: await ctx.runSerialized(() => ctx.loadLocalState()) };
   }
 
-  return ctx.runSerialized<BackgroundResponse>(async () => {
+  let shouldCountReviewAction = false;
+  const response = await ctx.runSerialized<BackgroundResponse>(async () => {
     const state = await ctx.loadLocalState();
     switch (message.type) {
       case 'upsertProject': {
@@ -126,7 +127,7 @@ export async function handleProjectsRequest(
         const baseNow = existingProject ? Math.max(ctx.clockNow(), existingProject.updatedAt + 1) : ctx.clockNow();
         const updatedAt = await ctx.cloudSync.recordProjectAlive(message.project.id, baseNow);
         const nextState = await ctx.commitState(buildUpsertProjectState(state, message.project, updatedAt));
-        if (!message.editing) await ctx.incrementReviewCoreAction();
+        if (!message.editing) shouldCountReviewAction = true;
         ctx.cloudSync.scheduleImmediatePush();
         return { ok: true, state: nextState };
       }
@@ -194,7 +195,7 @@ export async function handleProjectsRequest(
             [conversationId]: { ...chat, projectId, updatedAt }
           }
         });
-        if (projectId !== null) await ctx.incrementReviewCoreAction();
+        if (projectId !== null) shouldCountReviewAction = true;
         ctx.cloudSync.scheduleImmediatePush();
         return { ok: true, state: nextState };
       }
@@ -212,4 +213,7 @@ export async function handleProjectsRequest(
       }
     }
   });
+  // 释放作用域写队列后再更新全局评价计数，避免与全局 review 队列交叉持锁。
+  if (shouldCountReviewAction) await ctx.incrementReviewCoreAction();
+  return response;
 }

@@ -436,6 +436,7 @@ function createInMemoryLocalStorage() {
 test('background moveChat atomic expectedCurrentProjectId rejects stale cross-tab Undo', async () => {
   const local = createInMemoryLocalStorage();
   const service = createBackgroundService({ local });
+  const detectedEmail = 'polish-user@example.com';
   try {
     const projectB: Project = {
       id: 'proj-b', name: 'B', icon: 'default', iconStyle: 'duotone',
@@ -445,12 +446,13 @@ test('background moveChat atomic expectedCurrentProjectId rejects stale cross-ta
       id: 'proj-c', name: 'C', icon: 'default', iconStyle: 'duotone',
       isPinned: false, createdAt: 2, updatedAt: 2, sortIndex: 1
     };
-    await service.handleMessage({ type: 'upsertProject', project: projectB, editing: false });
-    await service.handleMessage({ type: 'upsertProject', project: projectC, editing: false });
+    await service.handleMessage({ type: 'upsertProject', detectedEmail, project: projectB, editing: false });
+    await service.handleMessage({ type: 'upsertProject', detectedEmail, project: projectC, editing: false });
 
     // Tab A moves chat-1 into B
     const moveB = await service.handleMessage({
       type: 'moveChat',
+      detectedEmail,
       conversationId: 'chat-1',
       projectId: 'proj-b',
       metadata: { conversationId: 'chat-1', title: 'Chat 1', lastUrl: 'https://gemini.google.com/app/chat-1' }
@@ -459,9 +461,10 @@ test('background moveChat atomic expectedCurrentProjectId rejects stale cross-ta
 
     // Tab C moves chat-1 into C, racing ahead of Tab A's Undo expecting proj-b
     const [moveC, staleUndo] = await Promise.all([
-      service.handleMessage({ type: 'moveChat', conversationId: 'chat-1', projectId: 'proj-c' }),
+      service.handleMessage({ type: 'moveChat', detectedEmail, conversationId: 'chat-1', projectId: 'proj-c' }),
       service.handleMessage({
         type: 'moveChat',
+        detectedEmail,
         conversationId: 'chat-1',
         projectId: null,
         expectedCurrentProjectId: 'proj-b'
@@ -477,6 +480,7 @@ test('background moveChat atomic expectedCurrentProjectId rejects stale cross-ta
     // Valid conditional Undo matching proj-c succeeds atomically
     const validUndo = await service.handleMessage({
       type: 'moveChat',
+      detectedEmail,
       conversationId: 'chat-1',
       projectId: null,
       expectedCurrentProjectId: 'proj-c'
@@ -494,24 +498,26 @@ test('background moveChat atomic expectedCurrentProjectId rejects stale cross-ta
 test('background mergeResponseFolds serializes concurrent deltas from two tabs without data loss', async () => {
   const local = createInMemoryLocalStorage();
   const service = createBackgroundService({ local });
+  const detectedEmail = 'folds-user@example.com';
   try {
     const [resA, resB] = await Promise.all([
-      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-a'], deletes: [], maxRemembered: 10 }),
-      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-b'], deletes: [], maxRemembered: 10 })
+      service.handleMessage({ type: 'mergeResponseFolds', detectedEmail, adds: ['resp-a'], deletes: [], maxRemembered: 10 }),
+      service.handleMessage({ type: 'mergeResponseFolds', detectedEmail, adds: ['resp-b'], deletes: [], maxRemembered: 10 })
     ]);
     assert.equal(resA.ok, true);
     assert.equal(resB.ok, true);
-    const saved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    const foldsKey = Array.from(local.store.keys()).find((k) => k.startsWith(`${RESPONSE_FOLDS_KEY}::`))!;
+    const saved = local.store.get(foldsKey) as Record<string, 1>;
     assert.deepEqual(Object.keys(saved).sort(), ['resp-a', 'resp-b']);
 
     // Concurrent unfold of resp-a and fold of resp-c
     const [resC, resD] = await Promise.all([
-      service.handleMessage({ type: 'mergeResponseFolds', adds: [], deletes: ['resp-a'], maxRemembered: 10 }),
-      service.handleMessage({ type: 'mergeResponseFolds', adds: ['resp-c'], deletes: [], maxRemembered: 10 })
+      service.handleMessage({ type: 'mergeResponseFolds', detectedEmail, adds: [], deletes: ['resp-a'], maxRemembered: 10 }),
+      service.handleMessage({ type: 'mergeResponseFolds', detectedEmail, adds: ['resp-c'], deletes: [], maxRemembered: 10 })
     ]);
     assert.equal(resC.ok, true);
     assert.equal(resD.ok, true);
-    const finalSaved = local.store.get(RESPONSE_FOLDS_KEY) as Record<string, 1>;
+    const finalSaved = local.store.get(foldsKey) as Record<string, 1>;
     assert.deepEqual(Object.keys(finalSaved).sort(), ['resp-b', 'resp-c']);
   } finally {
     service.dispose();
@@ -827,6 +833,7 @@ test('backup export/import and response folding preference route exclusively thr
   };
 
   const service = createBackgroundService({ local });
+  const detectedEmail = 'backup-user@example.com';
   const observedMessages: BackgroundRequest['type'][] = [];
   const prevChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
 
@@ -852,9 +859,14 @@ test('backup export/import and response folding preference route exclusively thr
   });
 
   try {
+    const scopeRes = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail });
+    assert.equal(scopeRes.ok, true);
+    assert.ok(scopeRes.scopeKey);
+
     // 1. Seed project and prompt through background writer
     await service.handleMessage({
       type: 'upsertProject',
+      detectedEmail,
       editing: false,
       project: {
         id: 'p-bkp',
@@ -869,6 +881,7 @@ test('backup export/import and response folding preference route exclusively thr
     });
     await service.handleMessage({
       type: 'savePrompt',
+      detectedEmail,
       prompt: { title: 'Audit Prompt', content: 'Check {{module}}' }
     });
 
@@ -883,7 +896,7 @@ test('backup export/import and response folding preference route exclusively thr
     };
     URL.revokeObjectURL = () => {};
     try {
-      await exportAllData();
+      await exportAllData({ detectedEmail });
     } finally {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
@@ -893,19 +906,20 @@ test('backup export/import and response folding preference route exclusively thr
     const exported = JSON.parse(exportedText);
     assert.equal(observedMessages.includes('exportBackupSnapshot'), true);
     assert.equal(exported.version, 1);
-    const directPayload = await fetchBackupPayload();
+    assert.equal(exportedText.includes(detectedEmail), false, 'Exported backup JSON must never contain plaintext email');
+    const directPayload = await fetchBackupPayload({ detectedEmail });
     assert.deepEqual(directPayload.projects, exported.projects);
 
     // Delete project locally, then restore from exported payload via importData()
-    await service.handleMessage({ type: 'deleteProject', projectId: 'p-bkp' });
+    await service.handleMessage({ type: 'deleteProject', detectedEmail, projectId: 'p-bkp' });
     const backupFile = {
       text: async () => exportedText
     } as unknown as File;
-    const restored = await importData(backupFile);
+    const restored = await importData(backupFile, { detectedEmail });
     assert.equal(restored.success, true);
     assert.equal(observedMessages.includes('restoreBackup'), true);
 
-    const stateAfterRestore = await service.handleMessage({ type: 'getState' });
+    const stateAfterRestore = await service.handleMessage({ type: 'getState', detectedEmail });
     assert.equal(stateAfterRestore.ok && stateAfterRestore.state?.projects[0]?.name, 'Backed Up Project');
 
     // 3. Response folding DOM observer + toggle + fold delta persist exclusively through background queue
@@ -926,7 +940,15 @@ test('backup export/import and response folding preference route exclusively thr
     link1.setBoundingClientRect({ top: 320, left: 0, width: 80, height: 20 });
     copyBtn.setBoundingClientRect({ top: 460, left: 0, width: 60, height: 24 });
 
-    initGeminiResponseFolding({ minTextLength: 40 });
+    initGeminiResponseFolding({
+      minTextLength: 40,
+      accountContext: {
+        status: 'resolved',
+        email: detectedEmail,
+        scopeKey: scopeRes.scopeKey,
+        responseFoldsKey: `${RESPONSE_FOLDS_KEY}::${scopeRes.scopeKey}`
+      }
+    });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const foldButton = respRoot.querySelector('.gp-rf-button');
@@ -965,7 +987,7 @@ test('backup export/import and response folding preference route exclusively thr
     assert.equal(observedMessages.includes('getResponseFoldingState'), true);
     assert.equal(observedMessages.includes('setResponseFoldingEnabled'), true);
 
-    const foldState = await service.handleMessage({ type: 'getResponseFoldingState' });
+    const foldState = await service.handleMessage({ type: 'getResponseFoldingState', detectedEmail });
     assert.equal(foldState.ok, true);
     if (foldState.ok) {
       assert.deepEqual(foldState.foldedKeys, ['conv-1::id:resp-real-1']);

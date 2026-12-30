@@ -9,16 +9,31 @@ export interface StorageChangedEventLike {
   removeListener?(callback: (changes: Record<string, chrome.storage.StorageChange>, area: string) => void): void;
 }
 
+export type PromptAccountContext =
+  | { status: 'resolving' }
+  | { status: 'unavailable'; canReload: boolean }
+  | { status: 'resolved'; email: string; scopeKey: string; promptsKey: string };
+
 export interface PromptStoreOptions {
   sendMessage?: (message: BackgroundRequest) => Promise<BackgroundResponse>;
   storageChanged?: StorageChangedEventLike | null;
+  accountContext?: PromptAccountContext;
+  onRetryAccount?: () => void;
+  onReloadPage?: () => void;
 }
+
+const UNCONFIRMED_ACCOUNT_ERROR = 'Google account could not be confirmed.';
 
 export class PromptStore {
   public onUsage?: () => void;
   private cache: PromptsData | null = null;
+  private loadedForScopeKey: string | null = null;
   private listeners: Set<() => void> = new Set();
-  private revision = 0;
+  private contextGeneration = 0;
+  private refreshSeq = 0;
+  private accountContext: PromptAccountContext;
+  private readonly onRetryAccountCallback?: () => void;
+  private readonly onReloadPageCallback?: () => void;
   private readonly sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse>;
   private storageChanged: StorageChangedEventLike | null = null;
   private readonly onStorageChanged: (
@@ -29,11 +44,17 @@ export class PromptStore {
 
   constructor(options: PromptStoreOptions = {}) {
     this.sendMessage = options.sendMessage ?? ((message) => runtimeSendMessage<BackgroundResponse>(message));
+    this.accountContext = options.accountContext ?? { status: 'resolving' };
+    this.onRetryAccountCallback = options.onRetryAccount;
+    this.onReloadPageCallback = options.onReloadPage;
     this.onStorageChanged = (changes, area) => {
-      if (this.disposed) return;
-      if (area === 'local' && changes[PROMPTS_KEY]) {
-        this.revision += 1;
-        this.cache = changes[PROMPTS_KEY].newValue as PromptsData | null;
+      if (this.disposed || area !== 'local') return;
+      if (this.accountContext.status !== 'resolved') return;
+      const targetKey = this.accountContext.promptsKey || PROMPTS_KEY;
+      if (changes[targetKey]) {
+        this.refreshSeq += 1;
+        this.cache = changes[targetKey].newValue as PromptsData | null;
+        this.loadedForScopeKey = this.accountContext.scopeKey;
         this.notify();
       }
     };
@@ -46,14 +67,83 @@ export class PromptStore {
     }
   }
 
+  public getAccountContext(): Readonly<PromptAccountContext> {
+    return this.accountContext;
+  }
+
+  public isLoadedForCurrentScope(): boolean {
+    return (
+      this.accountContext.status === 'resolved' &&
+      this.loadedForScopeKey === this.accountContext.scopeKey
+    );
+  }
+
+  public retryAccount(): void {
+    this.onRetryAccountCallback?.();
+  }
+
+  public reloadPage(): void {
+    this.onReloadPageCallback?.();
+  }
+
+  public setAccountContext(next: PromptAccountContext): void {
+    if (this.disposed) return;
+    const prev = this.accountContext;
+    const sameContext =
+      prev.status === next.status &&
+      (prev.status === 'resolving' ||
+        (prev.status === 'unavailable' && next.status === 'unavailable' && prev.canReload === next.canReload) ||
+        (prev.status === 'resolved' &&
+          next.status === 'resolved' &&
+          prev.email === next.email &&
+          prev.scopeKey === next.scopeKey &&
+          prev.promptsKey === next.promptsKey));
+    if (sameContext) return;
+
+    const scopeChanged =
+      prev.status !== 'resolved' ||
+      next.status !== 'resolved' ||
+      prev.scopeKey !== next.scopeKey;
+
+    this.accountContext = next;
+    if (scopeChanged) {
+      this.contextGeneration += 1;
+      this.refreshSeq += 1;
+      this.cache = null;
+      this.loadedForScopeKey = null;
+    }
+    this.notify();
+  }
+
   public async refresh(): Promise<void> {
     if (this.disposed) return;
-    const revision = this.revision;
-    const response = await this.send({ type: 'getPrompts' });
-    if (!this.disposed && revision === this.revision && response.prompts) {
+    if (this.accountContext.status !== 'resolved') return;
+    const reqGen = this.contextGeneration;
+    const reqSeq = ++this.refreshSeq;
+    const { email, scopeKey } = this.accountContext;
+    const response = await this.send({ type: 'getPrompts', detectedEmail: email });
+    // 丢弃账号切换、重复刷新或更新的 storage.onChanged 到达前的过期响应。
+    if (
+      this.disposed ||
+      reqGen !== this.contextGeneration ||
+      reqSeq !== this.refreshSeq ||
+      this.accountContext.status !== 'resolved' ||
+      this.accountContext.scopeKey !== scopeKey
+    ) {
+      return;
+    }
+    if (response.prompts) {
       this.cache = response.prompts;
+      this.loadedForScopeKey = scopeKey;
       this.notify();
     }
+  }
+
+  private requireResolvedEmail(): string {
+    if (this.accountContext.status !== 'resolved') {
+      throw new Error(UNCONFIRMED_ACCOUNT_ERROR);
+    }
+    return this.accountContext.email;
   }
 
   private async send(message: BackgroundRequest) {
@@ -63,7 +153,7 @@ export class PromptStore {
   }
 
   public getAll(): Prompt[] {
-    if (!this.cache) return [];
+    if (this.accountContext.status !== 'resolved' || !this.cache) return [];
     return Object.values(this.cache.prompts).sort((a, b) => {
       if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
       return b.updatedAt - a.updatedAt;
@@ -71,15 +161,18 @@ export class PromptStore {
   }
 
   public async save(prompt: Pick<Prompt, 'title' | 'content'> & { id?: string }): Promise<void> {
-    await this.send({ type: 'savePrompt', prompt });
+    const detectedEmail = this.requireResolvedEmail();
+    await this.send({ type: 'savePrompt', detectedEmail, prompt });
   }
 
   public async delete(id: string): Promise<void> {
-    await this.send({ type: 'deletePrompt', id });
+    const detectedEmail = this.requireResolvedEmail();
+    await this.send({ type: 'deletePrompt', detectedEmail, id });
   }
 
   public async trackUsage(id: string): Promise<void> {
-    await this.send({ type: 'trackPromptUsage', id });
+    const detectedEmail = this.requireResolvedEmail();
+    await this.send({ type: 'trackPromptUsage', detectedEmail, id });
     this.onUsage?.();
   }
 
@@ -91,10 +184,13 @@ export class PromptStore {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.contextGeneration += 1;
+    this.refreshSeq += 1;
     this.storageChanged?.removeListener?.(this.onStorageChanged);
     this.storageChanged = null;
     this.listeners.clear();
     this.cache = null;
+    this.loadedForScopeKey = null;
     this.onUsage = undefined;
   }
 

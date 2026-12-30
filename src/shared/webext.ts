@@ -58,6 +58,33 @@ export function storageLocalRemove(keys: string | string[]): Promise<void> {
   return invokeCompat<void>(local.remove.bind(local), [keys]);
 }
 
+export function hasStorageSession(): boolean {
+  const api = globalApi.chrome ?? globalApi.browser ?? webext;
+  const session = api?.storage?.session;
+  return (
+    typeof session?.get === 'function' &&
+    typeof session?.set === 'function' &&
+    typeof session?.remove === 'function'
+  );
+}
+
+export function storageSessionGet<T = Record<string, unknown>>(
+  keys?: string | string[] | Record<string, unknown> | null
+): Promise<T> {
+  const session = requireWebext().storage.session;
+  return invokeCompat<T>(session.get.bind(session), keys === undefined ? [] : [keys]);
+}
+
+export function storageSessionSet(items: Record<string, unknown>): Promise<void> {
+  const session = requireWebext().storage.session;
+  return invokeCompat<void>(session.set.bind(session), [items]);
+}
+
+export function storageSessionRemove(keys: string | string[]): Promise<void> {
+  const session = requireWebext().storage.session;
+  return invokeCompat<void>(session.remove.bind(session), [keys]);
+}
+
 export function hasIdentityWebAuthFlow(): boolean {
   const api = globalApi.chrome ?? globalApi.browser ?? webext;
   return Boolean(

@@ -51,6 +51,7 @@ export class PromptPicker {
   private desiredHeight = 0;
   private lockedHeight: number | null = null;
   private loadError = false;
+  private lastAccountScopeKey: string | null = null;
   private selectedPromptId: string | null = null;
   private visiblePromptIds: string[] = [];
   private keyboardNavigating = false;
@@ -79,9 +80,22 @@ export class PromptPicker {
     });
 
     this.unsubscribeStore = this.store.subscribe(() => {
+      const account = this.store.getAccountContext();
+      const nextScopeKey = account.status === 'resolved' ? account.scopeKey : null;
+      const scopeChanged = nextScopeKey !== this.lastAccountScopeKey;
+      this.lastAccountScopeKey = nextScopeKey;
+      if (scopeChanged && this.isEditing()) {
+        // 账号切换或失联时关闭旧账号的编辑弹窗，防止误保存到新账号。
+        this.editorModal.close(false, true);
+      }
       this.loadError = false;
       if (this.searchQuery === '') this.lockedHeight = null;
-      if (this.isOpen) this.updateList();
+      if (this.isOpen) {
+        if (account.status === 'resolved' && !this.store.isLoadedForCurrentScope()) {
+          void this.triggerRefresh();
+        }
+        this.updateList();
+      }
     });
 
     const { signal } = this.lifecycleController;
@@ -189,8 +203,11 @@ export class PromptPicker {
     this.selectedPromptId = null;
     this.visiblePromptIds = [];
     this.searchQuery = '';
+    this.loadError = false;
     this.setKeyboardNavigating(false);
     this.hasPointerSample = false;
+    const account = this.store.getAccountContext();
+    this.lastAccountScopeKey = account.status === 'resolved' ? account.scopeKey : null;
 
     this.host.style.display = 'block';
     this.host.style.pointerEvents = 'auto';
@@ -199,12 +216,27 @@ export class PromptPicker {
     input.value = '';
     this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
     showSurface(picker, 'menu', 'flex', () => this.updateList());
-    input.focus({ preventScroll: true });
+    if (account.status === 'resolved') {
+      input.focus({ preventScroll: true });
+    }
     this.startPositionTracking();
-    void this.store.refresh().catch(() => {
-      this.loadError = true;
-      if (this.isOpen) this.updateList();
-    });
+    if (account.status === 'resolved') {
+      void this.triggerRefresh();
+    }
+  }
+
+  private async triggerRefresh(): Promise<void> {
+    const startScope = this.lastAccountScopeKey;
+    try {
+      await this.store.refresh();
+    } catch {
+      const current = this.store.getAccountContext();
+      const currentScope = current.status === 'resolved' ? current.scopeKey : null;
+      if (currentScope === startScope) {
+        this.loadError = true;
+        if (this.isOpen) this.updateList();
+      }
+    }
   }
 
   public close(restoreFocus = false) {
@@ -459,7 +491,10 @@ export class PromptPicker {
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
       .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--gp-library-inset) 8px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
-      .empty-box { min-height: 112px; display: grid; place-content: center; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
+      .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
+      .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+      .empty-action-btn { height: 30px; padding: 0 12px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); background: transparent; color: var(--gp-fg); font-size: 13px; font-weight: 500; transition: background var(--gp-transition); }
+      .empty-action-btn:hover { background: var(--gp-bg-hover); }
       .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); margin-bottom: 4px; border: .5px solid transparent; transition: background var(--gp-transition); }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
@@ -573,6 +608,7 @@ export class PromptPicker {
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
 
     this.shadow.getElementById('btn-primary-action')?.addEventListener('click', () => {
+      if (this.store.getAccountContext().status !== 'resolved') return;
       this.editorModal.open();
     });
     const list = this.shadow.getElementById('list-container');
@@ -641,6 +677,64 @@ export class PromptPicker {
     const list = this.shadow.getElementById('list-container');
     if (!list) return;
 
+    const account = this.store.getAccountContext();
+    const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');
+    const primaryBtn = this.shadow.getElementById('btn-primary-action') as HTMLButtonElement | null;
+    const count = this.shadow.getElementById('library-count');
+
+    if (account.status !== 'resolved') {
+      list.replaceChildren();
+      this.visiblePromptIds = [];
+      this.selectedPromptId = null;
+      if (count) count.textContent = '';
+      if (searchInput) {
+        searchInput.disabled = true;
+        searchInput.removeAttribute('aria-activedescendant');
+      }
+      if (primaryBtn) primaryBtn.disabled = true;
+
+      const box = document.createElement('div');
+      box.className = 'empty-box';
+      box.setAttribute('role', 'status');
+      box.dataset.gpPromptAccountStatus = account.status;
+      const msg = document.createElement('div');
+      msg.textContent = account.status === 'resolving'
+        ? 'Confirming your Google account...'
+        : "Couldn't confirm your Google account.";
+      box.appendChild(msg);
+
+      if (account.status === 'unavailable') {
+        const actions = document.createElement('div');
+        actions.className = 'empty-actions';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'empty-action-btn';
+        retryBtn.dataset.gpPromptAction = 'retry-account';
+        retryBtn.textContent = 'Try again';
+        retryBtn.addEventListener('click', () => this.store.retryAccount());
+        actions.appendChild(retryBtn);
+
+        if (account.canReload) {
+          const reloadBtn = document.createElement('button');
+          reloadBtn.type = 'button';
+          reloadBtn.className = 'empty-action-btn';
+          reloadBtn.dataset.gpPromptAction = 'reload-page';
+          reloadBtn.textContent = 'Reload Gemini';
+          reloadBtn.addEventListener('click', () => this.store.reloadPage());
+          actions.appendChild(reloadBtn);
+        }
+        box.appendChild(actions);
+      }
+
+      list.appendChild(box);
+      this.geometry = '';
+      this.updatePosition();
+      return;
+    }
+
+    if (searchInput) searchInput.disabled = false;
+    if (primaryBtn) primaryBtn.disabled = false;
+
     const allPrompts = this.store.getAll();
     const displayPrompts = allPrompts.filter((p) =>
       p.title.toLowerCase().includes(this.searchQuery) ||
@@ -652,18 +746,17 @@ export class PromptPicker {
     const focusedIndex = focusedId ? this.visiblePromptIds.indexOf(focusedId) : -1;
     list.replaceChildren();
     this.visiblePromptIds = displayPrompts.map((prompt) => prompt.id);
-    const count = this.shadow.getElementById('library-count');
     if (count) count.textContent = `${displayPrompts.length} ${displayPrompts.length === 1 ? 'prompt' : 'prompts'}`;
 
     if (displayPrompts.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-box';
       empty.textContent = this.loadError ? 'Could not load prompts. Reopen to try again.'
+        : !this.store.isLoadedForCurrentScope() ? 'Loading prompts...'
         : this.searchQuery ? 'No matching prompts' : 'Your library is empty. Add your first prompt.';
       if (this.loadError) empty.setAttribute('role', 'status');
       list.appendChild(empty);
       this.selectedPromptId = null;
-      const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');
       searchInput?.removeAttribute('aria-activedescendant');
       if (focusedId) {
         searchInput?.focus({ preventScroll: true });
@@ -770,7 +863,6 @@ export class PromptPicker {
         insertButton.focus({ preventScroll: true });
       }
     });
-    const searchInput = this.shadow.querySelector<HTMLInputElement>('.search-input');
     if (searchInput) {
       if (activeOptionId) searchInput.setAttribute('aria-activedescendant', activeOptionId);
       else searchInput.removeAttribute('aria-activedescendant');

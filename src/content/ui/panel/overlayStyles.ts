@@ -308,6 +308,21 @@ export const OVERLAY_STYLES_CSS = `
     border-top: 1px solid var(--gp-border);
     background: var(--gp-surface-footer);
   }
+  .gp-legacy-drive-modal {
+    width: 480px;
+  }
+  .gp-legacy-drive-body {
+    gap: 12px;
+  }
+  .gp-legacy-drive-copy {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--gp-fg-secondary);
+  }
+  .gp-legacy-drive-actions {
+    flex-wrap: wrap;
+  }
   .gp-primary, .gp-tool-button {
     min-width: 92px;
     height: var(--gp-action-height);

@@ -69,7 +69,7 @@ async function createPanelHarness(options: PanelHarnessOptions = {}) {
   const local = new InMemoryStorageArea();
   let nowClock = 1_700_000_000_000;
   let idSeq = 1;
-  const service = createBackgroundService({
+  const rawService = createBackgroundService({
     local,
     now: () => {
       nowClock += 10;
@@ -77,6 +77,15 @@ async function createPanelHarness(options: PanelHarnessOptions = {}) {
     },
     randomUUID: () => `uuid-${idSeq++}`
   });
+  const service = {
+    ...rawService,
+    handleMessage: (msg: Parameters<typeof rawService.handleMessage>[0]) =>
+      rawService.handleMessage(
+        'detectedEmail' in msg && msg.detectedEmail
+          ? msg
+          : ({ ...msg, detectedEmail: 'panel-user@example.com' } as Parameters<typeof rawService.handleMessage>[0])
+      )
+  };
 
   const panelHost = addElement(dom.body, 'div', { id: 'gemini-projects-host' });
   const overlayHost = addElement(dom.body, 'div', { id: 'gemini-projects-overlay' });

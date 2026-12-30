@@ -19,6 +19,8 @@ export interface DragCoordinatorDeps {
   clearPanelDragFeedback: () => void;
   showToast: (message: string, action?: ToastAction) => void;
   onUnassignChat: (conversationId: string, previousProjectId: string) => void;
+  canDragNativeChat?: (conversationId: string, link: HTMLAnchorElement | null) => boolean;
+  canUnassignChat?: () => boolean;
 }
 
 export interface DragCoordinator {
@@ -74,6 +76,7 @@ export function createDragCoordinator(deps: DragCoordinatorDeps): DragCoordinato
     const row = findChatRowElement(link || target, chatsList);
     const conversationId = (link?.href ? getConversationId(link.href) : null) || getConversationIdFromChatRow(row);
     if (!conversationId) return;
+    if (deps.canDragNativeChat && !deps.canDragNativeChat(conversationId, link)) return;
 
     clearDragFeedback();
     setActiveDraggedChat({ conversationId, sourceProjectId: null });
@@ -86,7 +89,8 @@ export function createDragCoordinator(deps: DragCoordinatorDeps): DragCoordinato
   }, { signal });
 
   doc.addEventListener('dragover', (event) => {
-    const zone = getActiveDraggedChat()?.sourceProjectId ? findUnassignZone(event.target) : null;
+    const allowed = !deps.canUnassignChat || deps.canUnassignChat();
+    const zone = allowed && getActiveDraggedChat()?.sourceProjectId ? findUnassignZone(event.target) : null;
     if (zone !== unassignZone) {
       clearUnassignHighlight();
       unassignZone = zone;
@@ -107,6 +111,7 @@ export function createDragCoordinator(deps: DragCoordinatorDeps): DragCoordinato
     const zone = findUnassignZone(event.target);
     clearDragFeedback();
     if (!dragged?.sourceProjectId || !zone) return;
+    if (deps.canUnassignChat && !deps.canUnassignChat()) return;
 
     event.preventDefault();
     deps.onUnassignChat(dragged.conversationId, dragged.sourceProjectId);

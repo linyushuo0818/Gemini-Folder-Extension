@@ -1,3 +1,4 @@
+import { getGeminiAccountRouteIndex } from '../../shared/accountScope';
 import { TRAILING_PINNED_TITLE_PATTERN } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse, NativeChatMetadata, RuntimeState } from '../../shared/types';
 import {
@@ -39,6 +40,7 @@ export interface NativeChatSyncDeps {
   now: () => number;
   isStateReady: () => boolean;
   isDisposed: () => boolean;
+  isAccountConfirmed?: () => boolean;
   getSidebarRoot: () => HTMLElement | null;
   isSidebarExpanded: (sidebar: HTMLElement) => boolean;
   sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse>;
@@ -46,6 +48,7 @@ export interface NativeChatSyncDeps {
   clearDragFeedback: () => void;
   onConfirmedNativeDelete: (conversationId: string) => void;
   onSilentNativeDelete: (conversationId: string) => void;
+  onChatListSettled?: () => void;
   isPendingChatMove?: (conversationId: string) => boolean;
 }
 
@@ -64,6 +67,9 @@ export interface NativeChatSync {
   clearLatchedUnread(conversationId: string): void;
   clearConversationTracking(conversationId: string): void;
   resetSilentDeleteTracking(): void;
+  onAccountContextChanged(nextScopeKey: string | null, previousScopeKey: string | null): void;
+  isNativeChatListConsistent(): boolean;
+  isNativeConversationAllowed(conversationId: string, link?: HTMLAnchorElement | null): boolean;
   dispose(): void;
 }
 
@@ -108,6 +114,115 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
   // 纯内存态：追踪后台流式生成中的对话，以及无原生 unread 标记时的生成完成未读锁存。
   const inProgressConversationIds = new Set<string>();
   const latchedUnreadConversationIds = new Set<string>();
+  // 切号防串写屏障：保存上一已确认账号观测到的原生对话 ID，待新账号聊天列表与当前槽位一致后才允许读写。
+  const staleAccountChatIds = new Set<string>();
+  let activeScopeKey: string | null = null;
+  let settledScopeKey: string | null = null;
+  let lastConsistent = false;
+
+  function isAccountReady(): boolean {
+    return deps.isStateReady() && (deps.isAccountConfirmed ? deps.isAccountConfirmed() : true);
+  }
+
+  function linkMatchesCurrentRouteSlot(link: HTMLAnchorElement): boolean {
+    return getGeminiAccountRouteIndex(link.href) === getGeminiAccountRouteIndex(win.location.href);
+  }
+
+  function clearNativeHiddenMarks(root: ParentNode | null) {
+    if (!root) return;
+    root.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));
+  }
+
+  function evaluateChatListConsistency(listRoot: HTMLElement | null): {
+    consistent: boolean;
+    matchingLinks: HTMLAnchorElement[];
+    hasPendingListMismatch: boolean;
+  } {
+    if (!isAccountReady() || deps.isDisposed()) {
+      lastConsistent = false;
+      return { consistent: false, matchingLinks: [], hasPendingListMismatch: false };
+    }
+    if (!listRoot) {
+      lastConsistent = staleAccountChatIds.size === 0;
+      if (lastConsistent && activeScopeKey && settledScopeKey !== activeScopeKey) {
+        settledScopeKey = activeScopeKey;
+        deps.onChatListSettled?.();
+      }
+      return { consistent: lastConsistent, matchingLinks: [], hasPendingListMismatch: false };
+    }
+
+    const allLinks = queryVerifiedNativeChatLinks(listRoot, win.location.origin);
+    const matchingLinks: HTMLAnchorElement[] = [];
+    let hasMismatchedSlot = false;
+    let hasStaleOverlap = false;
+
+    for (const link of allLinks) {
+      const id = extractVerifiedConversationId(link, win.location.origin);
+      if (!id) continue;
+      if (!linkMatchesCurrentRouteSlot(link)) {
+        hasMismatchedSlot = true;
+        continue;
+      }
+      if (staleAccountChatIds.has(id)) {
+        hasStaleOverlap = true;
+      }
+      matchingLinks.push(link);
+    }
+
+    if (hasMismatchedSlot || hasStaleOverlap) {
+      lastConsistent = false;
+      return { consistent: false, matchingLinks: [], hasPendingListMismatch: true };
+    }
+
+    // 聊天列表已无跨槽位链接且不再包含旧账号对话，确认列表已切换到当前账号。
+    staleAccountChatIds.clear();
+    lastConsistent = true;
+    if (activeScopeKey && settledScopeKey !== activeScopeKey) {
+      settledScopeKey = activeScopeKey;
+      deps.onChatListSettled?.();
+    }
+    return { consistent: true, matchingLinks, hasPendingListMismatch: false };
+  }
+
+  function onAccountContextChanged(nextScopeKey: string | null, previousScopeKey: string | null) {
+    if (nextScopeKey === previousScopeKey) return;
+    // 在切离上一已确认账号前记录其当前侧栏原生对话 ID，防止新账号先确认而列表延迟切换时串写。
+    if (previousScopeKey !== null) {
+      const observedIds = new Set<string>(state.nativeConversationIds);
+      if (chatsList) {
+        for (const link of queryVerifiedNativeChatLinks(chatsList, win.location.origin)) {
+          const id = extractVerifiedConversationId(link, win.location.origin);
+          if (id) observedIds.add(id);
+        }
+      }
+      if (observedIds.size > 0) {
+        staleAccountChatIds.clear();
+        for (const id of observedIds) staleAccountChatIds.add(id);
+      }
+    }
+    activeScopeKey = nextScopeKey;
+    settledScopeKey = null;
+    lastConsistent = false;
+    confirmedNativeDeletes.clear();
+    resetSilentDeleteTracking();
+    clearUnreadTracking();
+    state.nativeConversationIds = new Set();
+    state.unreadConversationIds = new Set();
+    clearNativeHiddenMarks(chatsList);
+  }
+
+  function isNativeChatListConsistent(): boolean {
+    if (!isAccountReady() || deps.isDisposed()) return false;
+    if (!chatsList) return lastConsistent;
+    return evaluateChatListConsistency(chatsList).consistent;
+  }
+
+  function isNativeConversationAllowed(conversationId: string, link?: HTMLAnchorElement | null): boolean {
+    if (!isNativeChatListConsistent()) return false;
+    if (staleAccountChatIds.has(conversationId)) return false;
+    if (link && !linkMatchesCurrentRouteSlot(link)) return false;
+    return true;
+  }
 
   function resetSilentDeleteTracking() {
     previousNativeOrder = [];
@@ -394,6 +509,18 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
       latchedUnreadConversationIds.delete(activeAppId);
     }
 
+    const consistency = evaluateChatListConsistency(chatsList);
+    if (!consistency.consistent) {
+      resetSilentDeleteTracking();
+      state.nativeConversationIds = new Set();
+      state.unreadConversationIds = new Set();
+      clearNativeHiddenMarks(chatsList);
+      if (consistency.hasPendingListMismatch) {
+        deps.scheduleRescan(120);
+      }
+      return;
+    }
+
     if (!chatsList) {
       resetSilentDeleteTracking();
       state.nativeConversationIds = new Set();
@@ -411,7 +538,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     const updates: NativeChatMetadata[] = [];
     const nativeConversationIds = new Set<string>();
     const unreadConversationIds = new Set<string>();
-    const aggregated = aggregateConversationLinks(queryVerifiedNativeChatLinks(chatsList));
+    const aggregated = aggregateConversationLinks(consistency.matchingLinks);
     const currOrder = Array.from(aggregated.keys());
     const currSet = nativeConversationIds;
     for (const [conversationId, { links, status }] of aggregated) {
@@ -544,7 +671,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
       deps.onSilentNativeDelete(id);
     }
 
-    if (!deps.isStateReady() || scanPending || !updates.length || deps.isDisposed()) return;
+    if (!isAccountReady() || scanPending || !updates.length || deps.isDisposed()) return;
     scanPending = true;
     void deps.sendMessage({ type: 'upsertChatRefs', chats: updates }).then((response) => {
       if (!response.ok) throw new Error(response.error);
@@ -555,13 +682,18 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
 
   function applyNativeChatVisibility() {
     if (!chatsList) return;
+    if (!isNativeChatListConsistent()) {
+      clearNativeHiddenMarks(chatsList);
+      return;
+    }
 
     const touchedRows = new Set<HTMLElement>();
-    for (const link of queryVerifiedNativeChatLinks(chatsList)) {
+    for (const link of queryVerifiedNativeChatLinks(chatsList, win.location.origin)) {
+      if (!linkMatchesCurrentRouteSlot(link)) continue;
       const row = findChatRowElement(link, chatsList);
       const conversationId = getConversationId(link.href) || getConversationIdFromChatRow(row);
       const target = getNativeChatVisibilityTarget(row, link, chatsList);
-      if (!conversationId || !target) continue;
+      if (!conversationId || !target || staleAccountChatIds.has(conversationId)) continue;
 
       touchedRows.add(target);
       if (state.chatIndex.get(conversationId)?.projectId) {
@@ -579,9 +711,12 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
   }
 
   function findNativeLinkByConversationId(conversationId: string): HTMLAnchorElement | null {
+    if (staleAccountChatIds.has(conversationId)) return null;
     const sidebarRoot = deps.getSidebarRoot();
     const roots: ParentNode[] = [chatsList, sidebarRoot, doc].filter(Boolean) as ParentNode[];
-    return findVerifiedNativeChatLink(conversationId, roots);
+    const link = findVerifiedNativeChatLink(conversationId, roots, win.location.origin);
+    if (!link || !linkMatchesCurrentRouteSlot(link)) return null;
+    return link;
   }
 
   function trackLeftActiveConversation(previousActiveId: string) {
@@ -629,6 +764,10 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
   function dispose() {
     detachChatsList();
     confirmedNativeDeletes.clear();
+    staleAccountChatIds.clear();
+    activeScopeKey = null;
+    settledScopeKey = null;
+    lastConsistent = false;
     clearUnreadTracking();
     doc.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => node.removeAttribute(HIDDEN_ATTR));
   }
@@ -648,6 +787,9 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     clearLatchedUnread,
     clearConversationTracking,
     resetSilentDeleteTracking,
+    onAccountContextChanged,
+    isNativeChatListConsistent,
+    isNativeConversationAllowed,
     dispose
   };
 }

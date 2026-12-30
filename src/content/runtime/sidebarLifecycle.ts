@@ -9,6 +9,7 @@ import { ensureOverlayLayer } from '../ui/panel/overlayStyles';
 import { createToast } from '../ui/panel/toast';
 import {
   createProjectsPanel,
+  type ProjectsPanelAccountActions,
   type ProjectsPanelChatActions,
   type ProjectsPanelPreferenceActions,
   type ProjectsPanelProjectActions,
@@ -38,6 +39,9 @@ export interface SidebarLifecycleDeps {
   chatActions: ProjectsPanelChatActions;
   syncActions: ProjectsPanelSyncActions;
   preferenceActions: ProjectsPanelPreferenceActions;
+  accountActions?: ProjectsPanelAccountActions;
+  canEnhanceNativeChatMenu?: () => boolean;
+  canEnhanceNativeChatConversation?: (conversationId: string, link: HTMLAnchorElement | null) => boolean;
   onSyncUrl: () => void;
   onSparkSurface: () => void;
   onEnsureChatsList: () => void;
@@ -230,6 +234,7 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
         },
         syncActions: deps.syncActions,
         preferenceActions: deps.preferenceActions,
+        accountActions: deps.accountActions,
         sharedOverlayWidgets: {
           pendingNewChat: overlay.pill,
           toast: overlay.toast
@@ -248,7 +253,9 @@ export function createSidebarLifecycle(deps: SidebarLifecycleDeps): SidebarLifec
         onMoveChat: (conversationId, projectId) => {
           deps.onNativeMenuMoveChat(conversationId, projectId, panel);
         },
-        onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId })
+        onCreateProject: (conversationId) => panel?.openCreateModal({ assignConversationId: conversationId }),
+        canEnhance: deps.canEnhanceNativeChatMenu,
+        canEnhanceConversation: deps.canEnhanceNativeChatConversation
       });
       chatMenuOverlayShadow = overlay.shadow;
     }

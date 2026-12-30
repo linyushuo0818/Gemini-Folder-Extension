@@ -20,6 +20,7 @@ import { matchUnmodifiedSeedId, Prompt, PromptsData, sanitizePrompt } from './pr
 export const SYNC_LOCAL_META_KEY = 'gp_sync_local_meta_v1';
 export const DRIVE_AUTH_STORAGE_KEY = 'gp_drive_auth_v1';
 export const DRIVE_SYNC_FILENAME = 'gemini-projects-sync-v1.json';
+export const DRIVE_ACCOUNT_SYNC_FILENAME = 'gemini-projects-sync-account-v1.json';
 export const SYNC_STALE_INTERVAL_MS = 15_000;
 export const SYNC_SCHEMA_VERSION = 1;
 
@@ -949,5 +950,106 @@ export function mergeSyncData(
     tombstones: prunedTombstones,
     stateChanged: !storedStateEquals(nextState, localState),
     promptsChanged: !promptsDataEquals(nextPrompts, localPrompts)
+  };
+}
+
+// 增量复制旧版 Drive 同步快照到当前账号：保留目标已有条目与删除标记，不覆盖原时间戳也不复活已删数据。
+export function mergeLegacySnapshotAdditive(
+  targetState: StoredState,
+  targetPrompts: PromptsData,
+  targetTombstones: SyncTombstones,
+  legacy: SyncSnapshot,
+  now: number,
+  tombstonesByteLimit = DRIVE_TOMBSTONES_BYTE_LIMIT
+): MergeResult {
+  const projects: Project[] = [...targetState.projects];
+  const projectIds = new Set(projects.map((p) => p.id));
+
+  for (const legacyProject of legacy.projects) {
+    if (!isSafeId(legacyProject.id)) continue;
+    if (projectIds.has(legacyProject.id)) continue;
+    if (Object.hasOwn(targetTombstones.projects, legacyProject.id) && targetTombstones.projects[legacyProject.id] > 0) {
+      continue;
+    }
+    projects.push(syncProjectToLocal(legacyProject));
+    projectIds.add(legacyProject.id);
+  }
+
+  projects.sort((a, b) =>
+    a.sortIndex - b.sortIndex || a.createdAt - b.createdAt || compareAscii(a.id, b.id)
+  );
+
+  const chatIndex: Record<string, ChatRef> = { ...targetState.chatIndex };
+  for (const legacyChat of legacy.chats) {
+    if (!isSafeId(legacyChat.id) || !projectIds.has(legacyChat.projectId)) continue;
+    if (Object.hasOwn(targetTombstones.chats, legacyChat.id) && targetTombstones.chats[legacyChat.id] > 0) {
+      continue;
+    }
+    const existing = Object.hasOwn(chatIndex, legacyChat.id) ? chatIndex[legacyChat.id] : undefined;
+    if (existing?.projectId) continue;
+    chatIndex[legacyChat.id] = {
+      conversationId: legacyChat.id,
+      title: existing?.title || legacyChat.title,
+      isPinned: existing?.isPinned ?? (legacyChat.isPinned === true),
+      projectId: legacyChat.projectId,
+      updatedAt: legacyChat.updatedAt,
+      lastUrl: existing?.lastUrl ?? legacyChat.lastUrl
+    };
+  }
+
+  const promptsMap: Record<string, Prompt> = { ...targetPrompts.prompts };
+  const existingSeedIds = new Set<string>();
+  for (const existingPrompt of Object.values(promptsMap)) {
+    const seedId = matchUnmodifiedSeedId(existingPrompt.title, existingPrompt.content);
+    if (seedId) existingSeedIds.add(seedId);
+  }
+
+  for (const legacyPrompt of legacy.prompts) {
+    if (!isSafeId(legacyPrompt.id)) continue;
+    if (Object.hasOwn(promptsMap, legacyPrompt.id)) continue;
+    if (Object.hasOwn(targetTombstones.prompts, legacyPrompt.id) && targetTombstones.prompts[legacyPrompt.id] > 0) {
+      continue;
+    }
+    const seedId = matchUnmodifiedSeedId(legacyPrompt.title, legacyPrompt.content);
+    if (
+      seedId &&
+      (existingSeedIds.has(seedId) ||
+        (Object.hasOwn(targetTombstones.prompts, seedId) && targetTombstones.prompts[seedId] > 0))
+    ) {
+      continue;
+    }
+    promptsMap[legacyPrompt.id] = {
+      id: legacyPrompt.id,
+      title: legacyPrompt.title,
+      content: legacyPrompt.content,
+      createdAt: legacyPrompt.createdAt,
+      updatedAt: legacyPrompt.updatedAt,
+      usageCount: 0,
+      lastUsedAt: 0
+    };
+    if (seedId) existingSeedIds.add(seedId);
+  }
+
+  const nextState: StoredState = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    projects,
+    chatIndex,
+    uiPrefs: {
+      projectsCollapsed: targetState.uiPrefs.projectsCollapsed,
+      iconMotionEnabled: targetState.uiPrefs.iconMotionEnabled !== false
+    }
+  };
+  const nextPrompts: PromptsData = {
+    prompts: promptsMap,
+    version: 1
+  };
+  const prunedTombstones = pruneAndBoundTombstones(targetTombstones, now, tombstonesByteLimit);
+
+  return {
+    state: nextState,
+    prompts: nextPrompts,
+    tombstones: prunedTombstones,
+    stateChanged: !storedStateEquals(nextState, targetState),
+    promptsChanged: !promptsDataEquals(nextPrompts, targetPrompts)
   };
 }

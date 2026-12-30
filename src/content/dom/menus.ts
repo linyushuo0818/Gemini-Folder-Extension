@@ -33,6 +33,8 @@ interface ChatMenuEnhancerOptions {
   getChatProjectId: (conversationId: string) => string | null;
   onMoveChat: (conversationId: string, projectId: string | null) => void;
   onCreateProject: (conversationId: string) => void;
+  canEnhance?: () => boolean;
+  canEnhanceConversation?: (conversationId: string, link: HTMLAnchorElement | null) => boolean;
 }
 
 function hasMenuAction(container: HTMLElement, kind: ChatMenuActionKind): boolean {
@@ -423,6 +425,10 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
 
   function begin(target: Element) {
     if (isNativeActionProxyActive()) return;
+    if (options.canEnhance && !options.canEnhance()) {
+      close();
+      return;
+    }
     const button = target.closest<HTMLElement>('button, [role="button"], [aria-haspopup]');
     if (!button || !isChatKebabButton(button)) return;
     // 再次点击当前已展开菜单对应的同一按钮（用于收起）时，不拆掉重注，避免收起前闪烁。
@@ -431,9 +437,11 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     const preExistingMenus = new Set<HTMLElement>(collectVisibleNativeMenuRoots());
     close();
     const row = findChatRowFromTarget(button);
-    const href = row?.querySelector<HTMLAnchorElement>('a[href*="/app/"]')?.href;
+    const link = row?.querySelector<HTMLAnchorElement>('a[href*="/app/"]') ?? null;
+    const href = link?.href;
     const conversationId = getConversationId(href) ?? getConversationIdFromChatRow(row);
     if (!conversationId) return;
+    if (options.canEnhanceConversation && !options.canEnhanceConversation(conversationId, link)) return;
 
     kebab = button;
     const controller = new AbortController();
@@ -464,6 +472,13 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
 
     const tryInject = (fromMutation: boolean): boolean => {
       if (injected || signal.aborted || injecting) return true;
+      if (
+        (options.canEnhance && !options.canEnhance()) ||
+        (options.canEnhanceConversation && !options.canEnhanceConversation(conversationId, link))
+      ) {
+        close();
+        return true;
+      }
       if (performance.now() >= deadline) {
         close();
         return true;

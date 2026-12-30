@@ -1,5 +1,5 @@
 import type { CloudSyncStatus } from '../../../shared/sync';
-import type { ChatRef, Project, RuntimeState } from '../../../shared/types';
+import type { AccountUiState, ChatRef, Project, RuntimeState } from '../../../shared/types';
 import { renderIconSvg } from '../icons';
 import { MOTION_EASE, prefersReducedMotion, shouldAnimateMotion } from '../motion';
 import { renderProjectPin, sortedProjects } from '../projectList';
@@ -228,12 +228,37 @@ function renderProjectRow(row: ProjectRow): string {
   `;
 }
 
-export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatus, rows = prepareProjectRows(state)): string {
+function renderAccountStatusMarkup(accountState: Exclude<AccountUiState, { status: 'resolved' }>): string {
+  if (accountState.status === 'resolving') {
+    return `
+      <div class="gp-account-status" role="status" aria-live="polite" data-gp-account-status="resolving">
+        <div class="gp-account-status-text">Confirming your Google account...</div>
+      </div>
+    `;
+  }
+  return `
+    <div class="gp-account-status" role="status" aria-live="polite" data-gp-account-status="unavailable">
+      <div class="gp-account-status-text">Couldn't confirm your Google account.</div>
+      <div class="gp-account-status-actions">
+        <button type="button" class="gp-account-status-btn" data-gp-action="retry-account">Try again</button>
+        ${accountState.canReload ? '<button type="button" class="gp-account-status-btn" data-gp-action="reload-page">Reload Gemini</button>' : ''}
+      </div>
+    </div>
+  `;
+}
+
+export function buildPanelMarkup(
+  state: RuntimeState,
+  syncStatus: CloudSyncStatus,
+  rows = prepareProjectRows(state),
+  accountState?: AccountUiState
+): string {
+  const isUnconfirmed = Boolean(accountState && accountState.status !== 'resolved');
   const collapsed = state.uiPrefs.projectsCollapsed;
-  const hasProjects = state.projects.length > 0;
-  const anyUnread = rows.some((row) => row.hasUnread);
+  const hasProjects = !isUnconfirmed && state.projects.length > 0;
+  const anyUnread = !isUnconfirmed && rows.some((row) => row.hasUnread);
   const chevronSvg = renderUiIcon('chevronDown', 13);
-  const warningTitle = getSyncWarningTitle(syncStatus);
+  const warningTitle = isUnconfirmed ? null : getSyncWarningTitle(syncStatus);
 
   return `
     <div class="gp-panel">
@@ -249,22 +274,25 @@ export function buildPanelMarkup(state: RuntimeState, syncStatus: CloudSyncStatu
             ${renderUiIcon('plus', 18)}
           </button>
         ` : ''}
-        <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
-          ${renderUiIcon('moreVertical', 18)}
-          <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
-        </button>
+        ${isUnconfirmed ? '' : `
+          <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+            ${renderUiIcon('moreVertical', 18)}
+            <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
+          </button>
+        `}
       </div>
 
       <!-- Collapsible Container -->
       <div class="gp-list-container ${collapsed ? 'collapsed' : ''}" data-gp-list-container>
         <div class="gp-list-content">
-          ${hasProjects ? '' : `
-            <div class="gp-row gp-new" data-gp-action="new-project" role="button" tabindex="0">
-              <span class="gp-icon">${renderUiIcon('plus', 20)}</span>
-              <span class="gp-label">New Project</span>
-            </div>
-          `}
-          ${rows.map(renderProjectRow).join('')}
+          ${accountState && accountState.status !== 'resolved'
+            ? renderAccountStatusMarkup(accountState)
+            : `${hasProjects ? '' : `
+                <div class="gp-row gp-new" data-gp-action="new-project" role="button" tabindex="0">
+                  <span class="gp-icon">${renderUiIcon('plus', 20)}</span>
+                  <span class="gp-label">New Project</span>
+                </div>
+              `}${rows.map(renderProjectRow).join('')}`}
         </div>
       </div>
     </div>
@@ -281,6 +309,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
   const { shadow, panelRoot } = options;
   let list: HTMLElement | null = null;
   let collapsed: boolean | undefined;
+  let renderedAccountKey: string | null = null;
   const rendered = new Map<string, RenderedProject>();
   const exitingRows = new Map<HTMLElement, { projectId: string; chatId: string; cancel: () => void }>();
   const collapseTimers = new Map<string, number>();
@@ -564,7 +593,35 @@ export function createProjectListView(options: ProjectListViewOptions) {
     if (container) container.inert = nextCollapsed;
   }
 
-  function render(state: RuntimeState, syncStatus: CloudSyncStatus) {
+  function render(state: RuntimeState, syncStatus: CloudSyncStatus, accountState?: AccountUiState) {
+    const accountKey = !accountState || accountState.status === 'resolved'
+      ? 'resolved'
+      : accountState.status === 'resolving'
+        ? 'resolving'
+        : `unavailable:${accountState.canReload ? '1' : '0'}`;
+
+    if (accountState && accountState.status !== 'resolved') {
+      const restoreFocus = capturePanelFocus();
+      if (!list || renderedAccountKey !== accountKey) {
+        dispose();
+        panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, [], accountState);
+        list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
+        rendered.clear();
+        renderedAccountKey = accountKey;
+        collapsed = undefined;
+      }
+      if (collapsed !== state.uiPrefs.projectsCollapsed) {
+        collapsed = state.uiPrefs.projectsCollapsed;
+        setPanelCollapsed(collapsed);
+      }
+      options.onBeforeRestoreFocus?.();
+      const focusTarget = restoreFocus?.();
+      if (focusTarget && focusTarget !== shadow.activeElement && !focusTarget.closest('[inert]')) {
+        focusTarget.focus({ preventScroll: true });
+      }
+      return;
+    }
+
     const rows = prepareProjectRows(state);
     const restoreFocus = capturePanelFocus();
     const animate = shouldAnimateMotion();
@@ -579,12 +636,13 @@ export function createProjectListView(options: ProjectListViewOptions) {
       }
     }
 
-    // 仅空列表与非空列表切换时需要更换新建入口。
-    if (!list || (rendered.size === 0) !== (rows.length === 0)) {
+    // 仅在账号状态切换、空列表与非空列表切换时需要重建顶层结构。
+    if (!list || renderedAccountKey !== 'resolved' || (rendered.size === 0) !== (rows.length === 0)) {
       dispose();
-      panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, rows);
+      panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, rows, accountState);
       list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
       rendered.clear();
+      renderedAccountKey = 'resolved';
       const elements = list.children;
       rows.forEach((row, index) => {
         rendered.set(row.project.id, snapshotProject(row, elements[index] as HTMLElement));

@@ -1,10 +1,21 @@
+import {
+  extractGeminiAccountEmailFromDom,
+  getGeminiAccountRouteIndex,
+  getScopeKeySet,
+  isValidAccountScopeId,
+  type ScopeKeySet,
+  waitForGeminiAccountEmail
+} from '../../shared/accountScope';
+import { exportAllData, triggerImport } from '../../shared/backup';
 import { FEEDBACK_URL, resolveReviewUrl, REVIEW_PROMPT_STORAGE_KEY } from '../../shared/reviewPrompt';
-import { createEmptyState, isSafeId, STORAGE_KEY } from '../../shared/storage';
-import { CloudSyncStatus, createDefaultSyncStatus, SYNC_LOCAL_META_KEY, SyncLocalMeta } from '../../shared/sync';
+import { createEmptyState, isSafeId } from '../../shared/storage';
+import { CloudSyncStatus, createDefaultSyncStatus, SyncLocalMeta } from '../../shared/sync';
 import type {
+  AccountUiState,
   BackgroundRequest,
   BackgroundResponse,
   ChatRef,
+  LegacyDriveAction,
   NativeChatMetadata,
   Project,
   RuntimeState,
@@ -18,6 +29,8 @@ import {
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
   RESPONSE_FOLDING_ENABLED_KEY,
+  type ResponseFoldingAccountContext,
+  setResponseFoldingAccountContext,
   setResponseFoldingEnabled
 } from '../gemini/responseFolding';
 import {
@@ -26,8 +39,14 @@ import {
   projectOptimisticState
 } from '../optimisticState';
 import * as prompts from '../prompts';
-import { createPromptStore, type PromptStore, type StorageChangedEventLike } from '../prompts/store';
+import {
+  createPromptStore,
+  type PromptAccountContext,
+  type PromptStore,
+  type StorageChangedEventLike
+} from '../prompts/store';
 import { prefersReducedMotion } from '../ui/motion';
+import type { ConnectGoogleDriveResult, LegacyDriveChoiceResponse } from '../ui/projectsPanel';
 import { showReviewPromptCard } from '../ui/reviewPromptCard';
 import { createDeletedChatOpenTracker } from './deletedChatOpenTracker';
 import { createDragCoordinator, DRAG_SOURCE_ATTR, DROP_UNASSIGN_ATTR } from './dragCoordinator';
@@ -36,7 +55,9 @@ import { createNewChatCoordinator } from './newChatCoordinator';
 import { createSidebarLifecycle, type ProjectsPanelHandle } from './sidebarLifecycle';
 
 const DRIVE_POLL_INTERVAL_MS = 15_000;
-const EXPANDED_PROJECTS_SESSION_KEY = 'gp_expanded_projects_v1';
+const ACCOUNT_DETECT_TIMEOUT_MS = 2500;
+const ACCOUNT_DETECT_POLL_MS = 100;
+const SCOPE_REQUEST_TIMEOUT_MS = 4000;
 const NATIVE_HIDE_STYLE_ID = 'gp-native-hide-style';
 
 export interface Disposable {
@@ -50,33 +71,20 @@ export interface ContentRuntimeDeps {
   storageChanged?: StorageChangedEventLike | null;
   now?: () => number;
   buildMarker?: string;
+  accountDetectTimeoutMs?: number;
+  accountDetectPollMs?: number;
+  requestTimeoutMs?: number;
+  onReloadPage?: () => void;
 }
 
 export interface ContentRuntime extends Disposable {
   start(): Promise<void>;
   getStateSnapshot(): Readonly<RuntimeState>;
+  getAccountState(): Readonly<AccountUiState>;
   rescanNow(): void;
 }
 
-function loadExpandedProjectIds(win: Window): Set<string> {
-  try {
-    const raw = win.sessionStorage?.getItem(EXPANDED_PROJECTS_SESSION_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((id): id is string => typeof id === 'string' && isSafeId(id)));
-  } catch {
-    return new Set();
-  }
-}
-
-function saveExpandedProjectIds(win: Window, ids: Set<string>) {
-  try {
-    win.sessionStorage?.setItem(EXPANDED_PROJECTS_SESSION_KEY, JSON.stringify(Array.from(ids)));
-  } catch {
-    // 隐私模式或禁用 storage 时静默降级为纯内存态。
-  }
-}
+type AccountResolveTrigger = 'init' | 'route_slot_change' | 'avatar_change' | 'retry';
 
 export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRuntime {
   const doc = deps.doc ?? document;
@@ -87,6 +95,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   const storageChanged = deps.storageChanged !== undefined
     ? deps.storageChanged
     : (getWebext()?.storage?.onChanged ?? null);
+  const accountDetectTimeoutMs = deps.accountDetectTimeoutMs ?? ACCOUNT_DETECT_TIMEOUT_MS;
+  const accountDetectPollMs = deps.accountDetectPollMs ?? ACCOUNT_DETECT_POLL_MS;
+  const requestTimeoutMs = deps.requestTimeoutMs ?? SCOPE_REQUEST_TIMEOUT_MS;
+  const reloadPage = deps.onReloadPage ?? (() => win.location.reload());
 
   const lifecycleController = new AbortController();
   const { signal } = lifecycleController;
@@ -94,7 +106,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   const state: RuntimeState = {
     projects: [],
     chatIndex: new Map(),
-    expandedProjectIds: loadExpandedProjectIds(win),
+    expandedProjectIds: new Set(),
     nativeConversationIds: new Set(),
     unreadConversationIds: new Set(),
     activeConversationId: getConversationId(win.location.href),
@@ -104,7 +116,18 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let started = false;
   let disposed = false;
   let stateReady = false;
-  let stateLoading = false;
+  let accountUiState: AccountUiState = { status: 'resolving' };
+  let activeEmail: string | null = null;
+  let activeScopeKey: string | null = null;
+  let activeScopeKeys: ScopeKeySet | null = null;
+  let accountContextGeneration = 0;
+  let accountAbortController: AbortController | null = null;
+  let currentRouteIndex = getGeminiAccountRouteIndex(win.location.href);
+  // 纯内存槽位记忆：仅在聊天列表与账号一致后记录槽位对应的已确认邮箱，用于解决 A -> B -> A 与头像先到的排除条件问题。
+  const slotEmailMemory = new Map<string, string>();
+  let detectionFailureCount = 0;
+  let accountDomObserver: MutationObserver | null = null;
+
   let drivePollTimer: number | null = null;
   let syncStatus: CloudSyncStatus = createDefaultSyncStatus(true, false);
   let committedProjects: Project[] = [];
@@ -146,6 +169,112 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     sidebarLifecycle.showToast('Could not move chat. Please try again.');
   }
 
+  function isAccountConfirmed(): boolean {
+    return accountUiState.status === 'resolved' && Boolean(activeEmail) && Boolean(activeScopeKey);
+  }
+
+  function buildPromptAccountContext(): PromptAccountContext {
+    if (accountUiState.status === 'resolved' && activeScopeKeys) {
+      return {
+        status: 'resolved',
+        email: accountUiState.email,
+        scopeKey: accountUiState.scopeKey,
+        promptsKey: activeScopeKeys.promptsKey
+      };
+    }
+    if (accountUiState.status === 'unavailable') {
+      return { status: 'unavailable', canReload: accountUiState.canReload };
+    }
+    return { status: 'resolving' };
+  }
+
+  function buildResponseFoldingAccountContext(): ResponseFoldingAccountContext {
+    if (accountUiState.status === 'resolved' && activeScopeKeys) {
+      return {
+        status: 'resolved',
+        email: accountUiState.email,
+        scopeKey: accountUiState.scopeKey,
+        responseFoldsKey: activeScopeKeys.responseFoldsKey
+      };
+    }
+    if (accountUiState.status === 'unavailable') {
+      return { status: 'unavailable' };
+    }
+    return { status: 'resolving' };
+  }
+
+  function pushAccountContextToConsumers() {
+    sidebarLifecycle.getPanel()?.setAccountState(accountUiState);
+    promptStoreInstance?.setAccountContext(buildPromptAccountContext());
+    setResponseFoldingAccountContext(buildResponseFoldingAccountContext());
+  }
+
+  function cancelPendingLegacyDriveModalIfOpen() {
+    const panel = sidebarLifecycle.getPanel();
+    const pendingAttempt = panel?.getActiveLegacyDriveAttempt();
+    if (!pendingAttempt) return;
+    panel?.closeLegacyDriveModal();
+    void sendMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: pendingAttempt.email,
+      legacyDriveAction: 'cancel',
+      connectAttemptId: pendingAttempt.attemptId
+    }).catch(() => undefined);
+  }
+
+  function clearRuntimeAccountData(
+    nextUiState: AccountUiState,
+    options: { preservePendingOpenChat?: boolean } = {}
+  ) {
+    const prevScopeKey = activeScopeKey;
+    cancelPendingLegacyDriveModalIfOpen();
+    stateReady = false;
+    activeEmail = null;
+    activeScopeKey = null;
+    activeScopeKeys = null;
+    accountUiState = nextUiState;
+    committedProjects = [];
+    committedChatIndex = new Map();
+    pendingProjectPins.clear();
+    pendingChatMoves.clear();
+    state.projects = [];
+    state.chatIndex = new Map();
+    state.expandedProjectIds = new Set();
+    state.nativeConversationIds = new Set();
+    state.unreadConversationIds = new Set();
+    syncStatus = createDefaultSyncStatus(true, false);
+    updateDrivePolling();
+
+    newChatCoordinator.clearPendingNewChat();
+    if (!options.preservePendingOpenChat) {
+      deletedChatOpenTracker.clear();
+    }
+    dragCoordinator.clearDragFeedback();
+    nativeChatSync.onAccountContextChanged(null, prevScopeKey);
+    sidebarLifecycle.getPanel()?.closeAllOverlays();
+    sidebarLifecycle.getPanel()?.setSyncStatus(syncStatus);
+    pushAccountContextToConsumers();
+    sidebarLifecycle.getPanel()?.render(state);
+  }
+
+  function sendScopedMessage(message: BackgroundRequest): Promise<BackgroundResponse> {
+    if (!activeEmail) {
+      return Promise.resolve({ ok: false, error: 'Google account could not be confirmed.' });
+    }
+    if (message.type === 'updateReviewPrompt' || message.type === 'setResponseFoldingEnabled') {
+      return sendMessage(message);
+    }
+    return sendMessage({ ...message, detectedEmail: activeEmail });
+  }
+
+  function persistExpandedProjectsForScope(email: string, ids: Set<string>) {
+    void sendMessage({
+      type: 'setExpandedProjects',
+      detectedEmail: email,
+      projectIds: Array.from(ids)
+    }).catch(() => undefined);
+  }
+
   function reprojectState() {
     const projected = projectOptimisticState(
       committedProjects,
@@ -175,7 +304,9 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
         changed = true;
       }
     }
-    if (changed) saveExpandedProjectIds(win, state.expandedProjectIds);
+    if (changed && activeEmail) {
+      persistExpandedProjectsForScope(activeEmail, state.expandedProjectIds);
+    }
   }
 
   function isReviewPromptUiBusy(): boolean {
@@ -198,7 +329,14 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   async function maybeShowReviewPrompt() {
-    if (disposed || reviewPromptCheckedInSession || reviewPromptInFlight || !stateReady || doc.visibilityState !== 'visible') {
+    if (
+      disposed ||
+      reviewPromptCheckedInSession ||
+      reviewPromptInFlight ||
+      !stateReady ||
+      !isAccountConfirmed() ||
+      doc.visibilityState !== 'visible'
+    ) {
       return;
     }
     if (isReviewPromptUiBusy()) {
@@ -206,16 +344,17 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       return;
     }
 
+    const reqGen = accountContextGeneration;
     reviewPromptInFlight = true;
     let response: BackgroundResponse;
     try {
-      response = await sendMessage({ type: 'claimReviewPrompt' });
+      response = await sendScopedMessage({ type: 'claimReviewPrompt' });
     } catch {
       return;
     } finally {
       reviewPromptInFlight = false;
     }
-    if (disposed || !response.ok || !response.shouldShowReviewPrompt) return;
+    if (disposed || reqGen !== accountContextGeneration || !response.ok || !response.shouldShowReviewPrompt) return;
 
     reviewPromptCheckedInSession = true;
     closeReviewPromptCard = showReviewPromptCard({
@@ -237,10 +376,22 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   function requestSyncIfStale(bypassBackoff = false) {
-    if (disposed || !syncStatus.enabled || !syncStatus.available || syncStatus.state === 'auth_expired') return;
-    void sendMessage({ type: 'syncIfStale', ...(bypassBackoff ? { bypassBackoff: true } : {}) })
+    if (
+      disposed ||
+      !isAccountConfirmed() ||
+      !syncStatus.enabled ||
+      !syncStatus.available ||
+      syncStatus.state === 'auth_expired'
+    ) {
+      return;
+    }
+    const reqGen = accountContextGeneration;
+    const reqScope = activeScopeKey;
+    void sendScopedMessage({ type: 'syncIfStale', ...(bypassBackoff ? { bypassBackoff: true } : {}) })
       .then((response) => {
-        if (!disposed && response.syncStatus) updateSyncStatus(response.syncStatus);
+        if (!disposed && reqGen === accountContextGeneration && reqScope === activeScopeKey && response.syncStatus) {
+          updateSyncStatus(response.syncStatus);
+        }
       })
       .catch(() => undefined);
   }
@@ -248,6 +399,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   function updateDrivePolling() {
     const shouldPoll =
       !disposed &&
+      isAccountConfirmed() &&
       syncStatus.enabled &&
       syncStatus.available &&
       syncStatus.state !== 'auth_expired' &&
@@ -273,29 +425,156 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     updateDrivePolling();
   }
 
-  async function loadInitialState() {
-    if (disposed || stateReady || stateLoading) return;
-    stateLoading = true;
-    try {
-      const [stateResponse, syncResponse] = await Promise.all([
-        withTimeout(sendMessage({ type: 'getState' }), 4000),
-        withTimeout(sendMessage({ type: 'getSyncStatus' }), 4000).catch(() => null)
-      ]);
-      if (disposed) return;
-      if (syncResponse?.syncStatus) {
-        updateSyncStatus(syncResponse.syncStatus);
+  // 解析页面 Google 账号并加载作用域数据；新一轮导航或重试会立刻取代并中止旧轮次请求，绝不卡死在旧 in-flight。
+  async function reconcileAccountContext(
+    trigger: AccountResolveTrigger,
+    previousRouteIndexForSwitch?: string
+  ): Promise<void> {
+    if (disposed) return;
+
+    const gen = ++accountContextGeneration;
+    accountAbortController?.abort();
+    const controller = new AbortController();
+    accountAbortController = controller;
+
+    const nextRouteIndex = getGeminiAccountRouteIndex(win.location.href);
+    const prevRouteIndex = previousRouteIndexForSwitch ?? currentRouteIndex;
+    currentRouteIndex = nextRouteIndex;
+
+    if (trigger === 'route_slot_change') {
+      detectionFailureCount = 0;
+    }
+
+    // 仅在 URL 槽位实际切向不同槽位时，才对当前代次临时排除旧槽位已确认的邮箱；
+    // A -> B -> A 切回或手动重试一律不排除，且该排除严格绑定当前代次。
+    let excludedEmail: string | null = null;
+    if (trigger === 'route_slot_change' && prevRouteIndex !== nextRouteIndex) {
+      const prevSlotEmail = slotEmailMemory.get(prevRouteIndex) ?? null;
+      const nextSlotEmail = slotEmailMemory.get(nextRouteIndex) ?? null;
+      if (prevSlotEmail && prevSlotEmail !== nextSlotEmail) {
+        excludedEmail = prevSlotEmail;
       }
-      if (!stateResponse.ok) throw new Error(stateResponse.error);
-      if (stateReady || !stateResponse.state) return;
+    }
+
+    // 若当前已有旧作用域或尚未就绪，先切入 resolving 暂停读写与原生菜单注入。
+    // 首次冷启动时保留 sessionStorage 中的跨重载删聊待检测意图，切号时则立刻清空。
+    if (trigger === 'route_slot_change' || trigger === 'avatar_change' || !stateReady) {
+      clearRuntimeAccountData({ status: 'resolving' }, { preservePendingOpenChat: trigger === 'init' });
+    }
+
+    let detectedEmail: string | null = null;
+    try {
+      detectedEmail = await waitForGeminiAccountEmail(accountDetectTimeoutMs, {
+        doc,
+        pollIntervalMs: accountDetectPollMs,
+        ignoredEmail: excludedEmail,
+        signal: controller.signal
+      });
+    } catch {
+      detectedEmail = null;
+    }
+
+    if (disposed || gen !== accountContextGeneration || controller.signal.aborted) return;
+
+    if (!detectedEmail) {
+      detectionFailureCount += 1;
+      clearRuntimeAccountData({ status: 'unavailable', canReload: detectionFailureCount >= 2 });
+      return;
+    }
+
+    try {
+      const scopeRes = await withTimeout(
+        sendMessage({ type: 'resolveAccountScope', detectedEmail }),
+        requestTimeoutMs
+      );
+      if (disposed || gen !== accountContextGeneration || controller.signal.aborted) return;
+      if (!scopeRes.ok || !isValidAccountScopeId(scopeRes.scopeKey)) {
+        throw new Error(!scopeRes.ok ? scopeRes.error : 'Invalid account scope.');
+      }
+
+      const scopeKey = scopeRes.scopeKey;
+      const scopeKeys = getScopeKeySet(scopeKey);
+      const expandedFromSession = Array.isArray(scopeRes.expandedProjectIds)
+        ? scopeRes.expandedProjectIds.filter((id): id is string => isSafeId(id))
+        : [];
+
+      const [stateRes, syncRes] = await Promise.all([
+        withTimeout(sendMessage({ type: 'getState', detectedEmail }), requestTimeoutMs),
+        withTimeout(sendMessage({ type: 'getSyncStatus', detectedEmail }), requestTimeoutMs).catch(() => null)
+      ]);
+      if (disposed || gen !== accountContextGeneration || controller.signal.aborted) return;
+      if (!stateRes.ok || !stateRes.state) {
+        throw new Error(!stateRes.ok ? stateRes.error : 'Could not load account state.');
+      }
+
+      const prevScopeKey = activeScopeKey;
+      detectionFailureCount = 0;
+      activeEmail = detectedEmail;
+      activeScopeKey = scopeKey;
+      activeScopeKeys = scopeKeys;
+      accountUiState = { status: 'resolved', email: detectedEmail, scopeKey };
+      state.expandedProjectIds = new Set(expandedFromSession);
+      storageSyncSeq += 1;
       stateReady = true;
-      applyCommittedState(stateResponse.state);
+
+      if (syncRes?.syncStatus) {
+        syncStatus = syncRes.syncStatus;
+      } else {
+        syncStatus = createDefaultSyncStatus(true, false);
+      }
+
+      applyCommittedState(stateRes.state);
       pruneExpandedProjectIds();
+      nativeChatSync.onAccountContextChanged(scopeKey, prevScopeKey);
+      sidebarLifecycle.getPanel()?.setSyncStatus(syncStatus);
+      pushAccountContextToConsumers();
+      updateDrivePolling();
+      sidebarLifecycle.scheduleRescan(0);
       requestSyncIfStale();
     } catch (error) {
-      console.warn('[gemini-projects] getState failed', error);
-    } finally {
-      stateLoading = false;
+      if (disposed || gen !== accountContextGeneration || controller.signal.aborted) return;
+      console.warn('[gemini-projects] account scope resolution failed', error);
+      detectionFailureCount += 1;
+      clearRuntimeAccountData({ status: 'unavailable', canReload: detectionFailureCount >= 2 });
     }
+  }
+
+  function handleRetryAccount() {
+    if (disposed) return;
+    void reconcileAccountContext('retry');
+  }
+
+  function checkAvatarAccountMutation() {
+    if (disposed) return;
+    const domEmail = extractGeminiAccountEmailFromDom(doc);
+    if (!domEmail) return;
+
+    if (accountUiState.status === 'resolved') {
+      if (domEmail !== activeEmail) {
+        void reconcileAccountContext('avatar_change');
+      }
+      return;
+    }
+
+    if (accountUiState.status === 'unavailable') {
+      // 之前识别失败或被旧槽位排除时，一旦 DOM 出现有效账号锚点自动恢复。
+      void reconcileAccountContext('avatar_change');
+    }
+  }
+
+  function installAccountDomObserver() {
+    if (accountDomObserver || !doc.body) return;
+    const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+    if (!Observer) return;
+    accountDomObserver = new Observer(() => {
+      checkAvatarAccountMutation();
+    });
+    accountDomObserver.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'title', 'href']
+    });
   }
 
   async function loadResponseFoldingPreference() {
@@ -310,31 +589,103 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   async function handleSyncNow(): Promise<CloudSyncStatus> {
-    const response = await sendMessage({ type: 'syncNow' });
-    if (response.syncStatus) updateSyncStatus(response.syncStatus);
+    const reqGen = accountContextGeneration;
+    const response = await sendScopedMessage({ type: 'syncNow' });
+    if (reqGen === accountContextGeneration && response.syncStatus) updateSyncStatus(response.syncStatus);
     if (!response.ok) throw new Error(response.error);
     return response.syncStatus ?? syncStatus;
   }
 
-  async function handleConnectGoogleDrive(): Promise<CloudSyncStatus> {
-    const response = await sendMessage({ type: 'connectGoogleDrive' });
+  async function handleConnectGoogleDrive(): Promise<ConnectGoogleDriveResult> {
+    const reqGen = accountContextGeneration;
+    const reqEmail = activeEmail;
+    if (!reqEmail) throw new Error('Google account could not be confirmed.');
+
+    const response = await sendMessage({ type: 'connectGoogleDrive', detectedEmail: reqEmail });
+    if (disposed || reqGen !== accountContextGeneration || activeEmail !== reqEmail) {
+      // 连接完成时若已切号，立刻按原尝试 ID 取消待确认令牌，避免误提交或污染新账号。
+      if (response.ok && response.needsLegacyDriveChoice && response.connectAttemptId) {
+        void sendMessage({
+          type: 'connectGoogleDrive',
+          detectedEmail: reqEmail,
+          legacyDriveAction: 'cancel',
+          connectAttemptId: response.connectAttemptId
+        }).catch(() => undefined);
+      }
+      throw new Error('Google account changed during connection. Please try again.');
+    }
     if (response.syncStatus) updateSyncStatus(response.syncStatus);
     if (!response.ok) throw new Error(response.error);
-    return response.syncStatus ?? syncStatus;
+    return {
+      ...(response.syncStatus ?? syncStatus),
+      ...(response.needsLegacyDriveChoice ? { needsLegacyDriveChoice: true } : {}),
+      ...(response.connectAttemptId ? { connectAttemptId: response.connectAttemptId } : {}),
+      ...(response.accountEmail ? { accountEmail: response.accountEmail } : { accountEmail: reqEmail })
+    };
+  }
+
+  async function handleResolveLegacyDriveChoice(
+    email: string,
+    action: LegacyDriveAction,
+    attemptId: string
+  ): Promise<LegacyDriveChoiceResponse> {
+    const reqGen = accountContextGeneration;
+    const response = await sendMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: email,
+      legacyDriveAction: action,
+      connectAttemptId: attemptId
+    });
+    const isSameAccount = !disposed && reqGen === accountContextGeneration && activeEmail === email;
+    if (isSameAccount && response.syncStatus) {
+      updateSyncStatus(response.syncStatus);
+    }
+    if (response.ok) {
+      return {
+        ok: true,
+        status: response.syncStatus ?? syncStatus,
+        ...(response.staleAttempt ? { staleAttempt: true } : {})
+      };
+    }
+    return {
+      ok: false,
+      error: response.error,
+      status: response.syncStatus ?? syncStatus,
+      ...(response.needsLegacyDriveChoice ? { needsLegacyDriveChoice: true } : {}),
+      ...(response.connectAttemptId ? { connectAttemptId: response.connectAttemptId } : {}),
+      ...(response.staleAttempt ? { staleAttempt: true } : {})
+    };
   }
 
   async function handleDisconnectGoogleDrive(): Promise<CloudSyncStatus> {
-    const response = await sendMessage({ type: 'disconnectGoogleDrive' });
-    if (response.syncStatus) updateSyncStatus(response.syncStatus);
+    const reqGen = accountContextGeneration;
+    const response = await sendScopedMessage({ type: 'disconnectGoogleDrive' });
+    if (reqGen === accountContextGeneration && response.syncStatus) updateSyncStatus(response.syncStatus);
     if (!response.ok) throw new Error(response.error);
     return response.syncStatus ?? syncStatus;
   }
 
+  async function handleBackup(): Promise<void> {
+    if (!activeEmail) throw new Error('Google account could not be confirmed.');
+    await exportAllData({ detectedEmail: activeEmail, sendMessage });
+  }
+
+  function handleRestore(onComplete: (result: { success: boolean; message: string }) => void): void {
+    const email = activeEmail;
+    if (!email) {
+      onComplete({ success: false, message: 'Google account could not be confirmed.' });
+      return;
+    }
+    triggerImport(onComplete, { detectedEmail: email, sendMessage });
+  }
+
   async function handleSaveProject(project: Project, editing: boolean) {
+    if (!isAccountConfirmed()) throw new Error('Google account could not be confirmed.');
+    const reqGen = accountContextGeneration;
     const beforeStorageSeq = storageSyncSeq;
-    const response = await sendMessage({ type: 'upsertProject', project, editing });
+    const response = await sendScopedMessage({ type: 'upsertProject', project, editing });
     if (!response.ok) throw new Error(response.error);
-    if (disposed) return;
+    if (disposed || reqGen !== accountContextGeneration) return;
     if (response.state && storageSyncSeq === beforeStorageSeq) {
       applyCommittedState(response.state);
       sidebarLifecycle.getPanel()?.render(state);
@@ -345,17 +696,20 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   function handleToggleProjectExpand(projectId: string) {
+    if (!isAccountConfirmed() || !activeEmail) return;
     state.activeConversationId = getConversationId(win.location.href);
     if (state.expandedProjectIds.has(projectId)) {
       state.expandedProjectIds.delete(projectId);
     } else {
       state.expandedProjectIds.add(projectId);
     }
-    saveExpandedProjectIds(win, state.expandedProjectIds);
+    persistExpandedProjectsForScope(activeEmail, state.expandedProjectIds);
     sidebarLifecycle.getPanel()?.render(state);
   }
 
   async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
+    if (!isAccountConfirmed()) throw new Error('Google account could not be confirmed.');
+    const reqGen = accountContextGeneration;
     const token = ++optimisticSeq;
     const beforeStorageSeq = storageSyncSeq;
     pendingProjectPins.set(projectId, { token, isPinned });
@@ -363,10 +717,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     sidebarLifecycle.getPanel()?.render(state);
 
     try {
-      const response = await sendMessage({ type: 'setProjectPinned', projectId, isPinned });
+      const response = await sendScopedMessage({ type: 'setProjectPinned', projectId, isPinned });
       if (!response.ok) throw new Error(response.error);
-      // 仅当期间没有更新的 storage.onChanged 到达时才用响应快照兜底，防止覆盖 Drive 合并后的新状态。
-      if (!disposed && response.state && storageSyncSeq === beforeStorageSeq) {
+      // 仅当期间没有切号且没有更新的 storage.onChanged 到达时才用响应快照兜底。
+      if (!disposed && reqGen === accountContextGeneration && response.state && storageSyncSeq === beforeStorageSeq) {
         committedProjects = response.state.projects;
         committedChatIndex = new Map(Object.entries(response.state.chatIndex));
       }
@@ -374,7 +728,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       if (pendingProjectPins.get(projectId)?.token === token) {
         pendingProjectPins.delete(projectId);
       }
-      if (!disposed) {
+      if (!disposed && reqGen === accountContextGeneration) {
         reprojectState();
         sidebarLifecycle.getPanel()?.render(state);
       }
@@ -383,13 +737,17 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
   function handleToggleCollapse(collapsed: boolean) {
     state.uiPrefs.projectsCollapsed = collapsed;
-    sendMessage({ type: 'updateUiPrefs', prefs: { projectsCollapsed: collapsed } }).catch(() => undefined);
+    if (isAccountConfirmed()) {
+      sendScopedMessage({ type: 'updateUiPrefs', prefs: { projectsCollapsed: collapsed } }).catch(() => undefined);
+    }
     sidebarLifecycle.getPanel()?.render(state);
   }
 
   function handleToggleIconMotion(enabled: boolean) {
     state.uiPrefs.iconMotionEnabled = enabled;
-    sendMessage({ type: 'updateUiPrefs', prefs: { iconMotionEnabled: enabled } }).catch(() => undefined);
+    if (isAccountConfirmed()) {
+      sendScopedMessage({ type: 'updateUiPrefs', prefs: { iconMotionEnabled: enabled } }).catch(() => undefined);
+    }
     sidebarLifecycle.getPanel()?.render(state);
   }
 
@@ -400,15 +758,18 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   async function handleDeleteProject(projectId: string) {
+    if (!isAccountConfirmed() || !activeEmail) return;
+    const reqGen = accountContextGeneration;
+    const reqEmail = activeEmail;
     const beforeStorageSeq = storageSyncSeq;
-    const response = await sendMessage({ type: 'deleteProject', projectId });
-    if (disposed || !response.ok || !response.state) return;
+    const response = await sendScopedMessage({ type: 'deleteProject', projectId });
+    if (disposed || reqGen !== accountContextGeneration || !response.ok || !response.state) return;
     if (newChatCoordinator.getPendingProjectId() === projectId) newChatCoordinator.clearPendingNewChat();
     if (storageSyncSeq === beforeStorageSeq) {
       applyCommittedState(response.state);
     }
     if (state.expandedProjectIds.delete(projectId)) {
-      saveExpandedProjectIds(win, state.expandedProjectIds);
+      persistExpandedProjectsForScope(reqEmail, state.expandedProjectIds);
     }
     nativeChatSync.applyNativeChatVisibility();
     sidebarLifecycle.getPanel()?.render(state);
@@ -421,6 +782,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     expectedCurrentProjectId?: string | null,
     fallbackMetadata?: NativeChatMetadata
   ): Promise<{ conflict?: boolean }> {
+    if (!isAccountConfirmed()) throw new Error('Google account could not be confirmed.');
+    const reqGen = accountContextGeneration;
     const existing = state.chatIndex.get(conversationId);
     const link = !existing?.lastUrl && !fallbackMetadata
       ? nativeChatSync.findNativeLinkByConversationId(conversationId)
@@ -449,7 +812,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
 
     try {
-      const response = await sendMessage({
+      const response = await sendScopedMessage({
         type: 'moveChat',
         conversationId,
         projectId,
@@ -457,14 +820,14 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
         ...(expectedCurrentProjectId !== undefined ? { expectedCurrentProjectId } : {})
       });
       if (!response.ok) throw new Error(response.error);
-      if (!disposed && response.state && storageSyncSeq === beforeStorageSeq) {
+      if (!disposed && reqGen === accountContextGeneration && response.state && storageSyncSeq === beforeStorageSeq) {
         committedProjects = response.state.projects;
         committedChatIndex = new Map(Object.entries(response.state.chatIndex));
       }
       if (response.conflict) {
         return { conflict: true };
       }
-      if (!disposed && projectId !== null) {
+      if (!disposed && reqGen === accountContextGeneration && projectId !== null) {
         scheduleReviewPromptCheck(6000);
       }
       return { conflict: false };
@@ -472,7 +835,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       if (pendingChatMoves.get(conversationId)?.token === token) {
         pendingChatMoves.delete(conversationId);
       }
-      if (!disposed) {
+      if (!disposed && reqGen === accountContextGeneration) {
         reprojectState();
         nativeChatSync.applyNativeChatVisibility();
         sidebarLifecycle.getPanel()?.render(state);
@@ -485,6 +848,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     expectedCurrentProjectId: string | null,
     restoreProjectId: string | null
   ) {
+    if (!isAccountConfirmed()) return;
     const localProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
     if (localProjectId !== expectedCurrentProjectId) {
       sidebarLifecycle.showToast('Chat was already moved elsewhere');
@@ -501,6 +865,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     projectId: string | null,
     sourcePanel: ProjectsPanelHandle | null
   ) {
+    if (!isAccountConfirmed() || !nativeChatSync.isNativeConversationAllowed(conversationId)) return;
     const previousProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
     const targetProject = projectId ? state.projects.find((p) => p.id === projectId) : null;
     const message = targetProject
@@ -524,12 +889,18 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     now,
     isStateReady: () => stateReady,
     isDisposed: () => disposed,
+    isAccountConfirmed,
     getSidebarRoot: () => sidebarLifecycle.getSidebarRoot(),
     isSidebarExpanded: (sidebar) => sidebarLifecycle.isExpandedSidebar(sidebar),
-    sendMessage,
+    sendMessage: sendScopedMessage,
     scheduleRescan: (delay) => sidebarLifecycle.scheduleRescan(delay),
     clearDragFeedback: () => dragCoordinator.clearDragFeedback(),
     isPendingChatMove: (conversationId) => pendingChatMoves.has(conversationId),
+    onChatListSettled: () => {
+      if (activeEmail) {
+        slotEmailMemory.set(getGeminiAccountRouteIndex(win.location.href), activeEmail);
+      }
+    },
     onConfirmedNativeDelete: (conversationId) => {
       void handleMoveChat(conversationId, null).catch(() => undefined);
     },
@@ -543,7 +914,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     win,
     state,
     now,
-    isStateReady: () => stateReady,
+    isStateReady: () => stateReady && isAccountConfirmed(),
     isDisposed: () => disposed,
     shouldDelayForFade: () => !prefersReducedMotion(),
     onDetectedDeletedChat: (conversationId) => {
@@ -558,6 +929,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     signal,
     state,
     now,
+    getScopeKey: () => activeScopeKey,
+    getContextVersion: () => accountContextGeneration,
     getSidebarRoot: () => sidebarLifecycle.getSidebarRoot(),
     getChatsList: () => nativeChatSync.getChatsList(),
     setPendingNewChatProject: (project) => sidebarLifecycle.setPendingNewChatProject(project),
@@ -570,12 +943,13 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onExpandProject: (projectId) => {
       if (!state.expandedProjectIds.has(projectId)) {
         state.expandedProjectIds.add(projectId);
-        saveExpandedProjectIds(win, state.expandedProjectIds);
+        if (activeEmail) persistExpandedProjectsForScope(activeEmail, state.expandedProjectIds);
       }
     },
     onAssignNewChat: (conversationId, project, initialMetadata) => {
+      const reqGen = accountContextGeneration;
       void handleMoveChat(conversationId, project.id, null, initialMetadata).then((result) => {
-        if (disposed || result.conflict !== false) return;
+        if (disposed || reqGen !== accountContextGeneration || result.conflict !== false) return;
         sidebarLifecycle.showToast(`Added to ${project.name}`, {
           label: 'Undo',
           onAction: () => {
@@ -587,6 +961,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onRenderPanel: () => sidebarLifecycle.getPanel()?.render(state),
     scheduleRescan: (delay) => sidebarLifecycle.scheduleRescan(delay),
     onUrlUpdated: (previousUrl, nextUrl) => deletedChatOpenTracker.syncFromUrl(previousUrl, nextUrl),
+    onRouteSlotChanged: (previousUrl) => {
+      const prevSlot = getGeminiAccountRouteIndex(previousUrl);
+      void reconcileAccountContext('route_slot_change', prevSlot);
+    },
     onClearPendingOpenChat: () => deletedChatOpenTracker.clear()
   });
 
@@ -598,7 +976,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     getChatsList: () => nativeChatSync.getChatsList(),
     clearPanelDragFeedback: () => sidebarLifecycle.getPanel()?.clearDragFeedback(),
     showToast: (message, action) => sidebarLifecycle.showToast(message, action),
+    canDragNativeChat: (conversationId, link) => nativeChatSync.isNativeConversationAllowed(conversationId, link),
+    canUnassignChat: () => isAccountConfirmed() && nativeChatSync.isNativeChatListConsistent(),
     onUnassignChat: (conversationId, previousProjectId) => {
+      if (!isAccountConfirmed()) return;
       const sourcePanel = sidebarLifecycle.getPanel();
       sidebarLifecycle.showToast('Removed from project', {
         label: 'Undo',
@@ -618,7 +999,9 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     state,
     isDisposed: () => disposed,
     isStateReady: () => stateReady,
-    loadInitialState,
+    loadInitialState: async () => {
+      // 账号状态由 reconcileAccountContext 统一驱动，避免 rescanSidebar 重复触发无代次的加载。
+    },
     getSyncStatus: () => syncStatus,
     projectActions: {
       onSaveProject: handleSaveProject,
@@ -636,14 +1019,18 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       onRemoveChatFromProject: async (conversationId) => { await handleMoveChat(conversationId, null); },
       onMoveChatToProject: async (conversationId, projectId) => { await handleMoveChat(conversationId, projectId); },
       onUndoMoveChat: handleUndoMoveChat,
-      canRunNativeChatAction: (conversationId) => nativeChatSync.canRunNativeChatAction(conversationId),
+      canRunNativeChatAction: (conversationId) =>
+        nativeChatSync.isNativeChatListConsistent() && nativeChatSync.canRunNativeChatAction(conversationId),
       onNativeChatAction: (conversationId, action) => nativeChatSync.handleNativeChatAction(conversationId, action)
     },
     syncActions: {
       getSyncStatus: () => syncStatus,
       onSyncNow: handleSyncNow,
       onConnectGoogleDrive: handleConnectGoogleDrive,
-      onDisconnectGoogleDrive: handleDisconnectGoogleDrive
+      onResolveLegacyDriveChoice: handleResolveLegacyDriveChoice,
+      onDisconnectGoogleDrive: handleDisconnectGoogleDrive,
+      onBackup: handleBackup,
+      onRestore: handleRestore
     },
     preferenceActions: {
       onToggleCollapse: handleToggleCollapse,
@@ -651,6 +1038,14 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       getResponseFoldingEnabled: () => responseFoldingEnabled,
       onToggleResponseFolding: handleToggleResponseFolding
     },
+    accountActions: {
+      getAccountState: () => accountUiState,
+      onRetryAccount: handleRetryAccount,
+      onReloadPage: reloadPage
+    },
+    canEnhanceNativeChatMenu: () => isAccountConfirmed() && nativeChatSync.isNativeChatListConsistent(),
+    canEnhanceNativeChatConversation: (conversationId, link) =>
+      nativeChatSync.isNativeConversationAllowed(conversationId, link),
     onSyncUrl: () => newChatCoordinator.syncActiveConversationFromUrl(),
     onSparkSurface: () => {
       newChatCoordinator.clearPendingNewChat();
@@ -686,7 +1081,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     doc.documentElement.appendChild(style);
   }
 
-  // 监听 storage 变更，保证多标签页、云同步与备份恢复后状态实时同步。
+  // 监听当前账号作用域对应的 storage 变更，保证多标签页、云同步与备份恢复后状态实时同步。
   function installStorageSync() {
     if (!storageChanged?.addListener || storageListener) return;
     storageListener = (changes, area) => {
@@ -702,12 +1097,13 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
           closeReviewPromptCard = null;
         }
       }
-      if (changes[SYNC_LOCAL_META_KEY]) {
-        const meta = changes[SYNC_LOCAL_META_KEY].newValue as SyncLocalMeta | undefined;
+      if (!activeScopeKeys) return;
+      if (changes[activeScopeKeys.syncMetaKey]) {
+        const meta = changes[activeScopeKeys.syncMetaKey].newValue as SyncLocalMeta | undefined;
         if (meta?.status) updateSyncStatus(meta.status);
       }
-      if (!changes[STORAGE_KEY]) return;
-      const next = changes[STORAGE_KEY].newValue as StoredState | undefined;
+      if (!changes[activeScopeKeys.projectsKey]) return;
+      const next = changes[activeScopeKeys.projectsKey].newValue as StoredState | undefined;
       if (!next) return;
       stateReady = true;
       storageSyncSeq += 1;
@@ -720,8 +1116,12 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   function installLifecycleRescans() {
-    win.addEventListener('pageshow', () => sidebarLifecycle.scheduleRescan(0), { signal });
+    win.addEventListener('pageshow', () => {
+      checkAvatarAccountMutation();
+      sidebarLifecycle.scheduleRescan(0);
+    }, { signal });
     win.addEventListener('focus', () => {
+      checkAvatarAccountMutation();
       sidebarLifecycle.scheduleRescan(0);
       requestSyncIfStale();
     }, { signal });
@@ -729,6 +1129,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     doc.addEventListener('visibilitychange', () => {
       updateDrivePolling();
       if (doc.visibilityState === 'visible') {
+        checkAvatarAccountMutation();
         if (!reviewPromptCheckedInSession) scheduleReviewPromptCheck(2500);
         sidebarLifecycle.scheduleRescan(0);
         requestSyncIfStale();
@@ -743,25 +1144,46 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
     installNativeHideStyle();
     installStorageSync();
-    await Promise.all([loadInitialState(), loadResponseFoldingPreference()]);
-    if (disposed) return;
+    installAccountDomObserver();
 
-    sidebarLifecycle.observeDocumentForSidebar();
-    installLifecycleRescans();
     runStage('responseFolding', () => {
-      disposeResponseFolding = initGeminiResponseFolding({ sendMessage });
+      disposeResponseFolding = initGeminiResponseFolding({
+        sendMessage,
+        accountContext: buildResponseFoldingAccountContext()
+      });
     });
     runStage('prompts', () => {
-      promptStoreInstance = createPromptStore({ sendMessage, storageChanged });
+      promptStoreInstance = createPromptStore({
+        sendMessage,
+        storageChanged,
+        accountContext: buildPromptAccountContext(),
+        onRetryAccount: handleRetryAccount,
+        onReloadPage: reloadPage
+      });
       promptStoreInstance.onUsage = () => scheduleReviewPromptCheck(2000);
       promptsHandle = prompts.bootstrap({ store: promptStoreInstance });
     });
+
+    sidebarLifecycle.observeDocumentForSidebar();
+    installLifecycleRescans();
+
+    await Promise.all([
+      reconcileAccountContext('init'),
+      loadResponseFoldingPreference()
+    ]);
+    if (disposed) return;
+
     scheduleReviewPromptCheck(4000);
   }
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    accountContextGeneration += 1;
+    accountAbortController?.abort();
+    accountAbortController = null;
+    accountDomObserver?.disconnect();
+    accountDomObserver = null;
     lifecycleController.abort();
 
     if (storageListener && storageChanged?.removeListener) {
@@ -798,27 +1220,24 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
     pendingProjectPins.clear();
     pendingChatMoves.clear();
+    slotEmailMemory.clear();
     doc.getElementById(NATIVE_HIDE_STYLE_ID)?.remove();
-    doc.getElementById('gp-review-prompt-host')?.remove();
     doc.documentElement.removeAttribute('data-gp-build');
-  }
-
-  function getStateSnapshot(): Readonly<RuntimeState> {
-    return {
-      projects: state.projects.map((project) => ({ ...project })),
-      chatIndex: new Map(Array.from(state.chatIndex.entries(), ([id, ref]) => [id, { ...ref }])),
-      expandedProjectIds: new Set(state.expandedProjectIds),
-      nativeConversationIds: new Set(state.nativeConversationIds),
-      unreadConversationIds: new Set(state.unreadConversationIds),
-      activeConversationId: state.activeConversationId,
-      uiPrefs: { ...state.uiPrefs }
-    };
   }
 
   return {
     start,
-    dispose,
-    getStateSnapshot,
-    rescanNow: () => sidebarLifecycle.rescanSidebar()
+    getStateSnapshot: () => ({
+      ...state,
+      projects: [...state.projects],
+      chatIndex: new Map(state.chatIndex),
+      expandedProjectIds: new Set(state.expandedProjectIds),
+      nativeConversationIds: new Set(state.nativeConversationIds),
+      unreadConversationIds: new Set(state.unreadConversationIds),
+      uiPrefs: { ...state.uiPrefs }
+    }),
+    getAccountState: () => accountUiState,
+    rescanNow: () => sidebarLifecycle.rescanSidebar(),
+    dispose
   };
 }

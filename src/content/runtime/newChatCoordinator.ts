@@ -1,3 +1,4 @@
+import { getGeminiAccountRouteIndex } from '../../shared/accountScope';
 import { normalizeChatUrl } from '../../shared/storage';
 import type { NativeChatMetadata, Project, RuntimeState } from '../../shared/types';
 import { getConversationId } from '../dom/anchors';
@@ -34,7 +35,10 @@ export interface NewChatCoordinatorDeps {
   onRenderPanel: () => void;
   scheduleRescan: (delay?: number) => void;
   onUrlUpdated?: (previousUrl: string, nextUrl: string) => void;
+  onRouteSlotChanged?: (previousUrl: string, nextUrl: string) => void;
   onClearPendingOpenChat?: () => void;
+  getScopeKey?: () => string | null;
+  getContextVersion?: () => number;
 }
 
 export interface NewChatCoordinator {
@@ -118,6 +122,8 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
   }
 
   function handleNewChatInProject(projectId: string) {
+    const scopeKey = deps.getScopeKey ? deps.getScopeKey() : 'default';
+    if (!scopeKey) return;
     const project = state.projects.find((item) => item.id === projectId);
     if (!project) return;
     deps.onClearPendingOpenChat?.();
@@ -126,8 +132,8 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
     clearPendingNewChatNavTimers();
     pendingNewChatTarget = {
       projectId,
-      scopeKey: 'shared',
-      contextVersion: 0,
+      scopeKey,
+      contextVersion: deps.getContextVersion?.() ?? 0,
       baselineConversationIds: new Set([...state.nativeConversationIds, ...state.chatIndex.keys()])
     };
     if (isBlankNewChatUrl(win.location.href, win.location.origin)) {
@@ -147,9 +153,13 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
     const nextId = getConversationId(nextUrl);
     const strictAppId = extractAppConversationId(nextUrl, win.location.origin);
     const activeChanged = nextId !== previousActiveId;
-    const userSlotChanged =
+    const routeSlotChanged =
       previousUrl !== nextUrl &&
-      extractUserSlot(previousUrl, win.location.origin) !== extractUserSlot(nextUrl, win.location.origin);
+      getGeminiAccountRouteIndex(previousUrl) !== getGeminiAccountRouteIndex(nextUrl);
+    const userSlotChanged =
+      routeSlotChanged ||
+      (previousUrl !== nextUrl &&
+        extractUserSlot(previousUrl, win.location.origin) !== extractUserSlot(nextUrl, win.location.origin));
     let clearedUnread = false;
     if (userSlotChanged) {
       deps.clearUnreadTracking();
@@ -170,6 +180,9 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
       deps.trackLeftActiveConversation(previousActiveId);
     }
     deps.onUrlUpdated?.(previousUrl, nextUrl);
+    if (routeSlotChanged) {
+      deps.onRouteSlotChanged?.(previousUrl, nextUrl);
+    }
 
     if (pendingNewChatTarget && userSlotChanged) {
       clearPendingNewChat();
@@ -185,8 +198,8 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
         previousWasBlankNewChat,
         nextIsBlankNewChat,
         nextConversationId: extractAppConversationId(nextUrl, win.location.origin),
-        currentScopeKey: 'shared',
-        currentContextVersion: 0,
+        currentScopeKey: deps.getScopeKey ? deps.getScopeKey() : 'default',
+        currentContextVersion: deps.getContextVersion?.() ?? 0,
         projectExists: Boolean(project),
         // 原生侧栏可能先于路由更新出现新对话，已有历史由点击时的快照覆盖。
         knownConversationIds: new Set(

@@ -1,4 +1,3 @@
-import { PROMPTS_KEY } from '../../shared/prompts';
 import { isSafeId } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import type { BackgroundHandlerContext } from './context';
@@ -30,7 +29,8 @@ export async function handlePromptsRequest(
     }
   }
 
-  return ctx.runSerialized<BackgroundResponse>(async () => {
+  let shouldCountReviewAction = false;
+  const response = await ctx.runSerialized<BackgroundResponse>(async () => {
     if (message.type === 'getPrompts') {
       return { ok: true, prompts: await ctx.getPrompts() };
     }
@@ -70,13 +70,15 @@ export async function handlePromptsRequest(
     }
 
     const next = { ...current, prompts };
-    await ctx.local.set({ [PROMPTS_KEY]: next });
+    await ctx.local.set({ [ctx.keys.promptsKey]: next });
     ctx.setCachedPrompts(next);
     if (message.type === 'trackPromptUsage') {
-      await ctx.incrementReviewCoreAction();
+      shouldCountReviewAction = true;
     } else {
       ctx.cloudSync.scheduleImmediatePush();
     }
     return { ok: true };
   });
+  if (shouldCountReviewAction) await ctx.incrementReviewCoreAction();
+  return response;
 }

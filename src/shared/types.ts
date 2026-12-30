@@ -86,47 +86,83 @@ export interface RuntimeState {
   uiPrefs: UiPrefs;
 }
 
+export type AccountUiState =
+  | { status: 'resolving' }
+  | { status: 'unavailable'; canReload: boolean }
+  | { status: 'resolved'; email: string; scopeKey: string };
+
+export type LegacyDriveAction = 'copy' | 'skip' | 'cancel';
+
 export type BackgroundRequest =
-  | { type: 'claimReviewPrompt' }
+  | { type: 'resolveAccountScope'; detectedEmail?: string }
+  | { type: 'getExpandedProjects'; detectedEmail?: string }
+  | { type: 'setExpandedProjects'; detectedEmail?: string; projectIds: string[] }
+  | { type: 'claimReviewPrompt'; detectedEmail?: string }
   | { type: 'updateReviewPrompt'; action: 'rated' | 'feedback' | 'dismiss'; permanent?: boolean }
-  | { type: 'getState' }
-  | { type: 'upsertProject'; project: Project; editing: boolean }
-  | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
-  | { type: 'deleteProject'; projectId: string }
+  | { type: 'getState'; detectedEmail?: string }
+  | { type: 'upsertProject'; detectedEmail?: string; project: Project; editing: boolean }
+  | { type: 'setProjectPinned'; detectedEmail?: string; projectId: string; isPinned: boolean }
+  | { type: 'deleteProject'; detectedEmail?: string; projectId: string }
   | {
       type: 'moveChat';
+      detectedEmail?: string;
       conversationId: string;
       projectId: string | null;
       metadata?: NativeChatMetadata;
       expectedCurrentProjectId?: string | null;
     }
-  | { type: 'upsertChatRefs'; chats: NativeChatMetadata[] }
-  | { type: 'updateUiPrefs'; prefs: Partial<UiPrefs> }
-  | { type: 'getPrompts' }
-  | { type: 'savePrompt'; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
-  | { type: 'deletePrompt' | 'trackPromptUsage'; id: string }
-  | { type: 'exportBackupSnapshot' }
-  | { type: 'restoreBackup'; data: unknown }
-  | { type: 'getSyncStatus' }
-  | { type: 'syncNow' }
-  | { type: 'connectGoogleDrive' }
-  | { type: 'disconnectGoogleDrive' }
-  | { type: 'getResponseFoldingState' }
+  | { type: 'upsertChatRefs'; detectedEmail?: string; chats: NativeChatMetadata[] }
+  | { type: 'updateUiPrefs'; detectedEmail?: string; prefs: Partial<UiPrefs> }
+  | { type: 'getPrompts'; detectedEmail?: string }
+  | { type: 'savePrompt'; detectedEmail?: string; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
+  | { type: 'deletePrompt' | 'trackPromptUsage'; detectedEmail?: string; id: string }
+  | { type: 'exportBackupSnapshot'; detectedEmail?: string }
+  | { type: 'restoreBackup'; detectedEmail?: string; data: unknown }
+  | { type: 'getSyncStatus'; detectedEmail?: string }
+  | { type: 'syncNow'; detectedEmail?: string }
+  | {
+      type: 'connectGoogleDrive';
+      detectedEmail?: string;
+      legacyDriveAction?: LegacyDriveAction;
+      connectAttemptId?: string;
+    }
+  | { type: 'disconnectGoogleDrive'; detectedEmail?: string }
+  | { type: 'getResponseFoldingState'; detectedEmail?: string }
   | { type: 'setResponseFoldingEnabled'; enabled: boolean }
-  | { type: 'mergeResponseFolds'; adds: string[]; deletes: string[]; maxRemembered: number }
-  | { type: 'syncIfStale'; bypassBackoff?: boolean };
+  | {
+      type: 'mergeResponseFolds';
+      detectedEmail?: string;
+      adds: string[];
+      deletes: string[];
+      maxRemembered: number;
+    }
+  | { type: 'syncIfStale'; detectedEmail?: string; bypassBackoff?: boolean };
 
 export type BackgroundResponse =
   | {
       ok: true;
+      scopeKey?: string;
+      expandedProjectIds?: string[];
       shouldShowReviewPrompt?: boolean;
       state?: StoredState;
       prompts?: PromptsData;
       backupSnapshot?: { projects: unknown; prompts: unknown };
       syncStatus?: CloudSyncStatus;
+      needsLegacyDriveChoice?: boolean;
+      connectAttemptId?: string;
+      accountEmail?: string;
+      staleAttempt?: boolean;
       warning?: string;
       conflict?: boolean;
       responseFoldingEnabled?: boolean;
       foldedKeys?: string[];
     }
-  | { ok: false; error: string; syncStatus?: CloudSyncStatus };
+  | {
+      ok: false;
+      error: string;
+      syncStatus?: CloudSyncStatus;
+      needsLegacyDriveChoice?: boolean;
+      connectAttemptId?: string;
+      accountEmail?: string;
+      staleAttempt?: boolean;
+    };

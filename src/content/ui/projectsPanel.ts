@@ -1,6 +1,6 @@
 import { exportAllData, triggerImport } from '../../shared/backup';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
-import type { Project, RuntimeState } from '../../shared/types';
+import type { AccountUiState, LegacyDriveAction, Project, RuntimeState } from '../../shared/types';
 import { findSidebarNativeChatLink, navigateToNativeConversation } from '../dom/chatDom';
 import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
 import type { NativeChatAction } from '../dom/nativeChatActions';
@@ -13,6 +13,7 @@ import {
   createPendingNewChatPill,
   NEW_CHAT_ACTION_SELECTOR
 } from './panel/floatingWidgets';
+import { createLegacyDriveModal } from './panel/legacyDriveModal';
 import { ensureOverlayLayer } from './panel/overlayStyles';
 import { ensurePanelRoot } from './panel/panelStyles';
 import {
@@ -62,11 +63,39 @@ export interface ProjectsPanelChatActions {
   onOpenChat?: (conversationId: string, fallbackHref: string) => void;
 }
 
+export interface ConnectGoogleDriveResult extends CloudSyncStatus {
+  needsLegacyDriveChoice?: boolean;
+  connectAttemptId?: string;
+  accountEmail?: string;
+}
+
+export interface LegacyDriveChoiceResponse {
+  ok: boolean;
+  status: CloudSyncStatus;
+  error?: string;
+  needsLegacyDriveChoice?: boolean;
+  connectAttemptId?: string;
+  staleAttempt?: boolean;
+}
+
 export interface ProjectsPanelSyncActions {
   getSyncStatus: () => CloudSyncStatus;
   onSyncNow: () => Promise<CloudSyncStatus>;
-  onConnectGoogleDrive: () => Promise<CloudSyncStatus>;
+  onConnectGoogleDrive: () => Promise<ConnectGoogleDriveResult>;
+  onResolveLegacyDriveChoice?: (
+    email: string,
+    action: LegacyDriveAction,
+    attemptId: string
+  ) => Promise<LegacyDriveChoiceResponse>;
   onDisconnectGoogleDrive: () => Promise<CloudSyncStatus>;
+  onBackup?: () => Promise<void>;
+  onRestore?: (onComplete: (result: { success: boolean; message: string }) => void) => void;
+}
+
+export interface ProjectsPanelAccountActions {
+  getAccountState?: () => AccountUiState;
+  onRetryAccount?: () => void;
+  onReloadPage?: () => void;
 }
 
 export interface ProjectsPanelPreferenceActions {
@@ -88,6 +117,7 @@ export interface GroupedProjectsPanelOptions {
   chatActions: ProjectsPanelChatActions;
   syncActions: ProjectsPanelSyncActions;
   preferenceActions: ProjectsPanelPreferenceActions;
+  accountActions?: ProjectsPanelAccountActions;
   getToastBottomObstacleHeight?: () => number;
   sharedOverlayWidgets?: SharedOverlayWidgets;
 }
@@ -153,6 +183,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     chatActions,
     syncActions,
     preferenceActions,
+    accountActions,
     getToastBottomObstacleHeight,
     sharedOverlayWidgets
   } = resolvePanelDelegates(rawOptions);
@@ -173,8 +204,11 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
 
   let currentState: RuntimeState | null = null;
   let currentSyncStatus: CloudSyncStatus = syncActions.getSyncStatus?.() ?? createDefaultSyncStatus();
+  let currentAccountState: AccountUiState | undefined = accountActions?.getAccountState?.();
   let dragExpandTimer: number | null = null;
   let dragExpandProjectId: string | null = null;
+
+  const isAccountConfirmed = () => !currentAccountState || currentAccountState.status === 'resolved';
 
   const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
   const isResponseFoldingEnabled = () => preferenceActions.getResponseFoldingEnabled();
@@ -237,6 +271,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   const projectMenu = createProjectMenu(panelOverlayLayer, lifecycleController.signal);
   const sectionMenu = createSectionMenu(panelOverlayLayer, lifecycleController.signal);
   const chatMenu = createChatMenu(panelOverlayLayer, () => currentState?.projects || [], lifecycleController.signal, panelRoot);
+  const legacyDriveModal = createLegacyDriveModal(panelOverlayLayer, lifecycleController.signal);
 
   const stopThemeObserver = attachThemeObserver(panelRoot, overlayLayer);
   const sidebarIconMotion = bindProjectIconMotion(
@@ -250,8 +285,30 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     currentState = state;
     sectionMenu.syncIconMotion(isIconMotionEnabled());
     sectionMenu.syncResponseFolding(isResponseFoldingEnabled());
-    listView.render(state, currentSyncStatus);
-    chatMenu.reconcile(state, panelRoot);
+    listView.render(state, currentSyncStatus, currentAccountState);
+    if (isAccountConfirmed()) {
+      chatMenu.reconcile(state, panelRoot);
+    } else {
+      chatMenu.close();
+    }
+  }
+
+  function setAccountState(next: AccountUiState) {
+    const prevKey = currentAccountState
+      ? (currentAccountState.status === 'resolved'
+        ? `resolved:${currentAccountState.scopeKey}`
+        : `${currentAccountState.status}:${currentAccountState.status === 'unavailable' ? currentAccountState.canReload : ''}`)
+      : null;
+    const nextKey = next.status === 'resolved'
+      ? `resolved:${next.scopeKey}`
+      : `${next.status}:${next.status === 'unavailable' ? next.canReload : ''}`;
+    currentAccountState = next;
+    if (prevKey !== nextKey && next.status !== 'resolved') {
+      closeAllOverlays();
+    }
+    if (currentState) {
+      render(currentState);
+    }
   }
 
   function clearDragExpandTimer() {
@@ -322,8 +379,13 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   }
 
   async function handleBackupClick() {
+    if (!isAccountConfirmed()) return;
     try {
-      await exportAllData();
+      if (syncActions.onBackup) {
+        await syncActions.onBackup();
+      } else {
+        await exportAllData();
+      }
     } catch (error) {
       console.error('[Gemini Projects] Backup failed', error);
       showToast('Backup failed. Please try again.');
@@ -331,7 +393,12 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   }
 
   function handleRestoreClick() {
-    triggerImport((result) => showToast(result.message));
+    if (!isAccountConfirmed()) return;
+    if (syncActions.onRestore) {
+      syncActions.onRestore((result) => showToast(result.message));
+    } else {
+      triggerImport((result) => showToast(result.message));
+    }
   }
 
   function syncHeaderIndicator() {
@@ -366,6 +433,42 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         const wasConnected = currentSyncStatus.enabled;
         const next = await syncActions.onConnectGoogleDrive();
         setSyncStatus(next);
+        if (next.needsLegacyDriveChoice && next.connectAttemptId && syncActions.onResolveLegacyDriveChoice) {
+          const accountEmail =
+            next.accountEmail ||
+            (currentAccountState?.status === 'resolved' ? currentAccountState.email : 'this account');
+          const attemptId = next.connectAttemptId;
+          sectionMenu.close(false);
+          legacyDriveModal.open({
+            email: accountEmail,
+            attemptId,
+            onReturnFocus: () => {
+              panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
+            },
+            onChoose: async (action, currentAttemptId) => {
+              const res = await syncActions.onResolveLegacyDriveChoice!(accountEmail, action, currentAttemptId);
+              setSyncStatus(res.status);
+              if (action === 'cancel') {
+                return { done: true };
+              }
+              if (res.ok) {
+                showToast('Connected to Google Drive');
+                return { done: true };
+              }
+              if (res.needsLegacyDriveChoice) {
+                return {
+                  done: false,
+                  retryable: true,
+                  error: res.error || 'Could not finish Google Drive sync. Please try again.',
+                  nextAttemptId: res.connectAttemptId
+                };
+              }
+              showToast(res.error || 'Could not connect Google Drive.');
+              return { done: true };
+            }
+          });
+          return;
+        }
         showToast(wasConnected ? 'Reconnected to Google Drive' : 'Connected to Google Drive');
       },
       onDisconnectGoogleDrive: async () => {
@@ -405,6 +508,36 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       if (!state) return;
       const target = event.target as HTMLElement | null;
       if (!target) return;
+
+      const retryAccountButton = target.closest<HTMLButtonElement>('[data-gp-action="retry-account"]');
+      if (retryAccountButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        accountActions?.onRetryAccount?.();
+        return;
+      }
+
+      const reloadPageButton = target.closest<HTMLButtonElement>('[data-gp-action="reload-page"]');
+      if (reloadPageButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        accountActions?.onReloadPage?.();
+        return;
+      }
+
+      const header = target.closest<HTMLElement>('[data-gp-action="toggle-section"]');
+      if (header) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const nextCollapsed = !state.uiPrefs.projectsCollapsed;
+        preferenceActions.onToggleCollapse(nextCollapsed);
+        return;
+      }
+
+      if (!isAccountConfirmed()) return;
 
       const sectionMenuButton = target.closest<HTMLButtonElement>('[data-gp-action="section-menu"]');
       if (sectionMenuButton) {
@@ -534,16 +667,6 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         return;
       }
 
-      const header = target.closest<HTMLElement>('[data-gp-action="toggle-section"]');
-      if (header) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        const nextCollapsed = !state.uiPrefs.projectsCollapsed;
-        preferenceActions.onToggleCollapse(nextCollapsed);
-        return;
-      }
-
       const toggleRow = target.closest<HTMLElement>('[data-gp-action="toggle-project"]');
       if (toggleRow) {
         event.preventDefault();
@@ -644,6 +767,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
 
   function closeAllOverlays() {
     modal.close();
+    legacyDriveModal.close();
     projectMenu.close();
     sectionMenu.close();
     chatMenu.close();
@@ -654,6 +778,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   function destroy() {
     clearDragFeedback();
     closeAllOverlays();
+    legacyDriveModal.dispose();
     listView.dispose();
     if (!sharedOverlayWidgets) {
       pendingNewChat.destroy();
@@ -670,9 +795,18 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   return {
     render,
     setSyncStatus,
+    setAccountState,
+    getActiveLegacyDriveAttempt: () => legacyDriveModal.getActiveAttempt(),
+    closeLegacyDriveModal: () => legacyDriveModal.close(false),
     setPendingNewChatProject: pendingNewChat.setProject,
     syncResponseFolding: (enabled: boolean) => sectionMenu.syncResponseFolding(enabled),
-    hasActiveOverlay: () => modal.isOpen() || projectMenu.isOpen() || sectionMenu.isOpen() || chatMenu.isOpen() || toast.isOpen(),
+    hasActiveOverlay: () =>
+      modal.isOpen() ||
+      legacyDriveModal.isOpen() ||
+      projectMenu.isOpen() ||
+      sectionMenu.isOpen() ||
+      chatMenu.isOpen() ||
+      toast.isOpen(),
     closeAllOverlays,
     showToast,
     clearDragFeedback,

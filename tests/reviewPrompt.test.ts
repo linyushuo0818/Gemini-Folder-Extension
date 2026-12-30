@@ -147,11 +147,13 @@ function createLocalStorage(data: Record<string, unknown> = {}): StorageAreaLike
   };
 }
 
+const TEST_ACCOUNT_EMAIL = 'reviewer@example.com';
+
 test('two concurrent claims grant one tab the prompt and persist one show', async () => {
   const state = { ...createDefaultReviewPromptState(BASE_NOW - MIN_INSTALL_AGE_MS), coreActionsCount: 5 };
   const data = { [REVIEW_PROMPT_STORAGE_KEY]: state };
   const service = createBackgroundService({ local: createLocalStorage(data), now: () => BASE_NOW });
-  const claim = () => service.handleMessage({ type: 'claimReviewPrompt' });
+  const claim = () => service.handleMessage({ type: 'claimReviewPrompt', detectedEmail: TEST_ACCOUNT_EMAIL });
   assert.deepEqual(await Promise.all([claim(), claim()]), [
     { ok: true, shouldShowReviewPrompt: true },
     { ok: true, shouldShowReviewPrompt: false }
@@ -160,11 +162,21 @@ test('two concurrent claims grant one tab the prompt and persist one show', asyn
 });
 
 test('a failed review storage read rejects the claim without writing', async (t) => {
-  const local = createLocalStorage();
-  t.mock.method(local, 'get', async () => { throw new Error('Unavailable'); });
+  const data: Record<string, unknown> = {
+    gp_account_scope_salt_v1: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    gp_legacy_migration_v1: { status: 'empty', migratedAt: BASE_NOW }
+  };
+  const local = createLocalStorage(data);
+  const origGet = local.get.bind(local);
+  t.mock.method(local, 'get', async (keys?: string | string[] | Record<string, unknown> | null) => {
+    if (keys === REVIEW_PROMPT_STORAGE_KEY || (Array.isArray(keys) && keys.includes(REVIEW_PROMPT_STORAGE_KEY))) {
+      throw new Error('Unavailable');
+    }
+    return origGet(keys);
+  });
   const write = t.mock.method(local, 'set');
   const service = createBackgroundService({ local });
-  assert.deepEqual(await service.handleMessage({ type: 'claimReviewPrompt' }), {
+  assert.deepEqual(await service.handleMessage({ type: 'claimReviewPrompt', detectedEmail: TEST_ACCOUNT_EMAIL }), {
     ok: false, error: 'Review prompt storage unavailable.'
   });
   assert.equal(write.mock.callCount(), 0);
@@ -179,7 +191,8 @@ test('project creation, chat assignment and prompt usage count toward a review, 
     id: 'project', name: 'Project', icon: 'default' as const, iconStyle: DEFAULT_PROJECT_ICON_STYLE,
     sortIndex: 0, createdAt: BASE_NOW, updatedAt: BASE_NOW
   };
-  const send = service.handleMessage;
+  const send = (msg: Parameters<typeof service.handleMessage>[0]) =>
+    service.handleMessage({ ...msg, detectedEmail: TEST_ACCOUNT_EMAIL } as Parameters<typeof service.handleMessage>[0]);
   assert.equal((await send({ type: 'upsertProject', project, editing: false })).ok, true);
   assert.equal(count(), 1);
   assert.equal((await send({ type: 'setProjectPinned', projectId: project.id, isPinned: true })).ok, true);

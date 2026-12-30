@@ -1,7 +1,6 @@
 import { validateBackup } from '../../shared/backup';
-import { normalizePromptsData, PROMPTS_KEY } from '../../shared/prompts';
-import { normalizeProjectsState, STORAGE_KEY } from '../../shared/storage';
-import { SYNC_LOCAL_META_KEY } from '../../shared/sync';
+import { normalizePromptsData } from '../../shared/prompts';
+import { normalizeProjectsState } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import type { BackgroundHandlerContext } from './context';
 
@@ -20,12 +19,13 @@ export async function handleBackupRequest(
       await ctx.cloudSync.ensureInitialized();
     }
     return ctx.runSerialized<BackgroundResponse>(async () => {
-      const raw = await ctx.local.get([STORAGE_KEY, PROMPTS_KEY]);
-      const projects = raw[STORAGE_KEY] !== undefined
-        ? (ctx.getCachedState() ?? normalizeProjectsState(raw[STORAGE_KEY]) ?? raw[STORAGE_KEY])
+      const { projectsKey, promptsKey } = ctx.keys;
+      const raw = await ctx.local.get([projectsKey, promptsKey]);
+      const projects = raw[projectsKey] !== undefined
+        ? (ctx.getCachedState() ?? normalizeProjectsState(raw[projectsKey]) ?? raw[projectsKey])
         : null;
-      const prompts = raw[PROMPTS_KEY] !== undefined
-        ? (ctx.getCachedPrompts() ?? normalizePromptsData(raw[PROMPTS_KEY]) ?? raw[PROMPTS_KEY])
+      const prompts = raw[promptsKey] !== undefined
+        ? (ctx.getCachedPrompts() ?? normalizePromptsData(raw[promptsKey]) ?? raw[promptsKey])
         : null;
       return {
         ok: true,
@@ -53,9 +53,9 @@ export async function handleBackupRequest(
           remoteSnapshot
         );
         await ctx.local.set({
-          ...(prepared.projects && { [STORAGE_KEY]: prepared.projects }),
-          ...(prepared.prompts && { [PROMPTS_KEY]: prepared.prompts }),
-          [SYNC_LOCAL_META_KEY]: prepared.nextMeta
+          ...(prepared.projects && { [ctx.keys.projectsKey]: prepared.projects }),
+          ...(prepared.prompts && { [ctx.keys.promptsKey]: prepared.prompts }),
+          [ctx.keys.syncMetaKey]: prepared.nextMeta
         });
         if (prepared.projects) ctx.setCachedState(prepared.projects);
         if (prepared.prompts) ctx.setCachedPrompts(prepared.prompts);

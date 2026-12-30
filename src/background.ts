@@ -1,11 +1,15 @@
 import { BackgroundRequest, BackgroundResponse } from './shared/types';
 import {
   hasIdentityWebAuthFlow,
+  hasStorageSession,
   identityGetRedirectURL,
   identityLaunchWebAuthFlow,
   storageLocalGet,
   storageLocalRemove,
   storageLocalSet,
+  storageSessionGet,
+  storageSessionRemove,
+  storageSessionSet,
   webext
 } from './shared/webext';
 import { GoogleDriveSyncClient } from './background/googleDriveSync';
@@ -16,6 +20,14 @@ const localArea = {
   set: storageLocalSet,
   remove: storageLocalRemove
 };
+
+const sessionArea = hasStorageSession()
+  ? {
+      get: storageSessionGet,
+      set: storageSessionSet,
+      remove: storageSessionRemove
+    }
+  : null;
 
 const driveClient = hasIdentityWebAuthFlow()
   ? new GoogleDriveSyncClient({
@@ -29,6 +41,7 @@ const driveClient = hasIdentityWebAuthFlow()
 
 const service = createBackgroundService({
   local: localArea,
+  session: sessionArea,
   drive: driveClient
 });
 

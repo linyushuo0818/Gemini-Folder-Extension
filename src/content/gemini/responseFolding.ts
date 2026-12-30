@@ -67,12 +67,18 @@ const USER_ROOT_SELECTORS = [
   '[class*="user-message"]'
 ];
 
+export type ResponseFoldingAccountContext =
+  | { status: 'resolving' }
+  | { status: 'unavailable' }
+  | { status: 'resolved'; email: string; scopeKey: string; responseFoldsKey: string };
+
 interface ResponseFoldingOptions {
   minTextLength?: number;
   collapsedHeight?: number;
   maxRemembered?: number;
   errorThreshold?: number;
   sendMessage?: (message: BackgroundRequest) => Promise<BackgroundResponse>;
+  accountContext?: ResponseFoldingAccountContext;
 }
 
 interface ResponseCandidate {
@@ -93,6 +99,10 @@ interface RuntimeState {
   maxRemembered: number;
   errorThreshold: number;
   sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse>;
+  accountManaged: boolean;
+  accountContext: ResponseFoldingAccountContext;
+  scopeGeneration: number;
+  pendingDeltaScopeKey: string | null;
   foldState: Set<string>;
   pendingAdds: Set<string>;
   pendingDeletes: Set<string>;
@@ -123,6 +133,10 @@ const runtime: RuntimeState = {
   maxRemembered: DEFAULT_MAX_REMEMBERED,
   errorThreshold: DEFAULT_ERROR_THRESHOLD,
   sendMessage: (message) => runtimeSendMessage<BackgroundResponse>(message),
+  accountManaged: false,
+  accountContext: { status: 'resolving' },
+  scopeGeneration: 0,
+  pendingDeltaScopeKey: null,
   foldState: new Set<string>(),
   pendingAdds: new Set<string>(),
   pendingDeletes: new Set<string>(),
@@ -183,6 +197,11 @@ export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}):
   runtime.maxRemembered = typeof options.maxRemembered === 'number' ? options.maxRemembered : DEFAULT_MAX_REMEMBERED;
   runtime.errorThreshold = typeof options.errorThreshold === 'number' ? options.errorThreshold : DEFAULT_ERROR_THRESHOLD;
   runtime.sendMessage = options.sendMessage ?? ((message) => runtimeSendMessage<BackgroundResponse>(message));
+  runtime.accountManaged = options.accountContext !== undefined;
+  runtime.accountContext = options.accountContext ?? { status: 'resolving' };
+  runtime.scopeGeneration += 1;
+  runtime.pendingDeltaScopeKey =
+    runtime.accountContext.status === 'resolved' ? runtime.accountContext.scopeKey : null;
 
   ensureFeatureToggleListener();
 
@@ -198,8 +217,79 @@ export function initGeminiResponseFolding(options: ResponseFoldingOptions = {}):
   return disposeGeminiResponseFolding;
 }
 
+export function setResponseFoldingAccountContext(next: ResponseFoldingAccountContext): void {
+  if (!runtime.initialized || runtime.tripped) {
+    runtime.accountManaged = true;
+    runtime.accountContext = next;
+    return;
+  }
+  const prev = runtime.accountContext;
+  const same =
+    prev.status === next.status &&
+    (prev.status !== 'resolved' ||
+      (next.status === 'resolved' &&
+        prev.email === next.email &&
+        prev.scopeKey === next.scopeKey &&
+        prev.responseFoldsKey === next.responseFoldsKey));
+  if (same) return;
+
+  // 若切离已确认作用域且有尚未落盘的折叠增量，先按原作用域冲刷到后台，避免切换时静默丢失。
+  if (prev.status === 'resolved') {
+    const switchingAway = next.status !== 'resolved' || next.scopeKey !== prev.scopeKey;
+    if (switchingAway) {
+      flushPendingPersist();
+    }
+  }
+
+  runtime.accountManaged = true;
+  runtime.accountContext = next;
+  const nextScopeGen = ++runtime.scopeGeneration;
+
+  if (next.status !== 'resolved') {
+    // 若用户已在确认前产生待写增量（pendingDeltaScopeKey === null），保留它们等待首次确认；
+    // 若切离上一已确认作用域，则重置当前内存折叠视图，避免展示旧账号折叠状态。
+    if (prev.status === 'resolved') {
+      runtime.foldState.clear();
+      runtime.pendingAdds.clear();
+      runtime.pendingDeletes.clear();
+      runtime.pendingDeltaScopeKey = null;
+      if (runtime.active) scheduleScan(0);
+    }
+    return;
+  }
+
+  // 从未确认态首次确认：保留此前缓冲的待写入增量并立即与后台合并落盘，不丢失任何用户操作。
+  const hasBufferedPreConfirmDeltas =
+    prev.status !== 'resolved' &&
+    runtime.pendingDeltaScopeKey === null &&
+    (runtime.pendingAdds.size > 0 || runtime.pendingDeletes.size > 0);
+
+  if (hasBufferedPreConfirmDeltas) {
+    runtime.pendingDeltaScopeKey = next.scopeKey;
+  } else {
+    runtime.pendingAdds.clear();
+    runtime.pendingDeletes.clear();
+    runtime.pendingDeltaScopeKey = next.scopeKey;
+    runtime.foldState.clear();
+  }
+
+  if (runtime.active) {
+    void guardedAsync('accountSwitchLoad', async () => {
+      await runtime.persistTail;
+      if (nextScopeGen !== runtime.scopeGeneration || !runtime.active || runtime.tripped) return;
+      await loadFoldState(nextScopeGen);
+      if (nextScopeGen !== runtime.scopeGeneration || !runtime.active || runtime.tripped) return;
+      if (runtime.pendingAdds.size > 0 || runtime.pendingDeletes.size > 0) {
+        flushPendingPersist();
+      }
+      scheduleScan(0);
+    });
+  }
+}
+
 export function disposeGeminiResponseFolding(): void {
   runtime.featureToggleSeq += 1;
+  runtime.scopeGeneration += 1;
   runtime.active = false;
   flushPendingPersist();
   stopRuntime();
@@ -214,8 +304,13 @@ export function disposeGeminiResponseFolding(): void {
   runtime.foldState.clear();
   runtime.pendingAdds.clear();
   runtime.pendingDeletes.clear();
+  runtime.inFlightAdds.clear();
+  runtime.inFlightDeletes.clear();
   runtime.idKeyByRoot.clear();
   runtime.initialized = false;
+  runtime.accountManaged = false;
+  runtime.accountContext = { status: 'resolving' };
+  runtime.pendingDeltaScopeKey = null;
   runtime.desiredEnabled = null;
   runtime.tripped = false;
   runtime.consecutiveErrors = 0;
@@ -254,10 +349,11 @@ async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
     return;
   }
   const seq = ++runtime.featureToggleSeq;
+  const scopeGen = runtime.scopeGeneration;
   runtime.active = true;
   ensureStyles();
   await runtime.persistTail;
-  await loadFoldState();
+  await loadFoldState(scopeGen);
   if (seq !== runtime.featureToggleSeq || !runtime.active || runtime.desiredEnabled === false || runtime.tripped) {
     return;
   }
@@ -269,7 +365,14 @@ async function readFeatureEnabled(
   sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse> = runtime.sendMessage
 ): Promise<boolean> {
   try {
-    const response = await sendMessage({ type: 'getResponseFoldingState' });
+    const detectedEmail =
+      runtime.accountManaged && runtime.accountContext.status === 'resolved'
+        ? runtime.accountContext.email
+        : undefined;
+    const response = await sendMessage({
+      type: 'getResponseFoldingState',
+      ...(detectedEmail ? { detectedEmail } : {})
+    });
     return response?.ok ? response.responseFoldingEnabled !== false : true;
   } catch {
     return true;
@@ -341,8 +444,13 @@ function startObservers(): void {
   const storageOnChanged = getWebext()?.storage?.onChanged;
   if (!runtime.storageChangeListener && storageOnChanged?.addListener) {
     runtime.storageChangeListener = (changes, area) => {
-      if (area !== 'local' || !changes[FOLDS_KEY]) return;
-      const raw = changes[FOLDS_KEY].newValue;
+      if (area !== 'local') return;
+      if (runtime.accountManaged && runtime.accountContext.status !== 'resolved') return;
+      const targetKey = runtime.accountManaged && runtime.accountContext.status === 'resolved'
+        ? runtime.accountContext.responseFoldsKey
+        : FOLDS_KEY;
+      if (!changes[targetKey]) return;
+      const raw = changes[targetKey].newValue;
       const nextKeys = raw && typeof raw === 'object' ? Object.keys(raw as Record<string, unknown>).filter(Boolean) : [];
       const afterInFlight = mergeFoldDelta(nextKeys, runtime.inFlightAdds, runtime.inFlightDeletes, runtime.maxRemembered);
       runtime.foldState = new Set(
@@ -853,16 +961,30 @@ function rememberFoldedKey(key: string): void {
   }
 }
 
-async function loadFoldState(): Promise<void> {
+async function loadFoldState(expectedScopeGen = runtime.scopeGeneration): Promise<void> {
+  if (runtime.accountManaged && runtime.accountContext.status !== 'resolved') {
+    return;
+  }
+  const detectedEmail =
+    runtime.accountManaged && runtime.accountContext.status === 'resolved'
+      ? runtime.accountContext.email
+      : undefined;
   try {
-    const response = await runtime.sendMessage({ type: 'getResponseFoldingState' });
+    const response = await runtime.sendMessage({
+      type: 'getResponseFoldingState',
+      ...(detectedEmail ? { detectedEmail } : {})
+    });
+    if (expectedScopeGen !== runtime.scopeGeneration) return;
     if (!response?.ok || !Array.isArray(response.foldedKeys)) {
-      runtime.foldState = new Set<string>();
+      runtime.foldState = new Set<string>(
+        mergeFoldDelta([], runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+      );
       return;
     }
 
     const keys = response.foldedKeys.filter(Boolean);
-    runtime.foldState = new Set<string>(keys);
+    const merged = mergeFoldDelta(keys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered);
+    runtime.foldState = new Set<string>(merged);
 
     while (runtime.foldState.size > runtime.maxRemembered) {
       const oldest = runtime.foldState.values().next().value as string | undefined;
@@ -870,7 +992,10 @@ async function loadFoldState(): Promise<void> {
       runtime.foldState.delete(oldest);
     }
   } catch {
-    runtime.foldState = new Set<string>();
+    if (expectedScopeGen !== runtime.scopeGeneration) return;
+    runtime.foldState = new Set<string>(
+      mergeFoldDelta([], runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+    );
   }
 }
 
@@ -879,36 +1004,61 @@ function flushPendingPersist(): void {
     window.clearTimeout(runtime.persistTimerId);
     runtime.persistTimerId = null;
   }
+  // 账号尚未确认时保留待写入增量，等待账号确认后再合入并落盘，不静默丢弃。
+  if (runtime.accountManaged && runtime.accountContext.status !== 'resolved') {
+    return;
+  }
   const batchAdds = Array.from(runtime.pendingAdds);
   const batchDeletes = Array.from(runtime.pendingDeletes);
+  if (!batchAdds.length && !batchDeletes.length) return;
   runtime.pendingAdds.clear();
   runtime.pendingDeletes.clear();
-  if (!batchAdds.length && !batchDeletes.length) return;
+
+  const targetScopeGen = runtime.scopeGeneration;
+  const detectedEmail =
+    runtime.accountManaged && runtime.accountContext.status === 'resolved'
+      ? runtime.accountContext.email
+      : undefined;
 
   // 经由后台单写者串行队列原子合并增量，防止多标签页同时折叠不同回复时互相覆盖。
   const task = async () => {
-    batchAdds.forEach((key) => {
-      runtime.inFlightDeletes.delete(key);
-      runtime.inFlightAdds.add(key);
-    });
-    batchDeletes.forEach((key) => {
-      runtime.inFlightAdds.delete(key);
-      runtime.inFlightDeletes.add(key);
-    });
+    const isSameScope = () => targetScopeGen === runtime.scopeGeneration;
+    if (isSameScope()) {
+      batchAdds.forEach((key) => {
+        runtime.inFlightDeletes.delete(key);
+        runtime.inFlightAdds.add(key);
+      });
+      batchDeletes.forEach((key) => {
+        runtime.inFlightAdds.delete(key);
+        runtime.inFlightDeletes.add(key);
+      });
+    }
     try {
       await guardedAsync('persist', async () => {
         const response = await runtime.sendMessage({
           type: 'mergeResponseFolds',
+          ...(detectedEmail ? { detectedEmail } : {}),
           adds: batchAdds,
           deletes: batchDeletes,
           maxRemembered: runtime.maxRemembered
         });
         if (!response?.ok || !Array.isArray(response.foldedKeys)) {
+          // 后台未确认或写入失败时，若仍处于同一作用域则保留未落盘增量以便后续重试。
+          if (isSameScope()) {
+            for (const key of batchAdds) {
+              if (!runtime.pendingDeletes.has(key)) runtime.pendingAdds.add(key);
+            }
+            for (const key of batchDeletes) {
+              if (!runtime.pendingAdds.has(key)) runtime.pendingDeletes.add(key);
+            }
+          }
           throw new Error(response && !response.ok ? response.error : 'Could not save response fold state.');
         }
-        runtime.foldState = new Set(
-          mergeFoldDelta(response.foldedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
-        );
+        if (isSameScope()) {
+          runtime.foldState = new Set(
+            mergeFoldDelta(response.foldedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
+          );
+        }
       });
     } finally {
       batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));

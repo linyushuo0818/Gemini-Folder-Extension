@@ -1,3 +1,4 @@
+import { normalizeEmail } from '../shared/accountScope';
 import { isRecord } from '../shared/storage';
 import { DRIVE_AUTH_STORAGE_KEY, DRIVE_SYNC_FILENAME } from '../shared/sync';
 import type { StorageAreaLike } from './cloudSync';
@@ -10,11 +11,8 @@ const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 const DRIVE_ABOUT_USER_URL = 'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)';
-const LIST_SYNC_FILES_URL =
-  `${DRIVE_FILES_API}?spaces=appDataFolder` +
-  `&q=name%3D%27${DRIVE_SYNC_FILENAME}%27+and+trashed%3Dfalse` +
-  `&fields=files(id,modifiedTime,version)&orderBy=createdTime`;
 const TOKEN_EXPIRY_BUFFER_MS = 120_000;
+const NEAR_EXPIRY_TOKEN_BUFFER_MS = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 12_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 20_000;
 const DEFAULT_RETRY_DELAY_MS = 600;
@@ -68,6 +66,9 @@ export type DriveFileReadResult =
 export interface GoogleDriveClientOptions {
   local: StorageAreaLike;
   identity: IdentityAuthLike | null;
+  authStorageKey?: string;
+  syncFilename?: string;
+  expectedAccountEmail?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
   generateState?: () => string;
@@ -275,6 +276,9 @@ function parseDriveVersion(raw: unknown): string | undefined {
 export class GoogleDriveSyncClient {
   private readonly local: StorageAreaLike;
   private readonly identity: IdentityAuthLike | null;
+  private readonly authStorageKey: string;
+  private readonly syncFilename: string;
+  private readonly expectedAccountEmail?: string;
   private readonly fetchFn: typeof fetch;
   private readonly clockNow: () => number;
   private readonly generateState: () => string;
@@ -282,10 +286,16 @@ export class GoogleDriveSyncClient {
   private readonly uploadTimeoutMs: number;
   private readonly retryDelayMs: number;
   private readonly redirectSupported: boolean;
+  private allowNearExpiryToken = false;
 
   constructor(options: GoogleDriveClientOptions) {
     this.local = options.local;
     this.identity = options.identity;
+    this.authStorageKey = options.authStorageKey ?? DRIVE_AUTH_STORAGE_KEY;
+    this.syncFilename = options.syncFilename ?? DRIVE_SYNC_FILENAME;
+    this.expectedAccountEmail = options.expectedAccountEmail !== undefined
+      ? (normalizeEmail(options.expectedAccountEmail) ?? '')
+      : undefined;
     this.fetchFn = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.clockNow = options.now ?? (() => Date.now());
     this.generateState = options.generateState ?? (() => crypto.randomUUID());
@@ -295,17 +305,61 @@ export class GoogleDriveSyncClient {
     this.redirectSupported = isIdentityRedirectSupported(this.identity);
   }
 
+  public forScope(overrides: Pick<GoogleDriveClientOptions, 'authStorageKey' | 'syncFilename' | 'expectedAccountEmail'>): GoogleDriveSyncClient {
+    return new GoogleDriveSyncClient({
+      local: this.local,
+      identity: this.identity,
+      authStorageKey: overrides.authStorageKey ?? this.authStorageKey,
+      syncFilename: overrides.syncFilename ?? this.syncFilename,
+      expectedAccountEmail: overrides.expectedAccountEmail,
+      fetchImpl: this.fetchFn,
+      now: this.clockNow,
+      generateState: this.generateState,
+      requestTimeoutMs: this.requestTimeoutMs,
+      uploadTimeoutMs: this.uploadTimeoutMs,
+      retryDelayMs: this.retryDelayMs
+    });
+  }
+
   public get available(): boolean {
     return this.redirectSupported;
   }
 
+  public getSyncFilename(): string {
+    return this.syncFilename;
+  }
+
+  public getExpectedAccountEmail(): string | undefined {
+    return this.expectedAccountEmail || undefined;
+  }
+
+  public setAllowNearExpiryToken(allow: boolean): void {
+    this.allowNearExpiryToken = allow;
+  }
+
+  private matchesExpectedAccount(email: string | undefined): boolean {
+    if (this.expectedAccountEmail === undefined) return true;
+    const normalized = normalizeEmail(email);
+    return Boolean(this.expectedAccountEmail && normalized && normalized === this.expectedAccountEmail);
+  }
+
+  private isTokenFresh(token: DriveAuthToken): boolean {
+    const bufferMs = this.allowNearExpiryToken ? NEAR_EXPIRY_TOKEN_BUFFER_MS : TOKEN_EXPIRY_BUFFER_MS;
+    return token.expiresAt - this.clockNow() > bufferMs;
+  }
+
+  public async hasValidCachedToken(): Promise<boolean> {
+    const cached = await this.readCachedToken();
+    return Boolean(cached && this.matchesExpectedAccount(cached.loginHint) && this.isTokenFresh(cached));
+  }
+
   public async readCachedToken(): Promise<DriveAuthToken | null> {
-    const stored = await this.local.get(DRIVE_AUTH_STORAGE_KEY);
-    return sanitizeStoredToken(stored[DRIVE_AUTH_STORAGE_KEY]);
+    const stored = await this.local.get(this.authStorageKey);
+    return sanitizeStoredToken(stored[this.authStorageKey]);
   }
 
   public async clearToken(): Promise<void> {
-    await this.local.remove(DRIVE_AUTH_STORAGE_KEY);
+    await this.local.remove(this.authStorageKey);
   }
 
   private async fetchAccountEmail(accessToken: string): Promise<string | undefined> {
@@ -383,37 +437,57 @@ export class GoogleDriveSyncClient {
       if (!actualEmail) {
         throw new DriveAuthError('auth_failed', 'Could not verify Google Drive account. Please try again.');
       }
-      if (actualEmail.toLowerCase() !== safeHint!.toLowerCase()) {
+      if (!this.matchesExpectedAccount(actualEmail) || actualEmail.toLowerCase() !== safeHint!.toLowerCase()) {
         await this.clearToken();
         throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
       }
       const token: DriveAuthToken = { ...parsedToken, loginHint: actualEmail };
-      await this.local.set({ [DRIVE_AUTH_STORAGE_KEY]: token });
+      await this.local.set({ [this.authStorageKey]: token });
       return token;
     }
 
     const resolvedHint = await this.fetchAccountEmail(parsedToken.accessToken);
+    if (this.expectedAccountEmail !== undefined) {
+      const actualEmail = normalizeEmail(resolvedHint);
+      if (!actualEmail) {
+        throw new DriveAuthError('auth_failed', 'Could not verify Google Drive account. Please try again.');
+      }
+      if (!this.matchesExpectedAccount(actualEmail)) {
+        throw new DriveAuthError(
+          'auth_failed',
+          `Please sign in to Google Drive with ${this.expectedAccountEmail} to sync this Gemini account.`
+        );
+      }
+    }
     const token: DriveAuthToken = resolvedHint
       ? { ...parsedToken, loginHint: resolvedHint }
       : parsedToken;
-    await this.local.set({ [DRIVE_AUTH_STORAGE_KEY]: token });
+    await this.local.set({ [this.authStorageKey]: token });
     return token;
   }
 
   private async getValidToken(): Promise<DriveAuthToken> {
-    const cached = await this.readCachedToken();
-    if (cached && cached.expiresAt - this.clockNow() > TOKEN_EXPIRY_BUFFER_MS) {
+    const stored = (await this.local.get(this.authStorageKey))[this.authStorageKey];
+    const cached = sanitizeStoredToken(stored);
+    const loginHint = isRecord(stored) ? sanitizeLoginHint(stored.loginHint) : undefined;
+    if (!this.matchesExpectedAccount(loginHint)) {
+      await this.clearToken();
+      throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
+    }
+    if (cached && this.isTokenFresh(cached)) {
       return cached;
     }
-    const loginHint = cached?.loginHint;
+    return this.renewToken(loginHint);
+  }
+
+  private async renewToken(loginHint: string | undefined): Promise<DriveAuthToken> {
     try {
       return await this.authenticate(false, loginHint);
     } catch (error) {
-      if (error instanceof DriveAuthError && (error.code === 'unavailable' || error.code === 'auth_failed')) {
-        throw error;
+      if (error instanceof DriveAuthError && error.code === 'auth_expired') {
+        await this.clearToken();
       }
-      await this.clearToken();
-      throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
+      throw error;
     }
   }
 
@@ -484,17 +558,13 @@ export class GoogleDriveSyncClient {
           throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
         }
         hasRenewedAuth = true;
-        const loginHint = token.loginHint;
-        // Token 被吊销或提前过期时，清理本地缓存并静默续签重试一次；绝不主动弹出交互窗口。
-        await this.clearToken();
-        try {
-          token = await this.authenticate(false, loginHint);
-        } catch (error) {
-          if (error instanceof DriveAuthError && (error.code === 'unavailable' || error.code === 'auth_failed')) {
-            throw error;
-          }
-          throw new DriveAuthError('auth_expired', DRIVE_SESSION_EXPIRED_MESSAGE);
+        // 清除失效令牌但保留已校验的账号提示，以便静默续签重试。
+        if (token.loginHint && this.matchesExpectedAccount(token.loginHint)) {
+          await this.local.set({ [this.authStorageKey]: { loginHint: token.loginHint } });
+        } else {
+          await this.clearToken();
         }
+        token = await this.renewToken(token.loginHint);
         continue;
       }
 
@@ -510,8 +580,18 @@ export class GoogleDriveSyncClient {
   }
 
   public async listSyncFiles(): Promise<DriveFileMeta[]> {
+    return this.listSyncFilesByName(this.syncFilename);
+  }
+
+  public async listSyncFilesByName(filename: string): Promise<DriveFileMeta[]> {
+    const escapedName = filename.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const query = `name='${escapedName}' and trashed=false`;
+    const url =
+      `${DRIVE_FILES_API}?spaces=appDataFolder` +
+      `&q=${encodeURIComponent(query)}` +
+      `&fields=files(id,modifiedTime,version)&orderBy=createdTime`;
     const response = await this.authorizedFetch(
-      LIST_SYNC_FILES_URL,
+      url,
       { method: 'GET' },
       { timeoutMs: this.requestTimeoutMs, retryable: true }
     );
@@ -559,7 +639,7 @@ export class GoogleDriveSyncClient {
   public async createSyncFile(jsonBody: string): Promise<DriveFileMeta> {
     const boundary = `gp_drive_sync_${this.generateState().replace(/[^a-zA-Z0-9]/g, '')}`;
     const metadata = JSON.stringify({
-      name: DRIVE_SYNC_FILENAME,
+      name: this.syncFilename,
       parents: ['appDataFolder']
     });
     const multipartBody =

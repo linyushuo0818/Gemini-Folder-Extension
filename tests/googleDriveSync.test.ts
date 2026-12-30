@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBackgroundService, BackgroundService } from '../src/background/service';
+import { createBackgroundService as createRawBackgroundService, BackgroundService } from '../src/background/service';
 import { StorageAreaLike } from '../src/background/cloudSync';
 import {
   DRIVE_SESSION_EXPIRED_MESSAGE,
@@ -18,6 +18,7 @@ import {
 import {
   computeSnapshotHash,
   createEmptyTombstones,
+  DRIVE_ACCOUNT_SYNC_FILENAME,
   DRIVE_AUTH_STORAGE_KEY,
   DRIVE_SYNC_FILENAME,
   DriveSyncEnvelopeV1,
@@ -35,7 +36,7 @@ import {
 } from '../src/shared/sync';
 import { CURRENT_SCHEMA_VERSION, STORAGE_KEY } from '../src/shared/storage';
 import { createSeedData, PROMPTS_KEY } from '../src/shared/prompts';
-import { Project, StoredState } from '../src/shared/types';
+import { BackgroundRequest, Project, StoredState } from '../src/shared/types';
 
 function clone<T>(value: T): T {
   return value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -108,12 +109,12 @@ class MockGoogleDriveServer {
   private fileSeq = 0;
   private modSeq = 0;
 
-  public seedFile(content: string, createdTime = 1000): StoredDriveFile {
+  public seedFile(content: string, createdTime = 1000, name = DRIVE_ACCOUNT_SYNC_FILENAME): StoredDriveFile {
     this.fileSeq += 1;
     this.modSeq += 1;
     const file: StoredDriveFile = {
       id: `drive_file_${this.fileSeq}`,
-      name: DRIVE_SYNC_FILENAME,
+      name,
       parents: ['appDataFolder'],
       createdTime,
       modifiedTime: `2026-11-27T00:00:${String(this.modSeq).padStart(2, '0')}.000Z`,
@@ -201,6 +202,9 @@ class MockGoogleDriveServer {
     if (method === 'GET' && url.pathname === '/drive/v3/files') {
       this.listCalls += 1;
       assert.equal(url.searchParams.get('spaces'), 'appDataFolder');
+      const query = url.searchParams.get('q') || '';
+      const nameMatch = /name='([^']+)'/.exec(query);
+      const requestedName = nameMatch ? nameMatch[1] : DRIVE_ACCOUNT_SYNC_FILENAME;
       const fieldsParam = url.searchParams.get('fields') || '';
       const listFieldsMatch = /files\(([^)]+)\)/.exec(fieldsParam);
       const requested = new Set(
@@ -210,7 +214,7 @@ class MockGoogleDriveServer {
           .filter(Boolean)
       );
       const matching = [...this.files]
-        .filter((f) => f.name === DRIVE_SYNC_FILENAME && f.parents.includes('appDataFolder'))
+        .filter((f) => f.name === requestedName && f.parents.includes('appDataFolder'))
         .sort((a, b) => a.createdTime - b.createdTime)
         .map((f) => this.pickRequestedFields(f, requested));
       return new Response(JSON.stringify({ files: matching }), {
@@ -246,7 +250,10 @@ class MockGoogleDriveServer {
       assert.equal(parts.length, 2, 'Multipart upload must contain metadata and media parts');
       const metaJson = JSON.parse(parts[0].split('\r\n\r\n')[1].trim()) as { name: string; parents: string[] };
       const mediaText = parts[1].split('\r\n\r\n')[1].replace(/\r\n$/, '');
-      assert.equal(metaJson.name, DRIVE_SYNC_FILENAME);
+      assert.ok(
+        metaJson.name === DRIVE_ACCOUNT_SYNC_FILENAME || metaJson.name === DRIVE_SYNC_FILENAME,
+        `Unexpected sync filename: ${metaJson.name}`
+      );
       assert.deepEqual(metaJson.parents, ['appDataFolder']);
 
       this.fileSeq += 1;
@@ -405,12 +412,24 @@ interface DriveTestDevice {
   dispose: () => void;
 }
 
+function readScopedValue<T = unknown>(local: MockLocalStorage, prefix: string): T | undefined {
+  const key = Object.keys(local.data).find((k) => k.startsWith(`${prefix}::`));
+  return key ? (local.data[key] as T) : undefined;
+}
+
+function getScopedStorageKey(local: MockLocalStorage, prefix: string): string {
+  const key = Object.keys(local.data).find((k) => k.startsWith(`${prefix}::`));
+  assert.ok(key, `Expected scoped storage key for prefix ${prefix}`);
+  return key;
+}
+
 function createDriveDevice(
   server: MockGoogleDriveServer,
   clock: { now: () => number },
   opts: {
     local?: MockLocalStorage;
     extensionId?: string;
+    accountEmail?: string;
     driveUnavailable?: boolean;
     debounceMs?: number;
     staleIntervalMs?: number;
@@ -421,6 +440,7 @@ function createDriveDevice(
 ): DriveTestDevice {
   const local = opts.local ?? new MockLocalStorage();
   const identity = new MockIdentityProvider(server, opts.extensionId);
+  const accountEmail = opts.accountEmail ?? server.accountEmail;
   let service: BackgroundService;
 
   const boot = () => {
@@ -435,13 +455,22 @@ function createDriveDevice(
           uploadTimeoutMs: opts.uploadTimeoutMs,
           retryDelayMs: opts.retryDelayMs
         });
-    service = createBackgroundService({
+    const raw = createRawBackgroundService({
       local,
       drive,
       now: clock.now,
       debounceMs: opts.debounceMs ?? 30,
       staleIntervalMs: opts.staleIntervalMs ?? SYNC_STALE_INTERVAL_MS
     });
+    service = {
+      ...raw,
+      handleMessage: (msg: BackgroundRequest) =>
+        raw.handleMessage(
+          'detectedEmail' in msg && msg.detectedEmail !== undefined
+            ? msg
+            : ({ ...msg, detectedEmail: accountEmail } as BackgroundRequest)
+        )
+    };
   };
 
   boot();
@@ -517,7 +546,7 @@ test('1. Default local-only mode: startup and local mutations make zero Drive or
   assert.equal(server.totalRequests, 0, 'Local-only mode must make 0 Drive API calls');
   assert.equal(device.identity.interactiveCalls, 0, 'Local-only mode must make 0 interactive OAuth calls');
   assert.equal(device.identity.silentCalls, 0, 'Local-only mode must make 0 silent OAuth calls');
-  assert.equal(device.local.data[DRIVE_AUTH_STORAGE_KEY], undefined);
+  assert.equal(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
   // When Identity API is unavailable, status reports unavailable cleanly
   const unavailableDevice = createDriveDevice(server, clock, { driveUnavailable: true });
@@ -555,7 +584,7 @@ test('2. Connect Google Drive: CSRF validation, cancel stays disabled, local-onl
   assert.equal(cancelRes.ok, false);
   assert.equal(cancelRes.syncStatus?.enabled, false);
   assert.equal(cancelRes.syncStatus?.state, 'disabled');
-  assert.equal(deviceA.local.data[DRIVE_AUTH_STORAGE_KEY], undefined);
+  assert.equal(readScopedValue(deviceA.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
   // CSRF state mismatch is rejected and keeps enabled=false
   deviceA.identity.nextInteractiveBehavior = 'bad_state';
@@ -563,7 +592,7 @@ test('2. Connect Google Drive: CSRF validation, cancel stays disabled, local-onl
   assert.equal(badStateRes.ok, false);
   assert.equal(badStateRes.syncStatus?.enabled, false);
   assert.equal(badStateRes.syncStatus?.state, 'disabled');
-  assert.equal(deviceA.local.data[DRIVE_AUTH_STORAGE_KEY], undefined);
+  assert.equal(readScopedValue(deviceA.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
   // Successful connect pushes local-only data to Drive and verifies OAuth URL parameters
   const connectARes = await deviceA.service.handleMessage({ type: 'connectGoogleDrive' });
@@ -571,7 +600,7 @@ test('2. Connect Google Drive: CSRF validation, cancel stays disabled, local-onl
   assert.equal(connectARes.syncStatus?.enabled, true);
   assert.equal(connectARes.syncStatus?.available, true);
   assert.equal(connectARes.syncStatus?.state, 'synced');
-  assert.ok(deviceA.local.data[DRIVE_AUTH_STORAGE_KEY], 'Token must be persisted under gp_drive_auth_v1');
+  assert.ok(readScopedValue(deviceA.local, DRIVE_AUTH_STORAGE_KEY), 'Token must be persisted under scoped drive auth key');
   assert.equal(server.files.length, 1);
   assert.equal(server.files[0].content.includes('tok_'), false, 'OAuth token must never appear in sync payload');
 
@@ -878,7 +907,7 @@ test('5. Duplicate gemini-projects-sync-v1.json files self-heal into oldest file
   assert.deepEqual(Object.keys(prompts.prompts).sort(), ['pr-1', 'pr-2']);
 
   // Verify driveFileId was cached; simulate external deletion (404) and verify push recovers by recreating file
-  const localMeta = device.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const localMeta = readScopedValue<SyncLocalMeta>(device.local, SYNC_LOCAL_META_KEY)!;
   assert.equal(localMeta.driveFileId, file1.id);
   server.files = [];
 
@@ -983,7 +1012,7 @@ test('7. Disconnect pauses sync safely, reconnect union-merges edits, and legacy
   assert.equal(discRes.ok, true);
   assert.equal(discRes.syncStatus?.enabled, false);
   assert.equal(discRes.syncStatus?.state, 'disabled');
-  assert.equal(deviceA.local.data[DRIVE_AUTH_STORAGE_KEY], undefined, 'Drive auth token must be cleared on disconnect');
+  assert.equal(readScopedValue(deviceA.local, DRIVE_AUTH_STORAGE_KEY), undefined, 'Drive auth token must be cleared on disconnect');
   assert.equal(server.files.length, 1, 'Disconnect must NOT delete Google Drive file');
   const stateAfterDisc = (await deviceA.service.handleMessage({ type: 'getState' })).state!;
   assert.deepEqual(stateAfterDisc.projects.map((p) => p.id), ['p-shared'], 'Disconnect must NOT delete local data');
@@ -1210,8 +1239,8 @@ test('9. Malformed and hostile Google Drive payloads are sanitized or rejected w
   assert.deepEqual(afterInvalid.projects.map((p) => p.id), ['good-proj'], 'Invalid schema must never wipe local data');
 
   // Also ensure STORAGE_KEY and PROMPTS_KEY remain persisted intact
-  assert.ok(device.local.data[STORAGE_KEY]);
-  assert.ok(device.local.data[PROMPTS_KEY]);
+  assert.ok(readScopedValue(device.local, STORAGE_KEY));
+  assert.ok(readScopedValue(device.local, PROMPTS_KEY));
 
   device.dispose();
 });
@@ -1225,7 +1254,7 @@ test('10. Real Drive fields=id,modifiedTime,version contract skips unchanged fil
 
   // createSyncFile must request and persist modifiedTime + version
   assert.equal((await deviceA.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
-  const metaAfterCreate = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const metaAfterCreate = readScopedValue<SyncLocalMeta>(deviceA.local, SYNC_LOCAL_META_KEY)!;
   assert.ok(metaAfterCreate.driveLastModifiedTime);
   assert.equal(metaAfterCreate.driveLastVersion, '1');
 
@@ -1241,13 +1270,13 @@ test('10. Real Drive fields=id,modifiedTime,version contract skips unchanged fil
     true
   );
   await deviceA.service.flushSync();
-  const metaAfterUpdate = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const metaAfterUpdate = readScopedValue<SyncLocalMeta>(deviceA.local, SYNC_LOCAL_META_KEY)!;
   assert.equal(metaAfterUpdate.driveLastModifiedTime, server.files[0].modifiedTime);
   assert.equal(metaAfterUpdate.driveLastVersion, '2');
 
   // Device B connects and syncs; subsequent syncIfStale skips download while modifiedTime + version match
   assert.equal((await deviceB.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
-  const metaB = deviceB.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const metaB = readScopedValue<SyncLocalMeta>(deviceB.local, SYNC_LOCAL_META_KEY)!;
   assert.equal(metaB.driveLastVersion, '2');
 
   clock.tick(16_000);
@@ -1283,7 +1312,7 @@ test('10. Real Drive fields=id,modifiedTime,version contract skips unchanged fil
   assert.equal(server.readCalls, readsBeforeSkip + 1, 'Incremented Drive version with identical modifiedTime must trigger download');
   const stateB = (await deviceB.service.handleMessage({ type: 'getState' })).state!;
   assert.ok(stateB.projects.some((p) => p.id === 'p-same-ms'));
-  assert.equal((deviceB.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta).driveLastVersion, '3');
+  assert.equal(readScopedValue<SyncLocalMeta>(deviceB.local, SYNC_LOCAL_META_KEY)!.driveLastVersion, '3');
 
   deviceA.dispose();
   deviceB.dispose();
@@ -1356,7 +1385,7 @@ test('11. Network resilience: request timeouts, 1x transient retries, and offlin
   const offlineRes1 = await device.service.handleMessage({ type: 'syncIfStale' });
   assert.equal(offlineRes1.ok, false);
   assert.equal(offlineRes1.syncStatus?.state, 'error', 'Offline silent auth failure must NOT transition to auth_expired');
-  assert.ok(device.local.data[DRIVE_AUTH_STORAGE_KEY], 'Cached token must be kept on transient network error');
+  assert.ok(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), 'Cached token must be kept on transient network error');
   assert.equal(device.identity.silentCalls, silentBeforeOffline + 1);
 
   // Within 30s backoff (at +16s), syncIfStale is throttled
@@ -1541,7 +1570,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('login_hint'), null, 'Interactive OAuth must not force login_hint');
   assert.equal(server.aboutCalls, 1);
 
-  const cachedAfterConnect = device.local.data[DRIVE_AUTH_STORAGE_KEY] as DriveAuthToken;
+  const cachedAfterConnect = readScopedValue<DriveAuthToken>(device.local, DRIVE_AUTH_STORAGE_KEY)!;
   assert.equal(cachedAfterConnect.loginHint, 'sync-owner@example.com');
   assert.equal(server.files.length, 1);
   assert.equal(
@@ -1562,7 +1591,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
   assert.equal(device.identity.silentCalls, 1);
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('prompt'), 'none');
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('login_hint'), 'sync-owner@example.com');
-  assert.equal((device.local.data[DRIVE_AUTH_STORAGE_KEY] as DriveAuthToken).loginHint, 'sync-owner@example.com');
+  assert.equal(readScopedValue<DriveAuthToken>(device.local, DRIVE_AUTH_STORAGE_KEY)!.loginHint, 'sync-owner@example.com');
   assert.equal(server.aboutCalls, 2, 'Silent renewal must verify token ownership via /about');
 
   // 14c. HTTP 401 silent renewal passes login_hint + prompt=none, verifies account via /about, and preserves loginHint
@@ -1578,13 +1607,14 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
   assert.equal(device.identity.silentCalls, 2);
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('prompt'), 'none');
   assert.equal(device.identity.lastAuthUrl?.searchParams.get('login_hint'), 'sync-owner@example.com');
-  assert.equal((device.local.data[DRIVE_AUTH_STORAGE_KEY] as DriveAuthToken).loginHint, 'sync-owner@example.com');
+  assert.equal(readScopedValue<DriveAuthToken>(device.local, DRIVE_AUTH_STORAGE_KEY)!.loginHint, 'sync-owner@example.com');
   assert.equal(server.aboutCalls, 3);
 
   // 14d. Legacy cached token without loginHint refuses silent renewal with auth_expired
-  const cachedWithoutHint = device.local.data[DRIVE_AUTH_STORAGE_KEY] as DriveAuthToken;
+  const authKey = getScopedStorageKey(device.local, DRIVE_AUTH_STORAGE_KEY);
+  const cachedWithoutHint = device.local.data[authKey] as DriveAuthToken;
   await device.local.set({
-    [DRIVE_AUTH_STORAGE_KEY]: {
+    [authKey]: {
       accessToken: cachedWithoutHint.accessToken,
       expiresAt: cachedWithoutHint.expiresAt
     }
@@ -1595,41 +1625,23 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
   assert.equal(legacyUnboundRes.ok, false);
   assert.equal(legacyUnboundRes.syncStatus?.state, 'auth_expired');
   assert.equal(device.identity.silentCalls, 2, 'Unbound legacy token must not attempt silent renewal');
-  assert.equal(device.local.data[DRIVE_AUTH_STORAGE_KEY], undefined);
+  assert.equal(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
   // Reconnect interactively to continue testing disconnect, /about 500, and account mismatch
   assert.equal((await device.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
 
-  // 14e. disconnectGoogleDrive clears gp_drive_auth_v1 including loginHint
+  // 14e. disconnectGoogleDrive clears scoped drive auth key including loginHint
   const discRes = await device.service.handleMessage({ type: 'disconnectGoogleDrive' });
   assert.equal(discRes.ok, true);
-  assert.equal(device.local.data[DRIVE_AUTH_STORAGE_KEY], undefined);
+  assert.equal(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
-  // 14f. If /drive/v3/about returns 500 during connect, connectGoogleDrive succeeds without loginHint,
-  //      and subsequent silent renewal rejects with auth_expired rather than syncing to an unverified account
+  // 14f. Fail-closed per-account verification: if /drive/v3/about returns 500 during connect,
+  //      connectGoogleDrive rejects cleanly and does NOT persist an unverified token or enable sync
   server.failNextRequests.push({ status: 500 });
   const aboutFailConnect = await device.service.handleMessage({ type: 'connectGoogleDrive' });
-  assert.equal(aboutFailConnect.ok, true);
-  assert.equal(aboutFailConnect.syncStatus?.state, 'synced');
-  const cachedAfterAboutFail = device.local.data[DRIVE_AUTH_STORAGE_KEY] as DriveAuthToken;
-  assert.ok(cachedAfterAboutFail.accessToken);
-  assert.equal(cachedAfterAboutFail.loginHint, undefined);
-
-  clock.tick(200_000); // token enters expiry buffer -> needs silent renewal without bound loginHint
-  const silentBeforeUnbound = device.identity.silentCalls;
-  await device.service.handleMessage({
-    type: 'upsertProject',
-    project: makeProject('p-unbound-blocked', 'Should Not Sync Unbound', clock.now()),
-    editing: false
-  });
-  await device.service.flushSync();
-  assert.equal(device.identity.silentCalls, silentBeforeUnbound, 'Unbound token must refuse silent renewal');
-  assert.equal((await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus?.state, 'auth_expired');
-  assert.equal(
-    server.files[0].content.includes('p-unbound-blocked'),
-    false,
-    'Unbound account must not upload local data via silent renewal'
-  );
+  assert.equal(aboutFailConnect.ok, false);
+  assert.equal(aboutFailConnect.syncStatus?.enabled, false);
+  assert.equal(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), undefined);
 
   // 14g. If silent renewal returns a token for a DIFFERENT email, reject with auth_expired and do NOT upload
   assert.equal((await device.service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
@@ -1643,7 +1655,7 @@ test('14. Local-only OAuth login_hint supports multi-account silent renewal with
   await device.service.flushSync();
   const mismatchStatus = (await device.service.handleMessage({ type: 'getSyncStatus' })).syncStatus!;
   assert.equal(mismatchStatus.state, 'auth_expired');
-  assert.equal(device.local.data[DRIVE_AUTH_STORAGE_KEY], undefined, 'Mismatched token must be cleared');
+  assert.equal(readScopedValue(device.local, DRIVE_AUTH_STORAGE_KEY), undefined, 'Mismatched token must be cleared');
   assert.equal(
     server.files[0].content.includes('p-mismatch-blocked'),
     false,
@@ -1683,7 +1695,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
   const origSet = deviceA.local.set.bind(deviceA.local);
   let failOnce = true;
   deviceA.local.set = async (items) => {
-    if (failOnce && Object.hasOwn(items, STORAGE_KEY)) {
+    if (failOnce && Object.keys(items).some((k) => k.startsWith(`${STORAGE_KEY}::`))) {
       failOnce = false;
       throw new Error('QuotaExceededError');
     }
@@ -1708,7 +1720,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
     /QuotaExceededError/
   );
 
-  const metaAfterFail = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta | undefined;
+  const metaAfterFail = readScopedValue<SyncLocalMeta>(deviceA.local, SYNC_LOCAL_META_KEY);
   assert.equal(
     metaAfterFail?.tombstones.projects['p-orig'],
     undefined,
@@ -1758,7 +1770,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
   });
   assert.equal(restoreRemoteAware.ok, true);
   assert.equal(restoreRemoteAware.warning, undefined);
-  const metaAfterRestore = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const metaAfterRestore = readScopedValue<SyncLocalMeta>(deviceA.local, SYNC_LOCAL_META_KEY)!;
   assert.ok(
     (metaAfterRestore.tombstones.projects['p-unpulled-b'] ?? 0) > 0,
     'Unpulled remote project must be tombstoned on restoreBackup'
@@ -1804,7 +1816,7 @@ test('15. Atomic restoreBackup, remote-aware tombstones, offline push warning, a
   assert.deepEqual(offlineLocalState.projects.map((p) => p.id), ['p-offline-restored']);
 
   // 15d. Stale/mismatched hash in remote Drive envelope does NOT cause tryFastDrivePush to skip merge
-  const staleMeta = deviceA.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const staleMeta = readScopedValue<SyncLocalMeta>(deviceA.local, SYNC_LOCAL_META_KEY)!;
   const currentRemoteEnv = JSON.parse(server.files[0].content) as DriveSyncEnvelopeV1;
   const tamperedRemoteEnv: DriveSyncEnvelopeV1 = {
     ...currentRemoteEnv,
@@ -1990,7 +2002,7 @@ test('16. Default seed prompts: deterministic IDs prevent multi-device duplicate
     assert.equal(promptsF.prompts[survivorId].lastUsedAt, 999, 'lastUsedAt must be preserved across deduplicated seeds');
   }
 
-  const metaF = deviceF.local.data[SYNC_LOCAL_META_KEY] as SyncLocalMeta;
+  const metaF = readScopedValue<SyncLocalMeta>(deviceF.local, SYNC_LOCAL_META_KEY)!;
   for (const dupId of expectedDupIds) {
     assert.ok((metaF.tombstones.prompts[dupId] ?? 0) > 0, `Duplicate ${dupId} must be tombstoned`);
   }
@@ -2214,7 +2226,7 @@ test('19. Decoupled sync preserves edits during restoreBackup, avoids default se
   const origSet = devA.local.set.bind(devA.local);
   let remainingMetaFailures = 2;
   devA.local.set = async (items) => {
-    if (remainingMetaFailures > 0 && Object.hasOwn(items, SYNC_LOCAL_META_KEY)) {
+    if (remainingMetaFailures > 0 && Object.keys(items).some((k) => k.startsWith(`${SYNC_LOCAL_META_KEY}::`))) {
       remainingMetaFailures -= 1;
       throw new Error('QuotaExceededError');
     }
@@ -2498,7 +2510,12 @@ test('Firefox loopback redirect supports full interactive, silent renewal, and C
     fetchImpl: server.fetchImpl,
     now: clock.now
   });
-  const service = createBackgroundService({ local: ffLocal, drive: ffDrive, now: clock.now, debounceMs: 15 });
+  const rawService = createRawBackgroundService({ local: ffLocal, drive: ffDrive, now: clock.now, debounceMs: 15 });
+  const service = {
+    ...rawService,
+    handleMessage: (msg: BackgroundRequest) =>
+      rawService.handleMessage({ ...msg, detectedEmail: server.accountEmail } as BackgroundRequest)
+  };
   t.after(() => service.dispose());
 
   const initialStatus = await service.handleMessage({ type: 'getSyncStatus' });

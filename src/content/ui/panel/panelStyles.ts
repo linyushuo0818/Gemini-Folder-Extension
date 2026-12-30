@@ -662,6 +662,49 @@ export const PANEL_STYLES_CSS = `
         color: var(--gp-section);
         font-style: italic;
       }
+
+      .gp-account-status {
+        margin: 2px 8px 4px 16px;
+        padding: 8px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .gp-account-status-text {
+        font-size: 12px;
+        line-height: 17px;
+        color: var(--gp-fg-muted);
+      }
+
+      .gp-account-status-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .gp-account-status-btn {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: var(--gp-radius-pill);
+        border: 1px solid color-mix(in srgb, var(--gp-fg-muted) 28%, transparent);
+        background: transparent;
+        color: var(--gp-fg);
+        font-family: var(--gp-font);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease;
+      }
+
+      .gp-account-status-btn:hover {
+        background: var(--gp-bg-hover);
+      }
+
+      .gp-account-status-btn:focus-visible {
+        outline: 2px solid var(--gp-fg-muted);
+        outline-offset: 1px;
+      }
     `;
 
 export function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {

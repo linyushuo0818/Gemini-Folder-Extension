@@ -1,6 +1,6 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBackgroundService } from '../src/background/service';
+import { createBackgroundService as createRawBackgroundService } from '../src/background/service';
 import type { StorageAreaLike } from '../src/background/cloudSync';
 import { createContentRuntime } from '../src/content/runtime/contentRuntime';
 import {
@@ -11,7 +11,7 @@ import {
 import { SILENT_DELETE_CONFIRM_MS } from '../src/content/runtime/nativeChatSync';
 import { PromptPicker } from '../src/content/prompts/picker';
 import { createPromptStore, type StorageChangedEventLike } from '../src/content/prompts/store';
-import { STORAGE_KEY } from '../src/shared/storage';
+import { getScopeKeySet } from '../src/shared/accountScope';
 import type { BackgroundRequest, BackgroundResponse, Project, StoredState } from '../src/shared/types';
 import {
   addElement,
@@ -90,11 +90,39 @@ class InMemoryStorageArea implements StorageAreaLike {
 
 const activeCleanups: (() => void)[] = [];
 
+const DEFAULT_TEST_EMAIL = 'user@example.com';
+
+function createBackgroundService(
+  deps: Parameters<typeof createRawBackgroundService>[0],
+  defaultEmail = DEFAULT_TEST_EMAIL
+) {
+  const raw = createRawBackgroundService(deps);
+  return {
+    ...raw,
+    handleMessage: (msg: BackgroundRequest) =>
+      raw.handleMessage(
+        'detectedEmail' in msg && msg.detectedEmail !== undefined
+          ? msg
+          : ({ ...msg, detectedEmail: defaultEmail } as BackgroundRequest)
+      )
+  };
+}
+
 function flushTicks(ms = 25): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildGeminiSurface(dom: ReturnType<typeof createDomFixture>, chats: { id: string; title: string }[]) {
+function buildGeminiSurface(
+  dom: ReturnType<typeof createDomFixture>,
+  chats: { id: string; title: string }[],
+  accountEmail = DEFAULT_TEST_EMAIL
+) {
+  const accountBar = addElement(dom.body, 'div', { id: 'gb' });
+  const accountAnchor = addElement(accountBar, 'a', {
+    href: 'https://accounts.google.com/SignOutOptions?hl=en',
+    'aria-label': `Google Account: Test User (${accountEmail})`
+  });
+
   const sideNav = addElement(dom.body, 'div', { 'data-test-id': 'side-nav' });
   const sidebar = addElement(sideNav, 'nav', { 'aria-label': 'Navigation' });
   sidebar.setBoundingClientRect({ left: 0, top: 0, width: 280, height: 860 });
@@ -121,7 +149,7 @@ function buildGeminiSurface(dom: ReturnType<typeof createDomFixture>, chats: { i
   const composer = addElement(form, 'div', { role: 'textbox', contenteditable: 'true' });
   composer.setBoundingClientRect({ left: 330, top: 770, width: 660, height: 60 });
 
-  return { sidebar, newChatBtn, section, list, rows, main, form, composer };
+  return { accountAnchor, sidebar, newChatBtn, section, list, rows, main, form, composer };
 }
 
 function makeProject(id: string, name: string, sortIndex: number): Project {
@@ -208,10 +236,13 @@ test('ContentRuntime optimistic projection + storageSyncSeq prevents stale moveC
   await flushTicks();
 
   // Simulate storage.onChanged broadcasting the committed Gamma snapshot (bumps storageSyncSeq)
+  const scopeRes = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: DEFAULT_TEST_EMAIL });
+  assert.equal(scopeRes.ok, true);
+  assert.ok(scopeRes.scopeKey);
   const latestRes = await service.handleMessage({ type: 'getState' });
   assert.equal(latestRes.ok, true);
   assert.ok(latestRes.state);
-  local.emitChange(STORAGE_KEY, latestRes.state as StoredState);
+  local.emitChange(getScopeKeySet(scopeRes.scopeKey).projectsKey, latestRes.state as StoredState);
 
   assert.equal(runtime.getStateSnapshot().chatIndex.get('chat-1')?.projectId, 'pC');
 
@@ -405,9 +436,18 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   activeCleanups.push(() => service.dispose());
 
   const surface = buildGeminiSurface(dom, []);
+  const scopeRes = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: DEFAULT_TEST_EMAIL });
+  assert.equal(scopeRes.ok, true);
+  assert.ok(scopeRes.scopeKey);
   const store = createPromptStore({
     sendMessage: (msg) => service.handleMessage(msg),
-    storageChanged: local.onChanged
+    storageChanged: local.onChanged,
+    accountContext: {
+      status: 'resolved',
+      email: DEFAULT_TEST_EMAIL,
+      scopeKey: scopeRes.scopeKey,
+      promptsKey: getScopeKeySet(scopeRes.scopeKey).promptsKey
+    }
   });
   const picker = new PromptPicker(store);
   activeCleanups.push(() => {
@@ -978,19 +1018,20 @@ test('ContentRuntime persists pending open-chat across hard reload via sessionSt
     userSlot: null,
     startedAt: clock
   });
-  const rawExpanded = session1.getItem(EXPANDED_PROJECTS_SESSION_KEY);
-  assert.ok(rawExpanded);
+  // Expanded projects are persisted in background session state (never page-accessible window.sessionStorage)
+  assert.equal(session1.getItem(EXPANDED_PROJECTS_SESSION_KEY), null);
+  const expandedBeforeReload = await service.handleMessage({ type: 'getExpandedProjects', detectedEmail: DEFAULT_TEST_EMAIL });
+  assert.equal(expandedBeforeReload.ok, true);
+  assert.deepEqual(expandedBeforeReload.expandedProjectIds, ['p-cross']);
 
   // Disposing before hard page reload must preserve sessionStorage pending intent
   runtime1.dispose();
   assert.equal(session1.getItem(PENDING_OPEN_CHAT_SESSION_KEY), rawPending);
-  assert.equal(session1.getItem(EXPANDED_PROJECTS_SESSION_KEY), rawExpanded);
 
   // Second page session after hard reload onto /app with Gemini's native BardVeMetadataKey alert
   clock += 500;
   const dom2 = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: false });
   const session2 = attachSessionStorage(dom2.window, {
-    [EXPANDED_PROJECTS_SESSION_KEY]: rawExpanded,
     [PENDING_OPEN_CHAT_SESSION_KEY]: rawPending
   });
   buildGeminiSurface(dom2, [
@@ -1410,7 +1451,19 @@ test('PromptPicker clears PendingNewChatPill vertically when space allows and pi
   surface.composer.setBoundingClientRect({ left: 310, top: 450, width: 660, height: 160 });
   panelShadow.querySelector('.gp-project[data-gp-project-id="p-qa"] [data-gp-action="new-chat-in-project"]')!.click();
 
-  const store = createPromptStore({ sendMessage: (msg) => service.handleMessage(msg), storageChanged: local.onChanged });
+  const scopeRes = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: DEFAULT_TEST_EMAIL });
+  assert.equal(scopeRes.ok, true);
+  assert.ok(scopeRes.scopeKey);
+  const store = createPromptStore({
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    accountContext: {
+      status: 'resolved',
+      email: DEFAULT_TEST_EMAIL,
+      scopeKey: scopeRes.scopeKey,
+      promptsKey: getScopeKeySet(scopeRes.scopeKey).promptsKey
+    }
+  });
   activeCleanups.push(() => store.dispose());
   await store.refresh();
 

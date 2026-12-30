@@ -1,7 +1,7 @@
 // 扩展本地数据的备份与恢复工具。
 import { isRecord, normalizeProjectsState } from './storage';
 import { normalizePromptsData, PromptsData } from './prompts';
-import { BackgroundResponse, StoredState } from './types';
+import { BackgroundRequest, BackgroundResponse, StoredState } from './types';
 import { runtimeSendMessage } from './webext';
 
 const BACKUP_VERSION = 1;
@@ -11,6 +11,11 @@ export interface BackupData {
   exportedAt: string;
   projects: unknown;
   prompts: unknown;
+}
+
+export interface BackupTransportOptions {
+  detectedEmail?: string;
+  sendMessage?: (message: BackgroundRequest) => Promise<BackgroundResponse>;
 }
 
 function buildFilename(): string {
@@ -31,8 +36,12 @@ export function validateBackup(raw: unknown): { projects?: StoredState; prompts?
   return { projects, prompts };
 }
 
-export async function fetchBackupPayload(): Promise<BackupData> {
-  const response = await runtimeSendMessage<BackgroundResponse>({ type: 'exportBackupSnapshot' });
+export async function fetchBackupPayload(options: BackupTransportOptions = {}): Promise<BackupData> {
+  const send = options.sendMessage ?? ((message: BackgroundRequest) => runtimeSendMessage<BackgroundResponse>(message));
+  const response = await send({
+    type: 'exportBackupSnapshot',
+    ...(options.detectedEmail ? { detectedEmail: options.detectedEmail } : {})
+  });
   if (!response?.ok || !response.backupSnapshot) {
     throw new Error(response && !response.ok ? response.error : 'Could not export backup data.');
   }
@@ -44,8 +53,8 @@ export async function fetchBackupPayload(): Promise<BackupData> {
   };
 }
 
-export async function exportAllData(): Promise<void> {
-  const payload = await fetchBackupPayload();
+export async function exportAllData(options: BackupTransportOptions = {}): Promise<void> {
+  const payload = await fetchBackupPayload(options);
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -58,10 +67,18 @@ export async function exportAllData(): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
-export async function importData(file: File): Promise<{ success: boolean; message: string }> {
+export async function importData(
+  file: File,
+  options: BackupTransportOptions = {}
+): Promise<{ success: boolean; message: string }> {
   try {
     const data: unknown = JSON.parse(await file.text());
-    const response = await runtimeSendMessage<BackgroundResponse>({ type: 'restoreBackup', data });
+    const send = options.sendMessage ?? ((message: BackgroundRequest) => runtimeSendMessage<BackgroundResponse>(message));
+    const response = await send({
+      type: 'restoreBackup',
+      data,
+      ...(options.detectedEmail ? { detectedEmail: options.detectedEmail } : {})
+    });
     return response.ok
       ? { success: true, message: response.warning || 'Restore completed.' }
       : { success: false, message: response.error };
@@ -71,7 +88,8 @@ export async function importData(file: File): Promise<{ success: boolean; messag
 }
 
 export function triggerImport(
-  onComplete?: (result: { success: boolean; message: string }) => void
+  onComplete?: (result: { success: boolean; message: string }) => void,
+  options: BackupTransportOptions = {}
 ): void {
   const input = document.createElement('input');
   input.type = 'file';
@@ -79,7 +97,7 @@ export function triggerImport(
   input.onchange = async () => {
     const file = input.files?.[0];
     if (!file) return;
-    const result = await importData(file);
+    const result = await importData(file, options);
     onComplete?.(result);
   };
   input.click();
