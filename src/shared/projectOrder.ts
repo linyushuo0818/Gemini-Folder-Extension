@@ -21,6 +21,14 @@ export function sortProjectsForDisplay(projects: readonly Project[]): Project[] 
   );
 }
 
+function sortProjectsByBaseOrder(projects: readonly Project[]): Project[] {
+  return [...projects].sort((a, b) =>
+    a.sortIndex - b.sortIndex ||
+    a.createdAt - b.createdAt ||
+    compareAscii(a.id, b.id)
+  );
+}
+
 function computeCandidateSortKey(leftKey: number | null, rightKey: number | null): number | null {
   if (leftKey === null && rightKey === null) return null;
   let candidate: number;
@@ -73,11 +81,14 @@ export function canApplyProjectReorder(
 ): boolean {
   if (intent.projectId === intent.targetProjectId) return false;
   if (intent.position !== 'before' && intent.position !== 'after') return false;
+  if (typeof intent.pinnedGroup !== 'boolean') return false;
   const dragged = projects.find((project) => project.id === intent.projectId);
   const target = projects.find((project) => project.id === intent.targetProjectId);
   if (!dragged || !target) return false;
-  const isPinnedGroup = dragged.isPinned === true;
-  if (isPinnedGroup !== (target.isPinned === true)) return false;
+  const isPinnedGroup = intent.pinnedGroup;
+  if ((dragged.isPinned === true) !== isPinnedGroup || (target.isPinned === true) !== isPinnedGroup) {
+    return false;
+  }
 
   const group = sortProjectsForDisplay(
     projects.filter((project) => (project.isPinned === true) === isPinnedGroup)
@@ -90,7 +101,7 @@ export function canApplyProjectReorder(
   return insertIndex !== fromIndex;
 }
 
-// 仅在目标项目所属分组内应用相对移动意图，绝不修改项目内容 updatedAt 或另一分组的顺序。
+// 仅在目标项目所属分组内应用相对移动意图，绝不修改项目内容 updatedAt 或跨组篡改置顶顺序。
 export function applyRelativeProjectReorder(
   projects: readonly Project[],
   intent: ProjectReorderIntent,
@@ -102,13 +113,16 @@ export function applyRelativeProjectReorder(
   if (intent.position !== 'before' && intent.position !== 'after') {
     return { projects: [...projects], changed: false };
   }
+  if (typeof intent.pinnedGroup !== 'boolean') {
+    return { projects: [...projects], changed: false };
+  }
   const dragged = projects.find((project) => project.id === intent.projectId);
   const target = projects.find((project) => project.id === intent.targetProjectId);
   if (!dragged || !target) {
     return { projects: [...projects], changed: false };
   }
-  const isPinnedGroup = dragged.isPinned === true;
-  if (isPinnedGroup !== (target.isPinned === true)) {
+  const isPinnedGroup = intent.pinnedGroup;
+  if ((dragged.isPinned === true) !== isPinnedGroup || (target.isPinned === true) !== isPinnedGroup) {
     return { projects: [...projects], changed: false };
   }
 
@@ -139,13 +153,30 @@ export function applyRelativeProjectReorder(
   const updates = new Map<string, Project>();
   if (candidateKey !== null) {
     updates.set(dragged.id, withGroupSortKey(dragged, isPinnedGroup, candidateKey, now));
-  } else {
-    // 相邻键碰撞或浮点中点耗尽时，仅重整当前分组间距，仍不触碰项目内容 updatedAt。
+  } else if (isPinnedGroup) {
+    // 置顶组键冲突或精度耗尽时，仅重整置顶组的 pinnedSortIndex，保留基础 sortIndex 与内容 updatedAt。
     nextGroup.forEach((project, index) => {
       const targetKey = index * PROJECT_SORT_STEP;
-      const needsExplicitPinnedKey = isPinnedGroup && project.pinnedSortIndex === undefined;
-      if (getProjectGroupSortKey(project) !== targetKey || needsExplicitPinnedKey) {
-        updates.set(project.id, withGroupSortKey(project, isPinnedGroup, targetKey, now));
+      if (project.pinnedSortIndex !== targetKey) {
+        updates.set(project.id, withGroupSortKey(project, true, targetKey, now));
+      }
+    });
+  } else {
+    // 普通组基础 sortIndex 重整时按全局基础序列（含置顶项目原位）统一重编号，保证取消置顶后仍回到原位。
+    const baseWithoutDragged = sortProjectsByBaseOrder(projects).filter(
+      (project) => project.id !== dragged.id
+    );
+    const baseTargetIndex = baseWithoutDragged.findIndex((project) => project.id === target.id);
+    const nextBaseOrder = [...baseWithoutDragged];
+    nextBaseOrder.splice(
+      intent.position === 'before' ? baseTargetIndex : baseTargetIndex + 1,
+      0,
+      dragged
+    );
+    nextBaseOrder.forEach((project, index) => {
+      const targetKey = index * PROJECT_SORT_STEP;
+      if (project.sortIndex !== targetKey) {
+        updates.set(project.id, withGroupSortKey(project, false, targetKey, now));
       }
     });
   }

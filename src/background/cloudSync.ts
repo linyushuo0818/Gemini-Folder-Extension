@@ -310,7 +310,21 @@ export class CloudSyncManager {
 
         for (const p of snap.projects) {
           const prev = projects.get(p.id);
-          if (!prev || p.updatedAt > prev.updatedAt) projects.set(p.id, p);
+          if (!prev) {
+            projects.set(p.id, p);
+          } else {
+            // 跨重复副本保留各类时间戳的全局上界，避免恢复备份后被另一副本的更高排序时间戳反超。
+            const base = p.updatedAt > prev.updatedAt ? p : prev;
+            const maxCreatedAt = Math.max(prev.createdAt, p.createdAt);
+            const maxSortUpdatedAt = Math.max(prev.sortUpdatedAt ?? 0, p.sortUpdatedAt ?? 0);
+            const maxPinnedSortUpdatedAt = Math.max(prev.pinnedSortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+            projects.set(p.id, {
+              ...base,
+              createdAt: maxCreatedAt,
+              ...(maxSortUpdatedAt > 0 ? { sortUpdatedAt: maxSortUpdatedAt } : {}),
+              ...(maxPinnedSortUpdatedAt > 0 ? { pinnedSortUpdatedAt: maxPinnedSortUpdatedAt } : {})
+            });
+          }
         }
         for (const c of snap.chats) {
           const prev = chats.get(c.id);

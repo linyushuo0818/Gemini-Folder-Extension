@@ -9,6 +9,7 @@ import { createProjectsPanel, PROJECT_DRAG_MIME } from '../src/content/ui/projec
 import { sortedProjects } from '../src/content/ui/projectList';
 import { validateBackup } from '../src/shared/backup';
 import {
+  computeSnapshotHash,
   createDefaultSyncStatus,
   createEmptyTombstones,
   extractSyncSnapshot,
@@ -272,6 +273,12 @@ class InMemoryDriveServer {
           if (!existing) return new Response('', { status: 404 });
           return new Response(existing.content, { status: 200 });
         }
+        const deleteMatch = /\/drive\/v3\/files\/([^?]+)$/.exec(url);
+        if (deleteMatch && method === 'DELETE') {
+          const id = decodeURIComponent(deleteMatch[1]);
+          this.files.delete(id);
+          return new Response(null, { status: 204 });
+        }
         return new Response('', { status: 404 });
       }) as typeof fetch
     });
@@ -321,31 +328,52 @@ test('background reorderProject persists sparse single-item sort updates without
     type: 'reorderProject',
     projectId: '__proto__',
     targetProjectId: 'u1',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
   assert.equal(badIdRes.ok, false);
   const badPosRes = await service.handleMessage({
     type: 'reorderProject',
     projectId: 'u3',
     targetProjectId: 'u1',
-    position: 'inside' as unknown as 'before'
+    position: 'inside' as unknown as 'before',
+    pinnedGroup: false
   });
   assert.equal(badPosRes.ok, false);
+  const badGroupRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u3',
+    targetProjectId: 'u1',
+    position: 'before',
+    pinnedGroup: 'false' as unknown as boolean
+  });
+  assert.equal(badGroupRes.ok, false);
 
-  // Cross-group & missing ID requests are no-ops without storage writes or uploads
+  // Cross-group, stale pinnedGroup, & missing ID requests are no-ops without storage writes or uploads
   const setCountBeforeInvalid = local.setCount;
   const crossGroupRes = await service.handleMessage({
     type: 'reorderProject',
     projectId: 'p2',
     targetProjectId: 'u1',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: true
   });
   assert.equal(crossGroupRes.ok, true);
+  // Stale unpinned intent targeting projects that are now both pinned must be ignored
+  const staleGroupRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'p2',
+    targetProjectId: 'p1',
+    position: 'before',
+    pinnedGroup: false
+  });
+  assert.equal(staleGroupRes.ok, true);
   const missingRes = await service.handleMessage({
     type: 'reorderProject',
     projectId: 'missing',
     targetProjectId: 'u1',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
   assert.equal(missingRes.ok, true);
   assert.equal(local.setCount, setCountBeforeInvalid);
@@ -355,7 +383,8 @@ test('background reorderProject persists sparse single-item sort updates without
     type: 'reorderProject',
     projectId: 'u3',
     targetProjectId: 'u2',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
   assert.equal(moveRes.ok, true);
   assert.ok(moveRes.ok && moveRes.state);
@@ -389,7 +418,8 @@ test('background reorderProject persists sparse single-item sort updates without
     type: 'reorderProject',
     projectId: 'u3',
     targetProjectId: 'u2',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
   assert.equal(noopRes.ok, true);
   await service.flushSync();
@@ -420,7 +450,8 @@ test('pinned group reorder uses independent pinnedSortIndex so unpinning restore
     type: 'reorderProject',
     projectId: 'u4',
     targetProjectId: 'u2',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: true
   });
   assert.equal(pinnedMove.ok, true);
   state = pinnedMove.state!;
@@ -464,6 +495,44 @@ test('pinned group reorder uses independent pinnedSortIndex so unpinning restore
   state = (await service.handleMessage({ type: 'setProjectPinned', projectId: 'u2', isPinned: false })).state!;
   assert.deepEqual(sortedProjects(state.projects).map((p) => p.id), ['u1', 'u2', 'u3', 'u4']);
   assert.deepEqual(sortedProjects(state.projects).map((p) => p.sortIndex), [100, 200, 300, 400]);
+});
+
+test('unpinned fallback rebalance preserves pinned projects relative base position when unpinned later', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  // Timestamp-scale base sortIndex with p1 pinned between u1 and tied u2/u3
+  const base = 1_700_000_000_000;
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'One', base + 100, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pinned Mid', base + 200, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Two', base + 300, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Three', base + 300, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u4', 'Four', base + 400, false) });
+
+  const beforeP1UpdatedAt = (await service.handleMessage({ type: 'getState' })).state!.projects.find((p) => p.id === 'p1')!.updatedAt;
+
+  // Move u4 between tied u2 and u3 (before u3) -> triggers global base sortIndex rebalance
+  const rebalanced = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u4',
+    targetProjectId: 'u3',
+    position: 'before',
+    pinnedGroup: false
+  });
+  assert.equal(rebalanced.ok, true);
+  assert.deepEqual(sortedProjects(rebalanced.state!.projects).map((p) => p.id), ['p1', 'u1', 'u2', 'u4', 'u3']);
+
+  const p1After = rebalanced.state!.projects.find((p) => p.id === 'p1')!;
+  const u1After = rebalanced.state!.projects.find((p) => p.id === 'u1')!;
+  const u2After = rebalanced.state!.projects.find((p) => p.id === 'u2')!;
+  assert.equal(p1After.updatedAt, beforeP1UpdatedAt, 'base rebalance must not touch pinned project content updatedAt');
+  assert.ok(p1After.sortIndex > u1After.sortIndex && p1After.sortIndex < u2After.sortIndex);
+
+  // Unpin p1 -> returns right between u1 and u2, never dropped to the end
+  const afterUnpin = await service.handleMessage({ type: 'setProjectPinned', projectId: 'p1', isPinned: false });
+  assert.equal(afterUnpin.ok, true);
+  assert.deepEqual(sortedProjects(afterUnpin.state!.projects).map((p) => p.id), ['u1', 'p1', 'u2', 'u4', 'u3']);
 });
 
 test('two-device Drive merge preserves remote rename and deletion when another device reorders on a stale snapshot, and converges deterministically', async () => {
@@ -512,13 +581,15 @@ test('two-device Drive merge preserves remote rename and deletion when another d
     type: 'reorderProject',
     projectId: 'pC',
     targetProjectId: 'pB',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
   await deviceB.handleMessage({
     type: 'reorderProject',
     projectId: 'pD',
     targetProjectId: 'pA',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: false
   });
 
   // Now Device B syncs with Drive, and Device A pulls the merged result
@@ -540,31 +611,200 @@ test('two-device Drive merge preserves remote rename and deletion when another d
   assert.deepEqual(sortedProjects(finalA.projects).map((p) => p.id), ['pD', 'pA', 'pC']);
   assert.deepEqual(sortedProjects(finalB.projects).map((p) => p.id), ['pD', 'pA', 'pC']);
 
-  // 4. Direct commutativity check for conflicting same-timestamp reorders
-  const baseStateA: StoredState = {
-    schemaVersion: 1,
-    projects: [
-      { ...makeProject('x', 'X', 100, false), sortUpdatedAt: 5000 },
-      { ...makeProject('y', 'Y', 200, false), sortUpdatedAt: 5000 }
-    ],
-    chatIndex: {},
-    uiPrefs: { projectsCollapsed: false }
-  };
-  const baseStateB: StoredState = {
-    schemaVersion: 1,
-    projects: [
-      { ...makeProject('x', 'X', 250, false), sortUpdatedAt: 5000 },
-      { ...makeProject('y', 'Y', 200, false), sortUpdatedAt: 5000 }
-    ],
-    chatIndex: {},
-    uiPrefs: { projectsCollapsed: false }
-  };
+  // 4. Three-snapshot associativity & commutativity with identical sortUpdatedAt/pinnedSortUpdatedAt and differing updatedAt
   const emptyPrompts = { prompts: {}, version: 1 as const };
-  const snapA = extractSyncSnapshot(baseStateA, emptyPrompts, createEmptyTombstones(), 6000);
-  const snapB = extractSyncSnapshot(baseStateB, emptyPrompts, createEmptyTombstones(), 6000);
-  const mergeAB = mergeSyncData(baseStateA, emptyPrompts, createEmptyTombstones(), snapB, 6000);
-  const mergeBA = mergeSyncData(baseStateB, emptyPrompts, createEmptyTombstones(), snapA, 6000);
-  assert.deepEqual(mergeAB.state.projects, mergeBA.state.projects);
+  const snapStateA: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('x', 'X-A', 100, true), updatedAt: 10, sortUpdatedAt: 5000, pinnedSortIndex: 10, pinnedSortUpdatedAt: 5000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const snapStateB: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('x', 'X-B', 200, true), updatedAt: 20, sortUpdatedAt: 5000, pinnedSortIndex: 20, pinnedSortUpdatedAt: 5000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const snapStateC: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('x', 'X-C', 300, true), updatedAt: 30, sortUpdatedAt: 1000, pinnedSortIndex: 30, pinnedSortUpdatedAt: 1000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const allThree = [snapStateA, snapStateB, snapStateC];
+  const permutations: [number, number, number][] = [
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]
+  ];
+  const mergedOutcomes = permutations.map(([i, j, k]) => {
+    const first = mergeSyncData(
+      allThree[i],
+      emptyPrompts,
+      createEmptyTombstones(),
+      extractSyncSnapshot(allThree[j], emptyPrompts, createEmptyTombstones(), 6000),
+      6000
+    );
+    const second = mergeSyncData(
+      first.state,
+      emptyPrompts,
+      first.tombstones,
+      extractSyncSnapshot(allThree[k], emptyPrompts, createEmptyTombstones(), 6000),
+      6000
+    );
+    return second.state.projects;
+  });
+  for (let i = 1; i < mergedOutcomes.length; i += 1) {
+    assert.deepEqual(mergedOutcomes[i], mergedOutcomes[0], `permutation ${i} must match permutation 0`);
+  }
+  assert.equal(mergedOutcomes[0][0].name, 'X-C');
+  assert.equal(mergedOutcomes[0][0].sortIndex, 200);
+  assert.equal(mergedOutcomes[0][0].pinnedSortIndex, 20);
+});
+
+test('restoreBackup raises sort timestamps above all duplicate Drive files and legacy client writeback preserves pinnedSortIndex', async () => {
+  const server = new InMemoryDriveServer();
+  let clock = 1_700_000_000_000;
+  const now = () => {
+    clock += 100;
+    return clock;
+  };
+
+  // Seed two duplicate Drive files: file-1 has higher content updatedAt, file-2 has MUCH higher sortUpdatedAt & pinnedSortUpdatedAt
+  const emptyPrompts = { prompts: {}, version: 1 as const };
+  const dup1State: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('p1', 'One', 100, true), updatedAt: 5000, sortUpdatedAt: 1000, pinnedSortIndex: 100, pinnedSortUpdatedAt: 1000 },
+      { ...makeProject('p2', 'Two', 200, true), updatedAt: 5000, sortUpdatedAt: 1000, pinnedSortIndex: 200, pinnedSortUpdatedAt: 1000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const dup2State: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('p1', 'One', 900, true), updatedAt: 4000, sortUpdatedAt: 9_999_999_999_000, pinnedSortIndex: 900, pinnedSortUpdatedAt: 9_999_999_999_500 },
+      { ...makeProject('p2', 'Two', 200, true), updatedAt: 4000, sortUpdatedAt: 1000, pinnedSortIndex: 200, pinnedSortUpdatedAt: 1000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const snap1 = extractSyncSnapshot(dup1State, emptyPrompts, createEmptyTombstones(), now());
+  const snap2 = extractSyncSnapshot(dup2State, emptyPrompts, createEmptyTombstones(), now());
+  server.files.set('dup-file-1', {
+    id: 'dup-file-1',
+    version: 1,
+    modifiedTime: new Date(now()).toISOString(),
+    content: JSON.stringify({ v: 1, clientId: 'c1', rev: 1, updatedAt: 5000, hash: computeSnapshotHash(snap1), snapshot: snap1 })
+  });
+  server.files.set('dup-file-2', {
+    id: 'dup-file-2',
+    version: 1,
+    modifiedTime: new Date(now()).toISOString(),
+    content: JSON.stringify({ v: 1, clientId: 'c2', rev: 2, updatedAt: 4000, hash: computeSnapshotHash(snap2), snapshot: snap2 })
+  });
+
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local, drive: server.createClient(local, now), now, debounceMs: 10 });
+  activeCleanups.push(() => service.dispose());
+
+  assert.equal((await service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+
+  // Re-insert dup-file-2 with higher sort timestamps right before restoreBackup to simulate duplicate Drive files present during restore
+  server.files.set('dup-file-2', {
+    id: 'dup-file-2',
+    version: 2,
+    modifiedTime: new Date(now()).toISOString(),
+    content: JSON.stringify({ v: 1, clientId: 'c2', rev: 3, updatedAt: 4000, hash: computeSnapshotHash(snap2), snapshot: snap2 })
+  });
+
+  const backupOrder: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      makeProject('p1', 'Restored One', 10, true),
+      makeProject('p2', 'Restored Two', 20, true)
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const restoreRes = await service.handleMessage({
+    type: 'restoreBackup',
+    data: { version: 1, exportedAt: new Date(now()).toISOString(), projects: backupOrder, prompts: null }
+  });
+  assert.equal(restoreRes.ok, true);
+
+  // Subsequent syncNow reconciles any remaining duplicate file -> restored order [p1, p2] must stay intact
+  assert.equal((await service.handleMessage({ type: 'syncNow' })).ok, true);
+  const afterRestoreSync = (await service.handleMessage({ type: 'getState' })).state!;
+  assert.deepEqual(sortedProjects(afterRestoreSync.projects).map((p) => p.id), ['p1', 'p2']);
+
+  // Now reorder pinned group on new client (p2 before p1) and sync to Drive
+  assert.equal(
+    (
+      await service.handleMessage({
+        type: 'reorderProject',
+        projectId: 'p2',
+        targetProjectId: 'p1',
+        position: 'before',
+        pinnedGroup: true
+      })
+    ).ok,
+    true
+  );
+  await service.flushSync();
+  const stateWithPinnedOrder = (await service.handleMessage({ type: 'getState' })).state!;
+  const p2PinnedIndex = stateWithPinnedOrder.projects.find((p) => p.id === 'p2')!.pinnedSortIndex;
+  assert.equal(typeof p2PinnedIndex, 'number');
+  assert.deepEqual(sortedProjects(stateWithPinnedOrder.projects).map((p) => p.id), ['p2', 'p1']);
+
+  // Simulate legacy client overwriting Drive file: strips pinnedSortIndex / pinnedSortUpdatedAt / sortUpdatedAt while renaming p2
+  const primaryId = Array.from(server.files.keys())[0];
+  const existingEntry = server.files.get(primaryId)!;
+  const legacySnapshot = {
+    projects: stateWithPinnedOrder.projects.map((p) => ({
+      id: p.id,
+      name: p.id === 'p2' ? 'Renamed By Legacy' : p.name,
+      icon: p.icon,
+      iconStyle: p.iconStyle,
+      isPinned: true,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt + 500,
+      sortIndex: p.sortIndex
+    })),
+    chats: [],
+    prompts: [],
+    tombstones: createEmptyTombstones()
+  };
+  server.files.set(primaryId, {
+    id: primaryId,
+    version: existingEntry.version + 1,
+    modifiedTime: new Date(now() + 1000).toISOString(),
+    content: JSON.stringify({
+      v: 1,
+      clientId: 'legacy-client',
+      rev: 99,
+      updatedAt: now() + 1000,
+      hash: computeSnapshotHash(legacySnapshot),
+      snapshot: legacySnapshot
+    })
+  });
+
+  // New client syncs: adopts legacy rename while preserving explicit pinnedSortIndex and writing it back to Drive
+  assert.equal((await service.handleMessage({ type: 'syncNow' })).ok, true);
+  const afterLegacySync = (await service.handleMessage({ type: 'getState' })).state!;
+  const p2Final = afterLegacySync.projects.find((p) => p.id === 'p2')!;
+  assert.equal(p2Final.name, 'Renamed By Legacy');
+  assert.equal(p2Final.pinnedSortIndex, p2PinnedIndex);
+  assert.deepEqual(sortedProjects(afterLegacySync.projects).map((p) => p.id), ['p2', 'p1']);
+
+  const driveAfterHeal = JSON.parse(server.files.get(primaryId)!.content);
+  const driveP2 = driveAfterHeal.snapshot.projects.find((p: { id: string }) => p.id === 'p2');
+  assert.equal(driveP2.pinnedSortIndex, p2PinnedIndex, 'Drive payload should restore stripped pinnedSortIndex');
 });
 
 test('projectsPanel folder drag-and-drop handles real-browser button drag suppression, node invalidation, >450ms hover non-expand, Escape/blur cleanup, and chat drag coexistence', async () => {
@@ -696,7 +936,7 @@ test('projectsPanel folder drag-and-drop handles real-browser button drag suppre
   await flushTicks(480);
   assert.equal(expandedProjectIds.has('u2'), false, 'folder drag hovering >450ms must not auto-expand collapsed folder');
 
-  // 3. Concurrent replacement/removal of dragged source node during render immediately clears drag state & drop line
+  // 3. Concurrent replacement AND removal of dragged source node during render immediately clear drag state & drop line
   const renamedProjects = latestState.projects.map((p) => (p.id === 'u3' ? { ...p, name: 'Gamma Renamed' } : p));
   latestState = { ...latestState, projects: renamedProjects };
   panel.render(latestState);
@@ -704,6 +944,21 @@ test('projectsPanel folder drag-and-drop handles real-browser button drag suppre
   const staleDrop = dispatchDrag(u2Row, 'drop', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
   assert.equal(staleDrop.defaultPrevented, false);
   assert.equal(reorderCalls.length, 0);
+
+  // Also test the removal branch: start dragging u3, then remove u3 from state during render
+  assignProjectRects(panelRoot);
+  const u3RowForRemoval = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
+  dispatchDrag(u3RowForRemoval, 'dragstart', { dataTransfer: folderDt });
+  dispatchDrag(u2Row, 'dragover', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
+  assert.equal(u2Project.classList.contains('gp-project-drop-before'), true);
+  const withoutU3 = latestState.projects.filter((p) => p.id !== 'u3');
+  panel.render({ ...latestState, projects: withoutU3 });
+  assert.equal(u2Project.classList.contains('gp-project-drop-before'), false);
+  const removedDrop = dispatchDrag(u2Row, 'drop', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
+  assert.equal(removedDrop.defaultPrevented, false);
+  assert.equal(reorderCalls.length, 0);
+  // Restore u3 for the remaining assertions
+  panel.render(latestState);
 
   // 4. Drag u3 above u1 -> succeeds and persists
   assignProjectRects(panelRoot);
@@ -715,7 +970,7 @@ test('projectsPanel folder drag-and-drop handles real-browser button drag suppre
   await flushTicks();
 
   assert.deepEqual(getRenderedProjectIds(panelRoot), ['p1', 'p2', 'u3', 'u1', 'u2']);
-  assert.deepEqual(reorderCalls[0], { projectId: 'u3', targetProjectId: 'u1', position: 'before' });
+  assert.deepEqual(reorderCalls[0], { projectId: 'u3', targetProjectId: 'u1', position: 'before', pinnedGroup: false });
 
   // 5. Cross-group drag rejected
   assignProjectRects(panelRoot);
@@ -843,7 +1098,8 @@ test('ContentRuntime cross-tab concurrent reorders preserve both groups, pending
     type: 'reorderProject',
     projectId: 'p2',
     targetProjectId: 'p1',
-    position: 'before'
+    position: 'before',
+    pinnedGroup: true
   });
   assert.equal(tabARes.ok, true);
 

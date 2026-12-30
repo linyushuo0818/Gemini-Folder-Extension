@@ -700,7 +700,8 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         const canReorder = canApplyProjectReorder(currentState.projects, {
           projectId: draggedProject.projectId,
           targetProjectId,
-          position: placement
+          position: placement,
+          pinnedGroup: draggedProject.isPinned
         });
         if (!canReorder) {
           clearProjectDropIndicator();
@@ -781,12 +782,14 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
           canApplyProjectReorder(currentState.projects, {
             projectId: draggedProject.projectId,
             targetProjectId,
-            position: placement
+            position: placement,
+            pinnedGroup: draggedProject.isPinned
           })
             ? {
                 projectId: draggedProject.projectId,
                 targetProjectId,
-                position: placement
+                position: placement,
+                pinnedGroup: draggedProject.isPinned
               }
             : null;
         clearDragFeedback();

@@ -738,6 +738,7 @@ function syncProjectToLocal(p: SyncProject): Project {
   };
 }
 
+// 排序字段按 (sortUpdatedAt ?? 0, sortIndex) 严格全序决胜，不依赖内容 updatedAt，保证任意三方合并满足交换律与结合律。
 function pickSortOrder(
   a: SyncProject,
   b: SyncProject
@@ -751,14 +752,12 @@ function pickSortOrder(
   if (a.sortIndex === b.sortIndex) {
     return { sortIndex: a.sortIndex, sortUpdatedAt: a.sortUpdatedAt ?? b.sortUpdatedAt };
   }
-  if (a.updatedAt !== b.updatedAt) {
-    const winner = a.updatedAt > b.updatedAt ? a : b;
-    return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
-  }
   const winner = a.sortIndex > b.sortIndex ? a : b;
   return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
 }
 
+// 置顶排序按 (pinnedSortUpdatedAt ?? 0, hasExplicitPinnedSortIndex, pinnedSortIndex) 严格全序决胜，
+// 旧版客户端剥离未知字段写回时不会清空新客户端已有的显式 pinnedSortIndex。
 function pickPinnedSortOrder(
   a: SyncProject,
   b: SyncProject

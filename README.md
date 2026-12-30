@@ -33,6 +33,7 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 - Pick a project icon and choose a multicolor palette or a preset color
 - Set each project's icon style to Outline, Solid, or Duotone
 - Pin, edit, or delete projects from the project menu. Pinned projects appear first with a pin icon in both the sidebar and the **Move to Project** menus. Unpin a project to return it to its original position.
+- Drag and drop projects to reorder them within the pinned or unpinned list; unpinning a project still returns it to its original unpinned position.
 - Optionally connect **Google Drive** from the Projects header menu to sync projects, project chat assignments, and prompts across devices and browsers (Chrome, Edge, Brave, Aside, Arc, etc.) via your private Google Drive app data folder (`appDataFolder`). Off by default — leave disconnected to keep everything strictly local on your device.
 - Back up and restore projects and prompts as a local JSON file
 - Save, search, edit, and reuse prompts in the Prompt Library

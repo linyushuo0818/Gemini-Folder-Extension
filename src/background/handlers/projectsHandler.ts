@@ -151,7 +151,8 @@ export async function handleProjectsRequest(
         if (
           !isSafeId(message.projectId) ||
           !isSafeId(message.targetProjectId) ||
-          (message.position !== 'before' && message.position !== 'after')
+          (message.position !== 'before' && message.position !== 'after') ||
+          typeof message.pinnedGroup !== 'boolean'
         ) {
           return { ok: false, error: 'Invalid project order.' };
         }
@@ -160,7 +161,8 @@ export async function handleProjectsRequest(
           {
             projectId: message.projectId,
             targetProjectId: message.targetProjectId,
-            position: message.position
+            position: message.position,
+            pinnedGroup: message.pinnedGroup
           },
           ctx.clockNow()
         );

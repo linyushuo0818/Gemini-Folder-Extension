@@ -58,6 +58,7 @@ export interface ProjectReorderIntent {
   projectId: string;
   targetProjectId: string;
   position: ProjectReorderPosition;
+  pinnedGroup: boolean;
 }
 
 export interface ChatRef {
@@ -108,6 +109,7 @@ export type BackgroundRequest =
       projectId: string;
       targetProjectId: string;
       position: ProjectReorderPosition;
+      pinnedGroup: boolean;
     }
   | { type: 'deleteProject'; projectId: string }
   | {

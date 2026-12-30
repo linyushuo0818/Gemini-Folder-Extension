@@ -397,7 +397,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
         type: 'reorderProject',
         projectId: intent.projectId,
         targetProjectId: intent.targetProjectId,
-        position: intent.position
+        position: intent.position,
+        pinnedGroup: intent.pinnedGroup
       });
       if (!response.ok) throw new Error(response.error);
       if (!disposed && response.state && storageSyncSeq === beforeStorageSeq) {
