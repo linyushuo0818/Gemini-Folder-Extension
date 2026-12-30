@@ -1,10 +1,11 @@
+import { canApplyProjectReorder, sortProjectsForDisplay } from '../../shared/projectOrder';
 import type { Project } from '../../shared/types';
 import { renderUiIcon } from './uiIcons';
 
+export { canApplyProjectReorder };
+
 export function sortedProjects(projects: readonly Project[]): Project[] {
-  return [...projects].sort((a, b) =>
-    Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
-  );
+  return sortProjectsForDisplay(projects);
 }
 
 export function renderProjectPin(project: Project): string {

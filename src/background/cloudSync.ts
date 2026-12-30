@@ -352,7 +352,21 @@ export class CloudSyncManager {
 
         for (const p of snap.projects) {
           const prev = projects.get(p.id);
-          if (!prev || p.updatedAt > prev.updatedAt) projects.set(p.id, p);
+          if (!prev) {
+            projects.set(p.id, p);
+          } else {
+            // 跨重复副本保留各类时间戳的全局上界，避免恢复备份后被另一副本的更高排序时间戳反超。
+            const base = p.updatedAt > prev.updatedAt ? p : prev;
+            const maxCreatedAt = Math.max(prev.createdAt, p.createdAt);
+            const maxSortUpdatedAt = Math.max(prev.sortUpdatedAt ?? 0, p.sortUpdatedAt ?? 0);
+            const maxPinnedSortUpdatedAt = Math.max(prev.pinnedSortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+            projects.set(p.id, {
+              ...base,
+              createdAt: maxCreatedAt,
+              ...(maxSortUpdatedAt > 0 ? { sortUpdatedAt: maxSortUpdatedAt } : {}),
+              ...(maxPinnedSortUpdatedAt > 0 ? { pinnedSortUpdatedAt: maxPinnedSortUpdatedAt } : {})
+            });
+          }
         }
         for (const c of snap.chats) {
           const prev = chats.get(c.id);
@@ -402,20 +416,26 @@ export class CloudSyncManager {
     for (const ts of Object.values(nextMeta.tombstones.projects)) maxTs = Math.max(maxTs, ts);
     for (const ts of Object.values(nextMeta.tombstones.chats)) maxTs = Math.max(maxTs, ts);
     for (const ts of Object.values(nextMeta.tombstones.prompts)) maxTs = Math.max(maxTs, ts);
-    for (const p of prevState.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+    for (const p of prevState.projects) {
+      maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+    }
     for (const c of Object.values(prevState.chatIndex)) maxTs = Math.max(maxTs, c.updatedAt);
     if (prevPrompts) {
       for (const p of Object.values(prevPrompts.prompts)) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
     }
     if (restoredProjects) {
-      for (const p of restoredProjects.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+      for (const p of restoredProjects.projects) {
+        maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+      }
       for (const c of Object.values(restoredProjects.chatIndex)) maxTs = Math.max(maxTs, c.updatedAt);
     }
     if (restoredPrompts) {
       for (const p of Object.values(restoredPrompts.prompts)) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
     }
     if (remoteSnapshot) {
-      for (const p of remoteSnapshot.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+      for (const p of remoteSnapshot.projects) {
+        maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+      }
       for (const c of remoteSnapshot.chats) maxTs = Math.max(maxTs, c.updatedAt);
       for (const p of remoteSnapshot.prompts) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
       for (const ts of Object.values(remoteSnapshot.tombstones.projects)) maxTs = Math.max(maxTs, ts);
@@ -473,7 +493,12 @@ export class CloudSyncManager {
 
       stampedProjects = {
         ...restoredProjects,
-        projects: restoredProjects.projects.map((p) => ({ ...p, updatedAt: stamp })),
+        projects: restoredProjects.projects.map((p) => ({
+          ...p,
+          updatedAt: stamp,
+          sortUpdatedAt: stamp,
+          pinnedSortUpdatedAt: stamp
+        })),
         chatIndex: nextChatIndex
       };
     }
@@ -1880,7 +1905,19 @@ export class CloudSyncManager {
 
       let currentState = localData.state;
       let currentPrompts = localData.prompts;
-      let currentTombstones = meta.tombstones;
+      let currentTombstones = {
+        projects: { ...meta.tombstones.projects },
+        chats: { ...meta.tombstones.chats },
+        prompts: { ...meta.tombstones.prompts }
+      };
+      // 先汇总所有重复副本的墓碑再逐份合并，避免先合并两份活快照时被待淘汰副本的排序字段污染。
+      for (const envelope of validEnvelopes) {
+        for (const bucket of ['projects', 'chats', 'prompts'] as const) {
+          for (const [id, ts] of Object.entries(envelope.snapshot.tombstones[bucket])) {
+            currentTombstones[bucket][id] = Math.max(currentTombstones[bucket][id] ?? 0, ts);
+          }
+        }
+      }
       let maxRemoteRev = meta.lastSyncedRev;
       let anyStateChanged = false;
       let anyPromptsChanged = false;

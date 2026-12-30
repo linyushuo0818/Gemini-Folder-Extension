@@ -20,6 +20,7 @@ export const PANEL_STYLES_CSS = `
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
         --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #3186ff);
+        --gp-drop-line: #73726c;
 
         --gp-spacing-row: 0px;
 
@@ -44,6 +45,7 @@ export const PANEL_STYLES_CSS = `
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
         --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #a8c7fa);
+        --gp-drop-line: #9c9a92;
       }
 
       * {
@@ -284,11 +286,37 @@ export const PANEL_STYLES_CSS = `
         background: var(--gp-bg-hover);
       }
 
+      .gp-project {
+        position: relative;
+      }
+
+      .gp-project.gp-project-drop-before::before,
+      .gp-project.gp-project-drop-after::after {
+        content: '';
+        position: absolute;
+        left: 14px;
+        right: 10px;
+        height: 2px;
+        border-radius: 999px;
+        background: var(--gp-drop-line);
+        pointer-events: none;
+        z-index: 2;
+      }
+
+      .gp-project.gp-project-drop-before::before {
+        top: 0;
+      }
+
+      .gp-project.gp-project-drop-after::after {
+        bottom: 0;
+      }
+
       .gp-row.gp-drop-target {
         background: var(--gp-bg-active);
         box-shadow: inset 0 0 0 1.5px var(--gp-fg-muted);
       }
 
+      .gp-project-row.gp-dragging,
       .gp-chat-row.gp-dragging {
         opacity: 0.45;
       }

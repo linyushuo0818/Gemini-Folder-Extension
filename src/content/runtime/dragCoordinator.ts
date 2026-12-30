@@ -4,7 +4,13 @@ import {
   getConversationId,
   getConversationIdFromChatRow
 } from '../dom/anchors';
-import { clearActiveDraggedChat, getActiveDraggedChat, setActiveDraggedChat } from '../dom/dragState';
+import {
+  clearActiveDraggedChat,
+  clearActiveDraggedProject,
+  getActiveDraggedChat,
+  getActiveDraggedProject,
+  setActiveDraggedChat
+} from '../dom/dragState';
 import type { ToastAction } from '../ui/projectsPanel';
 
 export const DRAG_SOURCE_ATTR = 'data-gp-drag-source';
@@ -44,6 +50,7 @@ export function createDragCoordinator(deps: DragCoordinatorDeps): DragCoordinato
     nativeDragSource = null;
     deps.clearPanelDragFeedback();
     clearActiveDraggedChat();
+    clearActiveDraggedProject();
   }
 
   function findUnassignZone(target: EventTarget | null): HTMLElement | null {
@@ -118,7 +125,7 @@ export function createDragCoordinator(deps: DragCoordinatorDeps): DragCoordinato
   }, { signal });
 
   doc.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && getActiveDraggedChat()) clearDragFeedback();
+    if (event.key === 'Escape' && (getActiveDraggedChat() || getActiveDraggedProject())) clearDragFeedback();
   }, { capture: true, signal });
   doc.addEventListener('dragend', clearDragFeedback, { signal });
   win.addEventListener('blur', clearDragFeedback, { signal });

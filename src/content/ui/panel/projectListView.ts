@@ -209,14 +209,14 @@ function renderProjectRow(row: ProjectRow): string {
   const projectAriaLabel = hasUnread ? `${project.name} (Unread)` : project.name;
   return `
     <div class="gp-project" data-gp-project-id="${escapeAttr(project.id)}">
-      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}${hasUnread ? ' has-unread' : ''}"${hasUnread ? ' data-gp-unread="true"' : ''} data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(projectAriaLabel)}" aria-expanded="${isExpanded}">
+      <div class="gp-row gp-project-row ${isExpanded ? 'active' : ''}${hasUnread ? ' has-unread' : ''}"${hasUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-action="toggle-project" role="button" tabindex="0" aria-label="${escapeAttr(projectAriaLabel)}" aria-expanded="${isExpanded}">
         <span class="gp-icon">${renderIconSvg(project.icon, project.iconStyle, project.color)}</span>
         <span class="gp-label">${escapeHtml(project.name)}</span>
         ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
-          <button class="gp-row-action gp-new-chat" type="button" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
-          <button class="gp-kebab" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
+          <button class="gp-row-action gp-new-chat" type="button" draggable="false" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
+          <button class="gp-kebab" draggable="false" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
         </span>
       </div>
       <div class="gp-project-collapse ${isExpanded ? '' : 'collapsed'}" ${isExpanded ? '' : 'inert'}>
@@ -303,6 +303,7 @@ export interface ProjectListViewOptions {
   shadow: ShadowRoot;
   panelRoot: HTMLElement;
   onBeforeRestoreFocus?: () => void;
+  onProjectElementInvalidated?: (projectIds: ReadonlySet<string>) => void;
 }
 
 export function createProjectListView(options: ProjectListViewOptions) {
@@ -603,12 +604,16 @@ export function createProjectListView(options: ProjectListViewOptions) {
     if (accountState && accountState.status !== 'resolved') {
       const restoreFocus = capturePanelFocus();
       if (!list || renderedAccountKey !== accountKey) {
+        const invalidated = new Set(rendered.keys());
         dispose();
         panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, [], accountState);
         list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
         rendered.clear();
         renderedAccountKey = accountKey;
         collapsed = undefined;
+        if (invalidated.size > 0) {
+          options.onProjectElementInvalidated?.(invalidated);
+        }
       }
       if (collapsed !== state.uiPrefs.projectsCollapsed) {
         collapsed = state.uiPrefs.projectsCollapsed;
@@ -636,8 +641,11 @@ export function createProjectListView(options: ProjectListViewOptions) {
       }
     }
 
+    const invalidatedProjectIds = new Set<string>();
+
     // 仅在账号状态切换、空列表与非空列表切换时需要重建顶层结构。
     if (!list || renderedAccountKey !== 'resolved' || (rendered.size === 0) !== (rows.length === 0)) {
+      for (const id of rendered.keys()) invalidatedProjectIds.add(id);
       dispose();
       panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, rows, accountState);
       list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
@@ -652,6 +660,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
       const ids = new Set(rows.map(row => row.project.id));
       for (const [id, { element }] of rendered) {
         if (ids.has(id)) continue;
+        invalidatedProjectIds.add(id);
         cancelProjectCollapseTimer(id);
         cancelProjectExitingRows(id, false);
         element.remove();
@@ -663,6 +672,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
         let element: HTMLElement;
         if (!previous || previous.headerKey !== row.headerKey) {
           if (previous) {
+            invalidatedProjectIds.add(row.project.id);
             cancelProjectCollapseTimer(row.project.id);
             cancelProjectExitingRows(row.project.id, false);
           }
@@ -709,6 +719,9 @@ export function createProjectListView(options: ProjectListViewOptions) {
       else sectionTitle.removeAttribute('data-gp-unread');
       if (collapsed && anyUnread) sectionTitle.setAttribute('aria-label', 'Projects (Unread)');
       else sectionTitle.removeAttribute('aria-label');
+    }
+    if (invalidatedProjectIds.size > 0) {
+      options.onProjectElementInvalidated?.(invalidatedProjectIds);
     }
     options.onBeforeRestoreFocus?.();
     const focusTarget = restoreFocus?.();

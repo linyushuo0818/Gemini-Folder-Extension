@@ -7,6 +7,7 @@ import {
   Project,
   StoredState
 } from '../../shared/types';
+import { applyRelativeProjectReorder } from '../../shared/projectOrder';
 import { isProjectIconStyle, isSafeId, normalizeChatUrl } from '../../shared/storage';
 import type { BackgroundHandlerContext } from './context';
 
@@ -17,6 +18,7 @@ export type ProjectsBackgroundRequest = Extract<
       | 'getState'
       | 'upsertProject'
       | 'setProjectPinned'
+      | 'reorderProject'
       | 'deleteProject'
       | 'moveChat'
       | 'upsertChatRefs'
@@ -145,6 +147,30 @@ export async function handleProjectsRequest(
         });
         ctx.cloudSync.scheduleImmediatePush();
         return { ok: true, state: nextState };
+      }
+      case 'reorderProject': {
+        if (
+          !isSafeId(message.projectId) ||
+          !isSafeId(message.targetProjectId) ||
+          (message.position !== 'before' && message.position !== 'after') ||
+          typeof message.pinnedGroup !== 'boolean'
+        ) {
+          return { ok: false, error: 'Invalid project order.' };
+        }
+        const { projects, changed } = applyRelativeProjectReorder(
+          state.projects,
+          {
+            projectId: message.projectId,
+            targetProjectId: message.targetProjectId,
+            position: message.position,
+            pinnedGroup: message.pinnedGroup
+          },
+          ctx.clockNow()
+        );
+        if (!changed) return { ok: true, state };
+        const committed = await ctx.commitState({ ...state, projects });
+        ctx.cloudSync.scheduleImmediatePush();
+        return { ok: true, state: committed };
       }
       case 'deleteProject': {
         const target = state.projects.find((item) => item.id === message.projectId);

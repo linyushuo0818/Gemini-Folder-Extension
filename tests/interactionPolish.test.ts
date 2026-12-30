@@ -645,7 +645,7 @@ test('project trailing controls place new chat before the rightmost project menu
   state.expandedProjectIds.add('writing');
   state.chatIndex.set('draft', { conversationId: 'draft', title: 'Draft', projectId: 'writing', updatedAt: 1 });
   const markup = buildPanelMarkup(state, createDefaultSyncStatus());
-  assert.match(markup, /<span class="gp-row-trailing">\s*<span class="gp-project-count" aria-hidden="true">1<\/span>\s*<button class="gp-row-action gp-new-chat" type="button" data-gp-action="new-chat-in-project" aria-label="New chat in project">.*?<\/button>\s*<button class="gp-kebab" data-gp-action="project-menu"[^>]*>.*?<\/button>\s*<\/span>/s);
+  assert.match(markup, /<span class="gp-row-trailing">\s*<span class="gp-project-count" aria-hidden="true">1<\/span>\s*<button class="gp-row-action gp-new-chat" type="button"[^>]*data-gp-action="new-chat-in-project" aria-label="New chat in project">.*?<\/button>\s*<button class="gp-kebab"[^>]*data-gp-action="project-menu"[^>]*>.*?<\/button>\s*<\/span>/s);
   assert.equal(markup.match(/data-gp-action="new-chat-in-project"/g)?.length, 1);
   assert.match(markup, /<button class="gp-chat-kebab"[^>]*data-gp-action="chat-menu"/);
 });

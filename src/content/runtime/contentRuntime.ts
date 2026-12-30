@@ -18,6 +18,7 @@ import type {
   LegacyDriveAction,
   NativeChatMetadata,
   Project,
+  ProjectReorderIntent,
   RuntimeState,
   StoredState
 } from '../../shared/types';
@@ -36,6 +37,7 @@ import {
 import {
   type PendingChatMoveOverlay,
   type PendingPinOverlay,
+  type PendingProjectReorderOverlay,
   projectOptimisticState
 } from '../optimisticState';
 import * as prompts from '../prompts';
@@ -142,6 +144,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let storageSyncSeq = 0;
   let optimisticSeq = 0;
   const pendingProjectPins = new Map<string, PendingPinOverlay>();
+  const pendingProjectReorders: PendingProjectReorderOverlay[] = [];
   const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
   let reviewPromptTimer: number | null = null;
   let reviewPromptCheckedInSession = false;
@@ -256,6 +259,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     committedProjects = [];
     committedChatIndex = new Map();
     pendingProjectPins.clear();
+    pendingProjectReorders.length = 0;
     pendingChatMoves.clear();
     state.projects = [];
     state.chatIndex = new Map();
@@ -300,7 +304,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       committedProjects,
       committedChatIndex,
       pendingProjectPins,
-      pendingChatMoves
+      pendingChatMoves,
+      pendingProjectReorders
     );
     state.projects = projected.projects;
     state.chatIndex = projected.chatIndex;
@@ -815,6 +820,40 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
   }
 
+  async function handleReorderProject(intent: ProjectReorderIntent) {
+    if (!isAccountConfirmed()) return;
+    const reqGen = accountContextGeneration;
+    const token = ++optimisticSeq;
+    const beforeStorageSeq = storageSyncSeq;
+    pendingProjectReorders.push({ token, ...intent });
+    reprojectState();
+    sidebarLifecycle.getPanel()?.render(state);
+
+    try {
+      const response = await sendScopedMessage({
+        type: 'reorderProject',
+        projectId: intent.projectId,
+        targetProjectId: intent.targetProjectId,
+        position: intent.position,
+        pinnedGroup: intent.pinnedGroup
+      });
+      if (!response.ok) throw new Error(response.error);
+      if (!disposed && reqGen === accountContextGeneration && response.state && storageSyncSeq === beforeStorageSeq) {
+        committedProjects = response.state.projects;
+        committedChatIndex = new Map(Object.entries(response.state.chatIndex));
+      }
+    } finally {
+      const index = pendingProjectReorders.findIndex((entry) => entry.token === token);
+      if (index !== -1) {
+        pendingProjectReorders.splice(index, 1);
+      }
+      if (!disposed && reqGen === accountContextGeneration) {
+        reprojectState();
+        sidebarLifecycle.getPanel()?.render(state);
+      }
+    }
+  }
+
   function handleToggleCollapse(collapsed: boolean) {
     state.uiPrefs.projectsCollapsed = collapsed;
     if (isAccountConfirmed()) {
@@ -1088,6 +1127,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       onToggleProjectPin: handleToggleProjectPin,
       onToggleProjectExpand: handleToggleProjectExpand,
       onDeleteProject: handleDeleteProject,
+      onReorderProject: handleReorderProject,
       onNewChatInProject: (projectId) => newChatCoordinator.handleNewChatInProject(projectId),
       onCancelPendingNewChat: () => newChatCoordinator.clearPendingNewChat()
     },
@@ -1300,6 +1340,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
 
     pendingProjectPins.clear();
+    pendingProjectReorders.length = 0;
     pendingChatMoves.clear();
     slotEmailMemory.clear();
     pendingSlotSwitchExclusion = null;
