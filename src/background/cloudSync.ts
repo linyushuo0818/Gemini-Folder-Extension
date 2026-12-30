@@ -31,6 +31,7 @@ import {
   DRIVE_SESSION_EXPIRED_MESSAGE,
   DriveAuthError,
   DriveFileMeta,
+  driveFileMetaMatches,
   GoogleDriveSyncClient
 } from './googleDriveSync';
 
@@ -89,6 +90,8 @@ interface PendingConnectAttempt {
 }
 
 const DEFAULT_DEBOUNCE_MS = 1500;
+const MAX_CONNECT_CONFLICT_RETRIES = 3;
+const MAX_CANCELLED_ATTEMPTS_TRACKED = 200;
 
 function classifyDriveError(error: unknown): { state: 'auth_expired' | 'error'; message: string } {
   if (error instanceof DriveAuthError && error.code === 'auth_expired') {
@@ -118,6 +121,9 @@ export class CloudSyncManager {
   private initPromise: Promise<void> | null = null;
   private connectPromise: Promise<void> | null = null;
   private pendingConnectAttempt: PendingConnectAttempt | null = null;
+  private activeOAuthAttemptId: string | null = null;
+  // 位于串行同步队列之外，确保切号取消请求无需排队等待在途迁移即可立刻阻断后续上传与提交。
+  private readonly cancelledConnectAttempts = new Set<string>();
   private syncTail: Promise<void> = Promise.resolve();
   private pushQueued = false;
   private pushScheduled = false;
@@ -180,8 +186,9 @@ export class CloudSyncManager {
   }
 
   private async persistMeta(meta: SyncLocalMeta): Promise<void> {
-    this.localMeta = meta;
+    // 必须先成功落盘再更新内存缓存，防止写盘失败后内存态提前切为 enabled=true。
     await this.local.set({ [this.syncMetaKey]: meta });
+    this.localMeta = meta;
   }
 
   public isInitialized(): boolean {
@@ -622,22 +629,53 @@ export class CloudSyncManager {
     });
   }
 
+  private markConnectAttemptCancelled(attemptId: string): void {
+    this.cancelledConnectAttempts.add(attemptId);
+    while (this.cancelledConnectAttempts.size > MAX_CANCELLED_ATTEMPTS_TRACKED) {
+      const oldest = this.cancelledConnectAttempts.values().next().value as string | undefined;
+      if (!oldest) break;
+      this.cancelledConnectAttempts.delete(oldest);
+    }
+    if (this.pendingConnectAttempt?.attemptId === attemptId) {
+      this.pendingConnectAttempt = null;
+    }
+  }
+
+  private isConnectAttemptCancelled(attemptId: string): boolean {
+    return this.disposed || this.cancelledConnectAttempts.has(attemptId);
+  }
+
   private isConnectAttemptActive(attemptId: string): boolean {
-    return !this.disposed && this.pendingConnectAttempt?.attemptId === attemptId;
+    return !this.isConnectAttemptCancelled(attemptId) && this.pendingConnectAttempt?.attemptId === attemptId;
   }
 
   public connectGoogleDrive(options: ConnectGoogleDriveOptions = {}): Promise<SyncActionResult> {
     const { legacyDriveAction, connectAttemptId } = options;
 
     if (legacyDriveAction === 'cancel') {
+      const safeAttemptId =
+        typeof connectAttemptId === 'string' && connectAttemptId.trim().length > 0 && connectAttemptId.length <= 128
+          ? connectAttemptId.trim()
+          : null;
+      if (!safeAttemptId) {
+        return this.runSync(async () => {
+          const meta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
+          return { ok: true, status: { ...meta.status }, staleAttempt: true };
+        });
+      }
+      // 立即在串行队列外登记取消，使在途 OAuth、远端读取与上传在下一检查点立即中止。
+      const matchedActive =
+        this.pendingConnectAttempt?.attemptId === safeAttemptId ||
+        this.activeOAuthAttemptId === safeAttemptId;
+      this.markConnectAttemptCancelled(safeAttemptId);
+
       return this.runSync(async () => {
         const meta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
-        // 仅允许匹配当前在途尝试 ID 的取消请求清理待确认令牌，防止旧弹窗误清其他标签页的新连接。
-        if (!connectAttemptId || this.pendingConnectAttempt?.attemptId !== connectAttemptId) {
+        if (!matchedActive) {
           return { ok: true, status: { ...meta.status }, staleAttempt: true };
         }
-        this.pendingConnectAttempt = null;
-        if (!meta.enabled) {
+        // 仅当无更新的待确认尝试且当前未启用同步时清理待确认令牌。
+        if (!meta.enabled && !this.pendingConnectAttempt) {
           await this.drive?.clearToken();
         }
         return { ok: true, status: { ...meta.status } };
@@ -673,7 +711,7 @@ export class CloudSyncManager {
         const isAccountDrive = drive.getSyncFilename() === DRIVE_ACCOUNT_SYNC_FILENAME;
 
         if (legacyDriveAction === 'copy' || legacyDriveAction === 'skip') {
-          if (!connectAttemptId || this.pendingConnectAttempt?.attemptId !== connectAttemptId) {
+          if (!connectAttemptId || !this.isConnectAttemptActive(connectAttemptId)) {
             return {
               ok: false,
               error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
@@ -684,7 +722,21 @@ export class CloudSyncManager {
           return await this.finalizeInitialConnect(connectAttemptId, legacyDriveAction === 'copy');
         }
 
-        const attemptId = this.generateId();
+        const attemptId =
+          typeof connectAttemptId === 'string' && connectAttemptId.trim().length > 0 && connectAttemptId.length <= 128
+            ? connectAttemptId.trim()
+            : this.generateId();
+
+        if (this.isConnectAttemptCancelled(attemptId)) {
+          return {
+            ok: false,
+            error: 'Google Drive sign-in was cancelled.',
+            status: { ...meta.status },
+            staleAttempt: true
+          };
+        }
+
+        this.activeOAuthAttemptId = attemptId;
         try {
           // 先完成用户交互授权与 fail-closed 账号校验，取消或失败时不改动现有连接状态与已有待确认尝试。
           await drive.authenticate(true);
@@ -693,10 +745,22 @@ export class CloudSyncManager {
             ? error.message
             : 'Google Drive sign-in failed.';
           return { ok: false, error: message, status: { ...meta.status } };
+        } finally {
+          if (this.activeOAuthAttemptId === attemptId) {
+            this.activeOAuthAttemptId = null;
+          }
         }
 
-        if (this.disposed) {
-          return { ok: false, error: 'Google Drive sync is unavailable.', status: { ...meta.status } };
+        if (this.isConnectAttemptCancelled(attemptId)) {
+          if (!meta.enabled && !this.pendingConnectAttempt) {
+            await drive.clearToken();
+          }
+          return {
+            ok: false,
+            error: 'Google Drive sign-in was cancelled.',
+            status: { ...meta.status },
+            staleAttempt: true
+          };
         }
 
         // 已启用状态下重新连接（例如 auth_expired 恢复）直接恢复同步。
@@ -704,12 +768,15 @@ export class CloudSyncManager {
           this.pendingConnectAttempt = null;
           await this.hooks.runSerialized(async () => {
             const latest = await this.ensureMetaLoaded();
+            const nextMeta: SyncLocalMeta = {
+              ...latest,
+              status: this.buildStatus(latest, 'syncing', {
+                bytesUsed: latest.status.bytesUsed
+              })
+            };
+            await this.persistMeta(nextMeta);
             this.syncGeneration += 1;
             this.consecutiveErrorCount = 0;
-            latest.status = this.buildStatus(latest, 'syncing', {
-              bytesUsed: latest.status.bytesUsed
-            });
-            await this.persistMeta(latest);
           });
           return await this.reconcileWithDrive('connect');
         }
@@ -725,9 +792,31 @@ export class CloudSyncManager {
         try {
           drive.setAllowNearExpiryToken(true);
           accountFiles = await drive.listSyncFiles();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            if (!meta.enabled && !this.pendingConnectAttempt) {
+              await drive.clearToken();
+            }
+            return {
+              ok: false,
+              error: 'Google Drive sign-in was cancelled.',
+              status: { ...meta.status },
+              staleAttempt: true
+            };
+          }
           if (isAccountDrive && accountFiles.length === 0) {
             const legacyFiles = await drive.listSyncFilesByName(DRIVE_SYNC_FILENAME);
-            if (legacyFiles.length > 0 && this.isConnectAttemptActive(attemptId)) {
+            if (!this.isConnectAttemptActive(attemptId)) {
+              if (!meta.enabled && !this.pendingConnectAttempt) {
+                await drive.clearToken();
+              }
+              return {
+                ok: false,
+                error: 'Google Drive sign-in was cancelled.',
+                status: { ...meta.status },
+                staleAttempt: true
+              };
+            }
+            if (legacyFiles.length > 0) {
               this.pendingConnectAttempt = {
                 attemptId,
                 awaitingLegacyChoice: true,
@@ -771,6 +860,19 @@ export class CloudSyncManager {
     const drive = this.drive!;
     const preserveLegacyChoice = Boolean(this.pendingConnectAttempt?.awaitingLegacyChoice);
 
+    const staleAttemptResult = async (): Promise<SyncActionResult> => {
+      const latestMeta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
+      if (!latestMeta.enabled && !this.pendingConnectAttempt) {
+        await drive.clearToken().catch(() => undefined);
+      }
+      return {
+        ok: false,
+        error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
+        status: { ...latestMeta.status },
+        staleAttempt: true
+      };
+    };
+
     const failConnect = async (error: unknown): Promise<SyncActionResult> => {
       const classified = classifyDriveError(error);
       const latestMeta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
@@ -794,279 +896,337 @@ export class CloudSyncManager {
     try {
       drive.setAllowNearExpiryToken(true);
       if (!await drive.hasValidCachedToken()) {
-        await drive.authenticate(true);
+        if (!this.isConnectAttemptActive(attemptId)) {
+          return await staleAttemptResult();
+        }
+        this.activeOAuthAttemptId = attemptId;
+        try {
+          await drive.authenticate(true);
+        } finally {
+          if (this.activeOAuthAttemptId === attemptId) {
+            this.activeOAuthAttemptId = null;
+          }
+        }
       }
       if (!this.isConnectAttemptActive(attemptId)) {
-        const latestMeta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
-        return {
-          ok: false,
-          error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
-          status: { ...latestMeta.status },
-          staleAttempt: true
-        };
+        return await staleAttemptResult();
       }
 
       let legacySnapshot: SyncSnapshot | undefined;
       if (shouldCopyLegacy) {
         const legacyFiles = await drive.listSyncFilesByName(DRIVE_SYNC_FILENAME);
+        if (!this.isConnectAttemptActive(attemptId)) {
+          return await staleAttemptResult();
+        }
         legacySnapshot = await this.readLegacyDriveSnapshot(drive, legacyFiles);
       }
 
-      // 合并与写入前始终重读目标账号远端文件列表，处理多设备并发创建或更新。
-      const accountFiles = prefetchedAccountFiles && !shouldCopyLegacy
-        ? prefetchedAccountFiles
-        : await drive.listSyncFiles();
+      // 有限重试循环：在主文件 PATCH 前与副本 DELETE 前校验远端版本，若期间被其他设备更新则重新拉取合并。
+      for (let conflictAttempt = 0; conflictAttempt < MAX_CONNECT_CONFLICT_RETRIES; conflictAttempt += 1) {
+        if (!this.isConnectAttemptActive(attemptId)) {
+          return await staleAttemptResult();
+        }
 
-      const validRemoteEnvelopes: DriveSyncEnvelopeV1[] = [];
-      let singleRemoteRawBytes: number | undefined;
-      if (accountFiles.length > 0) {
-        const readResults = await Promise.all(accountFiles.map((file) => drive.readSyncFile(file.id)));
-        for (const res of readResults) {
-          if (res.kind !== 'found') continue;
-          const parsed = parseDriveSyncEnvelope(res.content);
-          if (parsed.kind === 'valid') {
-            validRemoteEnvelopes.push(parsed.envelope);
-            if (accountFiles.length === 1) singleRemoteRawBytes = res.rawBytes;
+        const accountFiles =
+          conflictAttempt === 0 && prefetchedAccountFiles && !shouldCopyLegacy
+            ? prefetchedAccountFiles
+            : await drive.listSyncFiles();
+        const observedMetaById = new Map<string, DriveFileMeta>(
+          accountFiles.map((file) => [file.id, file])
+        );
+
+        const validRemoteEnvelopes: DriveSyncEnvelopeV1[] = [];
+        let singleRemoteRawBytes: number | undefined;
+        if (accountFiles.length > 0) {
+          const readResults = await Promise.all(accountFiles.map((file) => drive.readSyncFile(file.id)));
+          for (const res of readResults) {
+            if (res.kind !== 'found') continue;
+            const parsed = parseDriveSyncEnvelope(res.content);
+            if (parsed.kind === 'valid') {
+              validRemoteEnvelopes.push(parsed.envelope);
+              if (accountFiles.length === 1) singleRemoteRawBytes = res.rawBytes;
+            }
+          }
+          const sawCorrupt = readResults.some(
+            (res) => res.kind === 'corrupt' || (res.kind === 'found' && parseDriveSyncEnvelope(res.content).kind === 'invalid')
+          );
+          if (validRemoteEnvelopes.length === 0 && sawCorrupt) {
+            throw new Error(
+              accountFiles.length === 1
+                ? 'Google Drive sync file is corrupted.'
+                : 'Google Drive sync files are corrupted.'
+            );
           }
         }
-        const sawCorrupt = readResults.some((res) => res.kind === 'corrupt' || (res.kind === 'found' && parseDriveSyncEnvelope(res.content).kind === 'invalid'));
-        if (validRemoteEnvelopes.length === 0 && sawCorrupt) {
-          throw new Error(accountFiles.length === 1 ? 'Google Drive sync file is corrupted.' : 'Google Drive sync files are corrupted.');
-        }
-      }
 
-      if (!this.isConnectAttemptActive(attemptId)) {
-        const latestMeta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
-        return {
-          ok: false,
-          error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
-          status: { ...latestMeta.status },
-          staleAttempt: true
-        };
-      }
-
-      const prepared = await this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
         if (!this.isConnectAttemptActive(attemptId)) {
-          return { kind: 'stale' as const, status: { ...meta.status } };
+          return await staleAttemptResult();
         }
-        const localData = await this.hooks.readRawLocalSnapshot();
-        const now = this.clockNow();
-        const beforeLocalSnapshot = extractSyncSnapshot(
-          localData.state,
-          localData.hasLocalPrompts ? localData.prompts : null,
-          meta.tombstones,
-          now,
-          DRIVE_TOMBSTONES_BYTE_LIMIT
-        );
-        const beforeLocalHash = computeSnapshotHash(beforeLocalSnapshot);
 
-        let currentState = localData.state;
-        let currentPrompts = localData.prompts;
-        let currentTombstones = meta.tombstones;
-        let maxRemoteRev = meta.lastSyncedRev;
-        let anyStateChanged = false;
-        let anyPromptsChanged = false;
-
-        // 1. 先与目标账号已有的远端状态与删除标记合并，避免旧云端数据覆盖已有远端条目或复活墓碑。
-        for (const envelope of validRemoteEnvelopes) {
-          maxRemoteRev = Math.max(maxRemoteRev, envelope.rev);
-          const mergedRemote = mergeSyncData(
-            currentState,
-            currentPrompts,
-            currentTombstones,
-            envelope.snapshot,
+        const prepared = await this.hooks.runSerialized(async () => {
+          const meta = await this.ensureMetaLoaded();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return { kind: 'stale' as const, status: { ...meta.status } };
+          }
+          const localData = await this.hooks.readRawLocalSnapshot();
+          const now = this.clockNow();
+          const beforeLocalSnapshot = extractSyncSnapshot(
+            localData.state,
+            localData.hasLocalPrompts ? localData.prompts : null,
+            meta.tombstones,
             now,
             DRIVE_TOMBSTONES_BYTE_LIMIT
           );
-          currentState = mergedRemote.state;
-          currentPrompts = mergedRemote.prompts;
-          currentTombstones = mergedRemote.tombstones;
-          if (mergedRemote.stateChanged) anyStateChanged = true;
-          if (mergedRemote.promptsChanged) anyPromptsChanged = true;
-        }
+          const beforeLocalHash = computeSnapshotHash(beforeLocalSnapshot);
 
-        // 2. 仅做增量合并旧云端数据，保留原时间戳且不复活已删项目/聊天/提示词。
-        if (legacySnapshot) {
-          const mergedLegacy = mergeLegacySnapshotAdditive(
+          let currentState = localData.state;
+          let currentPrompts = localData.prompts;
+          let currentTombstones = meta.tombstones;
+          let maxRemoteRev = meta.lastSyncedRev;
+          let anyStateChanged = false;
+          let anyPromptsChanged = false;
+
+          // 1. 先与目标账号已有的远端状态与删除标记合并，避免旧云端数据覆盖已有远端条目或复活墓碑。
+          for (const envelope of validRemoteEnvelopes) {
+            maxRemoteRev = Math.max(maxRemoteRev, envelope.rev);
+            const mergedRemote = mergeSyncData(
+              currentState,
+              currentPrompts,
+              currentTombstones,
+              envelope.snapshot,
+              now,
+              DRIVE_TOMBSTONES_BYTE_LIMIT
+            );
+            currentState = mergedRemote.state;
+            currentPrompts = mergedRemote.prompts;
+            currentTombstones = mergedRemote.tombstones;
+            if (mergedRemote.stateChanged) anyStateChanged = true;
+            if (mergedRemote.promptsChanged) anyPromptsChanged = true;
+          }
+
+          // 2. 仅做增量合并旧云端数据，保留原时间戳且不复活已删项目/聊天/提示词。
+          if (legacySnapshot) {
+            const mergedLegacy = mergeLegacySnapshotAdditive(
+              currentState,
+              currentPrompts,
+              currentTombstones,
+              legacySnapshot,
+              now,
+              DRIVE_TOMBSTONES_BYTE_LIMIT
+            );
+            currentState = mergedLegacy.state;
+            currentPrompts = mergedLegacy.prompts;
+            currentTombstones = mergedLegacy.tombstones;
+            if (mergedLegacy.stateChanged) anyStateChanged = true;
+            if (mergedLegacy.promptsChanged) anyPromptsChanged = true;
+          }
+
+          const hasRemoteOrLegacy = validRemoteEnvelopes.length > 0 || Boolean(legacySnapshot);
+          const mergedSnapshot = extractSyncSnapshot(
             currentState,
-            currentPrompts,
+            localData.hasLocalPrompts || hasRemoteOrLegacy ? currentPrompts : null,
             currentTombstones,
-            legacySnapshot,
             now,
             DRIVE_TOMBSTONES_BYTE_LIMIT
           );
-          currentState = mergedLegacy.state;
-          currentPrompts = mergedLegacy.prompts;
-          currentTombstones = mergedLegacy.tombstones;
-          if (mergedLegacy.stateChanged) anyStateChanged = true;
-          if (mergedLegacy.promptsChanged) anyPromptsChanged = true;
+          const mergedHash = computeSnapshotHash(mergedSnapshot);
+
+          // 远端已有单文件且内容完全一致时无需重复上传；必须先成功写盘再更新内存态并清除待确认尝试。
+          if (
+            accountFiles.length === 1 &&
+            validRemoteEnvelopes.length === 1 &&
+            mergedHash === validRemoteEnvelopes[0].hash
+          ) {
+            await this.applyMergedRemoteDataIfNeeded(localData, {
+              state: currentState,
+              prompts: currentPrompts,
+              stateChanged: anyStateChanged,
+              promptsChanged: anyPromptsChanged
+            });
+            const nextMeta: SyncLocalMeta = {
+              ...meta,
+              enabled: true,
+              driveFileId: accountFiles[0].id,
+              driveLastModifiedTime: accountFiles[0].modifiedTime,
+              driveLastVersion: accountFiles[0].version,
+              lastSyncedRev: validRemoteEnvelopes[0].rev,
+              lastSyncedHash: validRemoteEnvelopes[0].hash,
+              lastSyncedAt: now,
+              tombstones: mergedSnapshot.tombstones,
+              status: this.buildStatus({ ...meta, enabled: true }, 'synced', {
+                lastSyncedAt: now,
+                bytesUsed: singleRemoteRawBytes
+              })
+            };
+            await this.persistMeta(nextMeta);
+            this.syncGeneration += 1;
+            this.consecutiveErrorCount = 0;
+            this.pendingConnectAttempt = null;
+            return { kind: 'done' as const, status: { ...nextMeta.status } };
+          }
+
+          const upload = this.buildEnvelopeUpload(
+            meta,
+            mergedSnapshot,
+            Math.max(meta.lastSyncedRev, maxRemoteRev),
+            now,
+            mergedHash
+          );
+          return {
+            kind: 'upload' as const,
+            upload,
+            mergedSnapshot,
+            candidateState: currentState,
+            candidatePrompts: currentPrompts,
+            anyStateChanged,
+            anyPromptsChanged,
+            hasRemoteOrLegacy,
+            beforeLocalHash
+          };
+        });
+
+        if (prepared.kind === 'stale') {
+          return await staleAttemptResult();
+        }
+        if (prepared.kind === 'done') {
+          return this.finishReconcile({ ok: true, status: prepared.status });
         }
 
-        const hasRemoteOrLegacy = validRemoteEnvelopes.length > 0 || Boolean(legacySnapshot);
-        const mergedSnapshot = extractSyncSnapshot(
-          currentState,
-          localData.hasLocalPrompts || hasRemoteOrLegacy ? currentPrompts : null,
-          currentTombstones,
-          now,
-          DRIVE_TOMBSTONES_BYTE_LIMIT
-        );
-        const mergedHash = computeSnapshotHash(mergedSnapshot);
+        if (!this.isConnectAttemptActive(attemptId)) {
+          return await staleAttemptResult();
+        }
 
-        // 远端已有单文件且内容完全一致时无需重复上传，直接落盘启用。
-        if (
-          accountFiles.length === 1 &&
-          validRemoteEnvelopes.length === 1 &&
-          mergedHash === validRemoteEnvelopes[0].hash
-        ) {
-          await this.applyMergedRemoteDataIfNeeded(localData, {
-            state: currentState,
-            prompts: currentPrompts,
-            stateChanged: anyStateChanged,
-            promptsChanged: anyPromptsChanged
+        // 写入主文件前校验目标账号远端版本未发生并发修改，防止无条件 PATCH 覆盖另一设备更新。
+        let finalFile: DriveFileMeta;
+        if (accountFiles.length === 0) {
+          finalFile = await drive.createSyncFile(prepared.upload.json);
+        } else {
+          const latestBeforePatch = await drive.listSyncFiles();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return await staleAttemptResult();
+          }
+          const latestPrimary = latestBeforePatch.find((f) => f.id === accountFiles[0].id);
+          const hasUnexpectedFile = latestBeforePatch.some((f) => !observedMetaById.has(f.id));
+          const anyObservedChanged = accountFiles.some((observed) => {
+            const live = latestBeforePatch.find((f) => f.id === observed.id);
+            if (!live) return observed.id === accountFiles[0].id;
+            return !driveFileMetaMatches(observed, live);
           });
+
+          if (!latestPrimary || hasUnexpectedFile || anyObservedChanged) {
+            if (conflictAttempt + 1 < MAX_CONNECT_CONFLICT_RETRIES) {
+              continue;
+            }
+            throw new Error('Google Drive sync file changed concurrently. Please try again.');
+          }
+
+          const patched = await this.updateOrCreateDriveFile(accountFiles[0].id, prepared.upload.json);
+          finalFile = patched;
+
+          // 清理多余副本前逐个复核版本：仅当副本版本仍与已读取版本一致时才删除，避免误删并发更新。
+          if (accountFiles.length > 1) {
+            const latestBeforeDelete = await drive.listSyncFiles();
+            let duplicateUpdatedConcurrently = false;
+            for (const duplicate of accountFiles.slice(1)) {
+              const liveDup = latestBeforeDelete.find((f) => f.id === duplicate.id);
+              if (!liveDup) continue;
+              if (!driveFileMetaMatches(duplicate, liveDup)) {
+                duplicateUpdatedConcurrently = true;
+                continue;
+              }
+              try {
+                await drive.deleteFile(duplicate.id);
+              } catch {
+                // 多余副本清理失败不影响已写回主文件的合并结果。
+              }
+            }
+            if (duplicateUpdatedConcurrently) {
+              if (conflictAttempt + 1 < MAX_CONNECT_CONFLICT_RETRIES) {
+                continue;
+              }
+              throw new Error('Google Drive sync file changed concurrently. Please try again.');
+            }
+          }
+        }
+
+        const commitResult = await this.hooks.runSerialized(async () => {
+          const meta = await this.ensureMetaLoaded();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return { kind: 'stale' as const, status: { ...meta.status } };
+          }
+
+          const latestLocal = await this.hooks.readRawLocalSnapshot();
+          const commitNow = this.clockNow();
+          const latestLocalHash = computeSnapshotHash(
+            extractSyncSnapshot(
+              latestLocal.state,
+              latestLocal.hasLocalPrompts ? latestLocal.prompts : null,
+              meta.tombstones,
+              commitNow,
+              DRIVE_TOMBSTONES_BYTE_LIMIT
+            )
+          );
+
+          let finalTombstones = prepared.mergedSnapshot.tombstones;
+          let needsFollowupPush = false;
+
+          if (latestLocalHash === prepared.beforeLocalHash) {
+            if (prepared.hasRemoteOrLegacy) {
+              await this.applyMergedRemoteDataIfNeeded(latestLocal, {
+                state: prepared.candidateState,
+                prompts: prepared.candidatePrompts,
+                stateChanged: prepared.anyStateChanged,
+                promptsChanged: prepared.anyPromptsChanged
+              });
+            }
+          } else {
+            // 上传期间本地发生了并发编辑：基于最新本地数据重新合并，避免覆盖用户新改动并补推一次。
+            const remerged = mergeSyncData(
+              latestLocal.state,
+              latestLocal.prompts,
+              meta.tombstones,
+              prepared.mergedSnapshot,
+              commitNow,
+              DRIVE_TOMBSTONES_BYTE_LIMIT
+            );
+            await this.applyMergedRemoteDataIfNeeded(latestLocal, remerged);
+            finalTombstones = remerged.tombstones;
+            needsFollowupPush = true;
+          }
+
+          const nextMeta: SyncLocalMeta = {
+            ...meta,
+            enabled: true,
+            driveFileId: finalFile.id,
+            driveLastModifiedTime: finalFile.modifiedTime,
+            driveLastVersion: finalFile.version,
+            lastSyncedRev: prepared.upload.nextRev,
+            lastSyncedHash: prepared.upload.hash,
+            lastSyncedAt: prepared.upload.now,
+            tombstones: finalTombstones,
+            status: this.buildStatus({ ...meta, enabled: true }, 'synced', {
+              lastSyncedAt: prepared.upload.now,
+              bytesUsed: utf8ByteLength(prepared.upload.json)
+            })
+          };
+          // 必须先成功写入 chrome.storage.local，再切内存态与清除待确认尝试，写盘失败时保留可重试态。
+          await this.persistMeta(nextMeta);
           this.syncGeneration += 1;
           this.consecutiveErrorCount = 0;
           this.pendingConnectAttempt = null;
-          meta.enabled = true;
-          meta.driveFileId = accountFiles[0].id;
-          meta.driveLastModifiedTime = accountFiles[0].modifiedTime;
-          meta.driveLastVersion = accountFiles[0].version;
-          meta.lastSyncedRev = validRemoteEnvelopes[0].rev;
-          meta.lastSyncedHash = validRemoteEnvelopes[0].hash;
-          meta.lastSyncedAt = now;
-          meta.tombstones = mergedSnapshot.tombstones;
-          meta.status = this.buildStatus(meta, 'synced', {
-            lastSyncedAt: now,
-            bytesUsed: singleRemoteRawBytes
-          });
-          await this.persistMeta(meta);
-          return { kind: 'done' as const, status: { ...meta.status } };
-        }
-
-        const upload = this.buildEnvelopeUpload(
-          meta,
-          mergedSnapshot,
-          Math.max(meta.lastSyncedRev, maxRemoteRev),
-          now,
-          mergedHash
-        );
-        return {
-          kind: 'upload' as const,
-          upload,
-          mergedSnapshot,
-          candidateState: currentState,
-          candidatePrompts: currentPrompts,
-          anyStateChanged,
-          anyPromptsChanged,
-          hasRemoteOrLegacy,
-          beforeLocalHash
-        };
-      });
-
-      if (prepared.kind === 'stale') {
-        return {
-          ok: false,
-          error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
-          status: prepared.status,
-          staleAttempt: true
-        };
-      }
-      if (prepared.kind === 'done') {
-        return this.finishReconcile({ ok: true, status: prepared.status });
-      }
-
-      // 写入远端成功后才持久化 enabled=true 与本地合并结果，失败时保留可重试状态。
-      let finalFile: { id: string; modifiedTime?: string; version?: string };
-      if (accountFiles.length === 0) {
-        finalFile = await drive.createSyncFile(prepared.upload.json);
-      } else {
-        finalFile = await this.updateOrCreateDriveFile(accountFiles[0].id, prepared.upload.json);
-        for (const duplicate of accountFiles.slice(1)) {
-          try {
-            await drive.deleteFile(duplicate.id);
-          } catch {
-            // 多余副本清理失败不影响已写回主文件的合并结果。
-          }
-        }
-      }
-
-      const commitResult = await this.hooks.runSerialized(async () => {
-        const meta = await this.ensureMetaLoaded();
-        if (!this.isConnectAttemptActive(attemptId)) {
-          return { kind: 'stale' as const, status: { ...meta.status } };
-        }
-
-        const latestLocal = await this.hooks.readRawLocalSnapshot();
-        const commitNow = this.clockNow();
-        const latestLocalHash = computeSnapshotHash(
-          extractSyncSnapshot(
-            latestLocal.state,
-            latestLocal.hasLocalPrompts ? latestLocal.prompts : null,
-            meta.tombstones,
-            commitNow,
-            DRIVE_TOMBSTONES_BYTE_LIMIT
-          )
-        );
-
-        let finalTombstones = prepared.mergedSnapshot.tombstones;
-        let needsFollowupPush = false;
-
-        if (latestLocalHash === prepared.beforeLocalHash) {
-          if (prepared.hasRemoteOrLegacy) {
-            await this.applyMergedRemoteDataIfNeeded(latestLocal, {
-              state: prepared.candidateState,
-              prompts: prepared.candidatePrompts,
-              stateChanged: prepared.anyStateChanged,
-              promptsChanged: prepared.anyPromptsChanged
-            });
-          }
-        } else {
-          // 上传期间本地发生了并发编辑：基于最新本地数据重新合并，避免覆盖用户新改动并补推一次。
-          const remerged = mergeSyncData(
-            latestLocal.state,
-            latestLocal.prompts,
-            meta.tombstones,
-            prepared.mergedSnapshot,
-            commitNow,
-            DRIVE_TOMBSTONES_BYTE_LIMIT
-          );
-          await this.applyMergedRemoteDataIfNeeded(latestLocal, remerged);
-          finalTombstones = remerged.tombstones;
-          needsFollowupPush = true;
-        }
-
-        this.syncGeneration += 1;
-        this.consecutiveErrorCount = 0;
-        this.pendingConnectAttempt = null;
-        meta.enabled = true;
-        meta.driveFileId = finalFile.id;
-        meta.driveLastModifiedTime = finalFile.modifiedTime;
-        meta.driveLastVersion = finalFile.version;
-        meta.lastSyncedRev = prepared.upload.nextRev;
-        meta.lastSyncedHash = prepared.upload.hash;
-        meta.lastSyncedAt = prepared.upload.now;
-        meta.tombstones = finalTombstones;
-        meta.status = this.buildStatus(meta, 'synced', {
-          lastSyncedAt: prepared.upload.now,
-          bytesUsed: utf8ByteLength(prepared.upload.json)
+          return { kind: 'committed' as const, status: { ...nextMeta.status }, needsFollowupPush };
         });
-        await this.persistMeta(meta);
-        return { kind: 'committed' as const, status: { ...meta.status }, needsFollowupPush };
-      });
 
-      if (commitResult.kind === 'stale') {
-        return {
-          ok: false,
-          error: 'This Google Drive connection attempt is no longer active. Please reconnect.',
-          status: commitResult.status,
-          staleAttempt: true
-        };
+        if (commitResult.kind === 'stale') {
+          return await staleAttemptResult();
+        }
+        if (commitResult.needsFollowupPush) {
+          this.scheduleImmediatePush();
+        }
+        return this.finishReconcile({ ok: true, status: commitResult.status });
       }
-      if (commitResult.needsFollowupPush) {
-        this.scheduleImmediatePush();
-      }
-      return this.finishReconcile({ ok: true, status: commitResult.status });
+
+      throw new Error('Google Drive sync file changed concurrently. Please try again.');
     } catch (error) {
       return await failConnect(error);
     } finally {
@@ -1669,6 +1829,8 @@ export class CloudSyncManager {
     this.disposed = true;
     this.pushQueued = false;
     this.pendingConnectAttempt = null;
+    this.activeOAuthAttemptId = null;
+    this.cancelledConnectAttempts.clear();
     this.cancelDebouncedPush();
   }
 }

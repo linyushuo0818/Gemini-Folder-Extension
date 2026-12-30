@@ -16,7 +16,7 @@ import {
   isValidAccountScopeId,
   LEGACY_MIGRATION_STATE_KEY
 } from '../src/shared/accountScope';
-import { fetchBackupPayload } from '../src/shared/backup';
+import { exportAllData, fetchBackupPayload, importData } from '../src/shared/backup';
 import { PROMPTS_KEY } from '../src/shared/prompts';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { CURRENT_SCHEMA_VERSION, STORAGE_KEY } from '../src/shared/storage';
@@ -35,6 +35,7 @@ import {
   addElement,
   createDomFixture,
   DEFAULT_GEMINI_ORIGIN,
+  FakeMutationObserver,
   FixtureButtonElement,
   FixtureElement,
   FixtureEvent,
@@ -48,6 +49,7 @@ function cloneJson<T>(value: T): T {
 class InMemoryStorageArea implements StorageAreaLike {
   readonly data: Record<string, unknown> = {};
   readonly listeners = new Set<(changes: Record<string, chrome.storage.StorageChange>, area: string) => void>();
+  failNextSetMatcher: ((items: Record<string, unknown>) => Error | null) | null = null;
 
   readonly onChanged: StorageChangedEventLike = {
     addListener: (cb) => {
@@ -78,6 +80,13 @@ class InMemoryStorageArea implements StorageAreaLike {
   }
 
   async set(items: Record<string, unknown>): Promise<void> {
+    if (this.failNextSetMatcher) {
+      const err = this.failNextSetMatcher(items);
+      if (err) {
+        this.failNextSetMatcher = null;
+        throw err;
+      }
+    }
     const changes: Record<string, chrome.storage.StorageChange> = {};
     for (const [k, v] of Object.entries(items)) {
       const oldValue = cloneJson(this.data[k]);
@@ -110,6 +119,7 @@ interface StoredDriveFile {
   createdTime: number;
   modifiedTime: string;
   version: number;
+  headRevisionId: string;
   content: string;
 }
 
@@ -119,6 +129,8 @@ class MockDriveServer {
   accountEmail = 'alice@example.com';
   failNextRequests: Array<{ status?: number; throwError?: Error }> = [];
   deleteCalls: string[] = [];
+  patchCalls: string[] = [];
+  onBeforeRequest: ((info: { method: string; pathname: string; searchParams: URLSearchParams; server: MockDriveServer }) => Promise<void> | void) | null = null;
   private fileSeq = 0;
 
   seedEnvelope(name: string, snapshot: SyncSnapshot, rev = 1, updatedAt = 1000, createdTime = 1000): StoredDriveFile {
@@ -138,20 +150,41 @@ class MockDriveServer {
       createdTime,
       modifiedTime: `2026-12-01T00:00:0${this.fileSeq}.000Z`,
       version: 1,
+      headRevisionId: `rev_${this.fileSeq}_1`,
       content: JSON.stringify(env)
     };
     this.files.push(file);
     return file;
   }
 
+  mutateEnvelope(fileId: string, snapshot: SyncSnapshot, rev: number, updatedAt: number): void {
+    const file = this.files.find((f) => f.id === fileId);
+    assert.ok(file, `Expected file ${fileId} to exist`);
+    const env: DriveSyncEnvelopeV1 = {
+      v: 1,
+      clientId: 'other-device',
+      rev,
+      updatedAt,
+      hash: computeSnapshotHash(snapshot),
+      snapshot
+    };
+    file.content = JSON.stringify(env);
+    file.version += 1;
+    file.headRevisionId = `rev_${file.id}_${file.version}`;
+    file.modifiedTime = `2026-12-09T00:00:${String(file.version).padStart(2, '0')}.000Z`;
+  }
+
   fetchImpl: typeof fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+    const method = (init.method || 'GET').toUpperCase();
+    if (this.onBeforeRequest) {
+      await this.onBeforeRequest({ method, pathname: url.pathname, searchParams: url.searchParams, server: this });
+    }
     const fault = this.failNextRequests.shift();
     if (fault?.throwError) throw fault.throwError;
     if (fault?.status) {
       return new Response(JSON.stringify({ error: { code: fault.status } }), { status: fault.status });
     }
-    const url = new URL(typeof input === 'string' ? input : input.toString());
-    const method = (init.method || 'GET').toUpperCase();
     const auth = new Headers(init.headers).get('Authorization') || '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
     if (!token || !this.validTokens.has(token)) {
@@ -169,7 +202,7 @@ class MockDriveServer {
       const matching = [...this.files]
         .filter((f) => f.name === targetName)
         .sort((a, b) => a.createdTime - b.createdTime)
-        .map((f) => ({ id: f.id, modifiedTime: f.modifiedTime, version: String(f.version) }));
+        .map((f) => ({ id: f.id, modifiedTime: f.modifiedTime, version: String(f.version), headRevisionId: f.headRevisionId }));
       return new Response(JSON.stringify({ files: matching }), { status: 200 });
     }
 
@@ -194,20 +227,23 @@ class MockDriveServer {
         createdTime: Date.now() + this.fileSeq,
         modifiedTime: `2026-12-02T00:00:0${this.fileSeq}.000Z`,
         version: 1,
+        headRevisionId: `rev_${this.fileSeq}_1`,
         content: body
       };
       this.files.push(file);
-      return new Response(JSON.stringify({ id: file.id, modifiedTime: file.modifiedTime, version: String(file.version) }), { status: 200 });
+      return new Response(JSON.stringify({ id: file.id, modifiedTime: file.modifiedTime, version: String(file.version), headRevisionId: file.headRevisionId }), { status: 200 });
     }
 
     if (method === 'PATCH' && url.pathname.startsWith('/upload/drive/v3/files/')) {
       const id = decodeURIComponent(url.pathname.slice('/upload/drive/v3/files/'.length));
+      this.patchCalls.push(id);
       const file = this.files.find((f) => f.id === id);
       if (!file) return new Response('{}', { status: 404 });
       file.content = String(init.body || '');
       file.version += 1;
-      file.modifiedTime = `2026-12-03T00:00:0${file.version}.000Z`;
-      return new Response(JSON.stringify({ id: file.id, modifiedTime: file.modifiedTime, version: String(file.version) }), { status: 200 });
+      file.headRevisionId = `rev_${file.id}_${file.version}`;
+      file.modifiedTime = `2026-12-03T00:00:${String(file.version).padStart(2, '0')}.000Z`;
+      return new Response(JSON.stringify({ id: file.id, modifiedTime: file.modifiedTime, version: String(file.version), headRevisionId: file.headRevisionId }), { status: 200 });
     }
 
     if (method === 'DELETE' && url.pathname.startsWith('/drive/v3/files/')) {
@@ -1105,4 +1141,1043 @@ test('9. P2-3: Prompt Library gates unconfirmed accounts without misleading empt
   const visibleTitles = store.getAll().map((p) => p.title);
   assert.equal(visibleTitles.includes('Bob Prompt'), true);
   assert.equal(visibleTitles.includes('Alice Prompt'), false, 'Stale Account A prompt refresh must be discarded');
+});
+
+test('10. P1-1 regression: Try again and unavailable DOM mutation recheck keep cross-slot exclusion so Account B chats never write to Account A', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  cleanups.push(() => service.dispose());
+
+  await service.handleMessage({
+    type: 'upsertProject',
+    detectedEmail: 'alice@example.com',
+    project: makeProject('p-alice', 'Alice Folder', 100),
+    editing: false
+  });
+  await service.handleMessage({
+    type: 'moveChat',
+    detectedEmail: 'alice@example.com',
+    conversationId: 'chat-a1',
+    projectId: 'p-alice',
+    metadata: { conversationId: 'chat-a1', title: 'Alice Chat 1', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/u/0/app/chat-a1` }
+  });
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/u/0/app`, reducedMotion: true });
+  const surface = buildAccountGeminiSurface(
+    dom,
+    [{ id: 'chat-a1', title: 'Alice Chat 1', hrefPrefix: '/u/0/app/' }],
+    'alice@example.com'
+  );
+
+  const upsertLog: Array<{ email?: string; ids: string[] }> = [];
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => {
+      if (msg.type === 'upsertChatRefs') {
+        upsertLog.push({ email: msg.detectedEmail, ids: msg.chats.map((c) => c.conversationId) });
+      }
+      return service.handleMessage(msg);
+    },
+    storageChanged: local.onChanged,
+    accountDetectTimeoutMs: 90,
+    accountDetectPollMs: 15
+  });
+  cleanups.push(() => runtime.dispose());
+  await runtime.start();
+  await flushTicks(40);
+  assert.equal(runtime.getAccountState().status, 'resolved');
+
+  // Switch URL and native chat list to Bob (/u/1), while avatar STILL lags as Alice!
+  upsertLog.length = 0;
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+  surface.list.innerHTML = '';
+  const bobRow = addElement(surface.list, 'div', { 'data-test-id': 'conversation' });
+  addElement(bobRow, 'a', { href: '/u/1/app/chat-b1' }, 'Bob Chat 1');
+  runtime.rescanNow();
+
+  // Wait for detection timeout -> enters unavailable state
+  await flushTicks(160);
+  assert.equal(runtime.getAccountState().status, 'unavailable');
+
+  // Click "Try again" while avatar is STILL Alice -> MUST keep excluding Alice and stay unavailable!
+  const panelShadow = dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const retryBtn = panelShadow.querySelector<FixtureButtonElement>('[data-gp-action="retry-account"]');
+  assert.ok(retryBtn);
+  retryBtn.click();
+  await flushTicks(160);
+  assert.equal(runtime.getAccountState().status, 'unavailable');
+
+  // Trigger DOM mutation on avatar while STILL Alice -> MUST NOT re-confirm Alice!
+  surface.accountAnchor!.setAttribute('aria-label', 'Google Account: Alice Updated (alice@example.com)');
+  FakeMutationObserver.flush([
+    { type: 'attributes', target: surface.accountAnchor!, attributeName: 'aria-label' }
+  ]);
+  await flushTicks(60);
+  assert.equal(runtime.getAccountState().status, 'unavailable');
+  assert.equal(
+    upsertLog.some((u) => u.email === 'alice@example.com' && u.ids.includes('chat-b1')),
+    false,
+    'Bob chat must NEVER be written to Alice after Try again or DOM mutation'
+  );
+
+  // Once avatar finally updates to Bob, Bob confirms cleanly and lifts exclusion
+  surface.accountAnchor!.setAttribute('aria-label', 'Google Account: Bob (bob@example.com)');
+  FakeMutationObserver.flush([
+    { type: 'attributes', target: surface.accountAnchor!, attributeName: 'aria-label' }
+  ]);
+  await flushTicks(80);
+  const bobState = runtime.getAccountState();
+  assert.equal(bobState.status, 'resolved');
+  if (bobState.status === 'resolved') assert.equal(bobState.email, 'bob@example.com');
+});
+
+test('11. P1-2 regression: A -> B -> A lifts native list barrier for A, and /app <-> /u/0/app preserves pending new-chat and deleted-chat intents', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  cleanups.push(() => service.dispose());
+
+  await service.handleMessage({
+    type: 'upsertProject',
+    detectedEmail: 'alice@example.com',
+    project: makeProject('p-alice', 'Alice Project', 100),
+    editing: false
+  });
+  await service.handleMessage({
+    type: 'moveChat',
+    detectedEmail: 'alice@example.com',
+    conversationId: 'chat-a1',
+    projectId: 'p-alice',
+    metadata: { conversationId: 'chat-a1', title: 'Old Title', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/app/chat-a1` }
+  });
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+  const surface = buildAccountGeminiSurface(
+    dom,
+    [{ id: 'chat-a1', title: 'Old Title', hrefPrefix: '/app/' }],
+    'alice@example.com'
+  );
+
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    accountDetectTimeoutMs: 120,
+    accountDetectPollMs: 15
+  });
+  cleanups.push(() => runtime.dispose());
+  await runtime.start();
+  await flushTicks(40);
+  assert.equal(runtime.getAccountState().status, 'resolved');
+
+  // Part A: Navigate A (/app) -> B (/u/1/app, unconfirmed) -> back to A (/app)
+  // Native chat list still shows chat-a1. Returning to A MUST lift stale barrier immediately!
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+  runtime.rescanNow();
+  await flushTicks(30);
+
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+  const aliceLink = surface.list.querySelector('a')!;
+  aliceLink.textContent = 'Renamed After Return';
+  runtime.rescanNow();
+  await flushTicks(80);
+
+  const aliceAfterReturn = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+  assert.equal(
+    aliceAfterReturn.chatIndex['chat-a1']?.title,
+    'Renamed After Return',
+    'Returning A -> B -> A must lift native chat list barrier so Account A syncs normally'
+  );
+
+  // Part B: Equivalent /app <-> /u/0/app transition preserves pending new-chat assignment
+  const panelShadow = dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const newChatBtn = panelShadow.querySelector<FixtureButtonElement>('[data-gp-action="new-chat-in-project"]');
+  assert.ok(newChatBtn);
+  newChatBtn.click();
+  await flushTicks(20);
+
+  // Gemini redirects from /app to /u/0/app/chat-new-0 (same canonical slot '0')
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/0/app/chat-new-0`;
+  const newRow = addElement(surface.list, 'div', { 'data-test-id': 'conversation' });
+  addElement(newRow, 'a', { href: '/u/0/app/chat-new-0' }, 'Canonical Slot Chat');
+  runtime.rescanNow();
+  await flushTicks(80);
+
+  const afterNewChat = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+  assert.equal(
+    afterNewChat.chatIndex['chat-new-0']?.projectId,
+    'p-alice',
+    'Equivalent /app -> /u/0/app navigation must preserve pending new-chat target'
+  );
+
+  // Part C: Equivalent /app <-> /u/0/app transition preserves deletedChatOpenTracker pending state
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/app`;
+  runtime.rescanNow();
+  await flushTicks(20);
+  // Click chat-a1 row inside project list to arm deletedChatOpenTracker on /app
+  let projectChatRow = panelShadow.querySelector<FixtureElement>('.gp-chat-row[data-gp-chat-id="chat-a1"]');
+  if (!projectChatRow) {
+    panelShadow.querySelector<FixtureButtonElement>('[data-gp-action="toggle-project"]')?.click();
+    await flushTicks(20);
+    projectChatRow = panelShadow.querySelector<FixtureElement>('.gp-chat-row[data-gp-chat-id="chat-a1"]');
+  }
+  assert.ok(projectChatRow);
+  projectChatRow.click();
+  await flushTicks(10);
+
+  // Navigate to /u/0/app/chat-a1 (same slot '0') and show deleted-chat alert -> MUST unassign chat-a1!
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/0/app/chat-a1`;
+  dom.window.dispatchEvent(new FixtureEvent('popstate'));
+  await flushTicks(20);
+  const alertEl = addElement(dom.body, 'div', { role: 'alert' }, "Couldn't load this chat. It doesn't exist or was deleted.");
+  FakeMutationObserver.flush([
+    { type: 'childList', target: dom.body, addedNodes: [alertEl] }
+  ]);
+  await flushTicks(120);
+
+  const afterDeletedAlert = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+  assert.equal(
+    afterDeletedAlert.chatIndex['chat-a1']?.projectId ?? null,
+    null,
+    'Equivalent /app -> /u/0/app navigation must preserve deletedChatOpenTracker pending intent'
+  );
+});
+
+test('12. P1-3 regression: Concurrent primary and duplicate Drive updates during legacy copy trigger re-read merge instead of blind PATCH/DELETE', async () => {
+  const local = new InMemoryStorageArea();
+  const server = new MockDriveServer();
+  server.accountEmail = 'alice@example.com';
+
+  // Seed legacy file first so initial connect triggers legacy choice modal
+  server.seedEnvelope(
+    DRIVE_SYNC_FILENAME,
+    {
+      projects: [{ id: 'p-legacy', name: 'Legacy Item', icon: 'default', iconStyle: 'duotone', createdAt: 100, updatedAt: 200, sortIndex: 0 }],
+      chats: [],
+      prompts: [],
+      tombstones: createEmptyTombstones()
+    },
+    1,
+    200,
+    500
+  );
+
+  const drive = new GoogleDriveSyncClient({
+    local,
+    identity: createIdentity(server),
+    fetchImpl: server.fetchImpl,
+    retryDelayMs: 0
+  });
+  const service = createBackgroundService({ local, drive });
+  cleanups.push(() => service.dispose());
+
+  // First connect -> detects legacy file (pending choice)
+  const initRes = await service.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+  assert.equal(initRes.ok, true);
+  assert.equal(initRes.needsLegacyDriveChoice, true);
+  const attemptId = initRes.connectAttemptId!;
+
+  // Now simulate another device creating primary + duplicate account files before user confirms 'copy'
+  const primaryFile = server.seedEnvelope(
+    DRIVE_ACCOUNT_SYNC_FILENAME,
+    {
+      projects: [{ id: 'p-primary-v1', name: 'Primary V1', icon: 'coding', iconStyle: 'duotone', createdAt: 100, updatedAt: 300, sortIndex: 1 }],
+      chats: [],
+      prompts: [],
+      tombstones: createEmptyTombstones()
+    },
+    1,
+    300,
+    1000
+  );
+  const dupFile = server.seedEnvelope(
+    DRIVE_ACCOUNT_SYNC_FILENAME,
+    {
+      projects: [{ id: 'p-dup-v1', name: 'Dup V1', icon: 'writing', iconStyle: 'duotone', createdAt: 100, updatedAt: 310, sortIndex: 2 }],
+      chats: [],
+      prompts: [],
+      tombstones: createEmptyTombstones()
+    },
+    1,
+    310,
+    2000
+  );
+
+  // Stage 1: Right after the duplicate file is read for the first time, another device updates primaryFile!
+  // Stage 2: Right after primaryFile is PATCHed successfully, another device updates dupFile BEFORE DELETE!
+  let mutatedPrimaryOnce = false;
+  let mutatedDupOnce = false;
+  server.onBeforeRequest = ({ method, pathname, searchParams }) => {
+    // When primaryFile is about to be re-listed for pre-PATCH verification on attempt 1:
+    if (method === 'GET' && pathname === `/drive/v3/files/${dupFile.id}` && searchParams.get('alt') === 'media' && !mutatedPrimaryOnce) {
+      mutatedPrimaryOnce = true;
+      server.mutateEnvelope(
+        primaryFile.id,
+        {
+          projects: [
+            { id: 'p-primary-v1', name: 'Primary V1', icon: 'coding', iconStyle: 'duotone', createdAt: 100, updatedAt: 300, sortIndex: 1 },
+            { id: 'p-concurrent-primary', name: 'Concurrent Primary Edit', icon: 'research', iconStyle: 'duotone', createdAt: 100, updatedAt: 500, sortIndex: 3 }
+          ],
+          chats: [],
+          prompts: [],
+          tombstones: createEmptyTombstones()
+        },
+        2,
+        500
+      );
+    }
+    // Right after first PATCH completes (when listing to check dupFile before DELETE):
+    if (method === 'PATCH' && pathname === `/upload/drive/v3/files/${primaryFile.id}` && !mutatedDupOnce) {
+      mutatedDupOnce = true;
+      server.mutateEnvelope(
+        dupFile.id,
+        {
+          projects: [
+            { id: 'p-dup-v1', name: 'Dup V1', icon: 'writing', iconStyle: 'duotone', createdAt: 100, updatedAt: 310, sortIndex: 2 },
+            { id: 'p-concurrent-dup-edit', name: 'Concurrent Dup Edit', icon: 'design', iconStyle: 'duotone', createdAt: 100, updatedAt: 550, sortIndex: 4 }
+          ],
+          chats: [],
+          prompts: [],
+          tombstones: createEmptyTombstones()
+        },
+        2,
+        550
+      );
+    }
+  };
+
+  const res = await service.handleMessage({
+    type: 'connectGoogleDrive',
+    detectedEmail: 'alice@example.com',
+    legacyDriveAction: 'copy',
+    connectAttemptId: attemptId
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.syncStatus?.enabled, true);
+
+  const finalState = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+  const ids = new Set(finalState.projects.map((p) => p.id));
+  assert.equal(ids.has('p-legacy'), true);
+  assert.equal(ids.has('p-primary-v1'), true);
+  assert.equal(ids.has('p-concurrent-primary'), true, 'Concurrent primary update must be merged, not overwritten');
+  assert.equal(ids.has('p-dup-v1'), true);
+  assert.equal(ids.has('p-concurrent-dup-edit'), true, 'Concurrent duplicate update must be merged before DELETE');
+  assert.equal(server.files.filter((f) => f.name === DRIVE_ACCOUNT_SYNC_FILENAME).length, 1);
+
+  // Exhausting bounded retries on perpetual concurrent conflict must fail closed and stay retryable
+  const local2 = new InMemoryStorageArea();
+  const server2 = new MockDriveServer();
+  server2.accountEmail = 'alice@example.com';
+  server2.seedEnvelope(
+    DRIVE_SYNC_FILENAME,
+    {
+      projects: [{ id: 'p-legacy-hot', name: 'Legacy Hot', icon: 'default', iconStyle: 'duotone', createdAt: 100, updatedAt: 150, sortIndex: 0 }],
+      chats: [],
+      prompts: [],
+      tombstones: createEmptyTombstones()
+    },
+    1,
+    150,
+    100
+  );
+  let conflictTick = 10;
+  const drive2 = new GoogleDriveSyncClient({
+    local: local2,
+    identity: createIdentity(server2),
+    fetchImpl: server2.fetchImpl,
+    retryDelayMs: 0
+  });
+  const service2 = createBackgroundService({ local: local2, drive: drive2 });
+  cleanups.push(() => service2.dispose());
+
+  const init2 = await service2.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+  assert.equal(init2.ok, true);
+  const attempt2 = init2.connectAttemptId!;
+  const hotPrimary = server2.seedEnvelope(
+    DRIVE_ACCOUNT_SYNC_FILENAME,
+    { projects: [], chats: [], prompts: [], tombstones: createEmptyTombstones() },
+    1,
+    200,
+    200
+  );
+  let sawPrimaryRead = false;
+  server2.onBeforeRequest = ({ method, pathname, searchParams }) => {
+    if (method === 'GET' && pathname === `/drive/v3/files/${hotPrimary.id}` && searchParams.get('alt') === 'media') {
+      sawPrimaryRead = true;
+      return;
+    }
+    if (sawPrimaryRead && method === 'GET' && pathname === '/drive/v3/files') {
+      sawPrimaryRead = false;
+      conflictTick += 1;
+      server2.mutateEnvelope(
+        hotPrimary.id,
+        {
+          projects: [{ id: `p-hot-${conflictTick}`, name: 'Hot', icon: 'default', iconStyle: 'duotone', createdAt: 100, updatedAt: conflictTick * 100, sortIndex: 0 }],
+          chats: [],
+          prompts: [],
+          tombstones: createEmptyTombstones()
+        },
+        conflictTick,
+        conflictTick * 100
+      );
+    }
+  };
+  const exhausted = await service2.handleMessage({
+    type: 'connectGoogleDrive',
+    detectedEmail: 'alice@example.com',
+    legacyDriveAction: 'copy',
+    connectAttemptId: attempt2
+  });
+  assert.equal(exhausted.ok, false);
+  assert.equal(exhausted.syncStatus?.enabled, false);
+  assert.equal(exhausted.needsLegacyDriveChoice, true);
+  assert.equal(exhausted.connectAttemptId, attempt2);
+});
+
+test('13. P1-4 regression: Account switch cancels in-flight Drive connect (no legacy file) outside sync queue so it never commits enabled=true', async () => {
+  const local = new InMemoryStorageArea();
+  const server = new MockDriveServer();
+  server.accountEmail = 'alice@example.com';
+
+  let releaseOAuth: (() => void) | null = null;
+  let oauthStarted!: () => void;
+  const oauthStartedPromise = new Promise<void>((resolve) => {
+    oauthStarted = resolve;
+  });
+
+  const baseIdentity = createIdentity(server);
+  const gatedIdentity: IdentityAuthLike = {
+    getRedirectURL: () => baseIdentity.getRedirectURL(),
+    launchWebAuthFlow: async (details) => {
+      oauthStarted();
+      await new Promise<void>((resolve) => {
+        releaseOAuth = resolve;
+      });
+      return baseIdentity.launchWebAuthFlow(details);
+    }
+  };
+
+  const drive = new GoogleDriveSyncClient({
+    local,
+    identity: gatedIdentity,
+    fetchImpl: server.fetchImpl,
+    retryDelayMs: 0
+  });
+  const service = createBackgroundService({ local, drive });
+  cleanups.push(() => service.dispose());
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/u/0/app`, reducedMotion: true });
+  const surface = buildAccountGeminiSurface(dom, [], 'alice@example.com');
+  const observedCancels: Array<{ email?: string; attemptId?: string }> = [];
+  let inFlightConnectPromise: Promise<BackgroundResponse> | null = null;
+
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => {
+      if (msg.type === 'connectGoogleDrive' && msg.legacyDriveAction === 'cancel') {
+        observedCancels.push({ email: msg.detectedEmail, attemptId: msg.connectAttemptId });
+      }
+      const p = service.handleMessage(msg);
+      if (msg.type === 'connectGoogleDrive' && !msg.legacyDriveAction) {
+        inFlightConnectPromise = p;
+      }
+      return p;
+    },
+    storageChanged: local.onChanged,
+    accountDetectTimeoutMs: 200,
+    accountDetectPollMs: 20
+  });
+  cleanups.push(() => runtime.dispose());
+  await runtime.start();
+  await flushTicks(40);
+  runtime.rescanNow();
+
+  // Trigger Google Drive connect on Alice (no legacy file exists -> direct connect path with frontend attemptId)
+  const panelShadow = dom.document.getElementById('gemini-projects-host')!.shadowRoot!;
+  const overlayShadow = dom.document.getElementById('gemini-projects-overlay')!.shadowRoot!;
+  panelShadow.querySelector<FixtureButtonElement>('[data-gp-action="section-menu"]')!.click();
+  overlayShadow.querySelector<FixtureButtonElement>('[data-gp-section-action="connect-drive"]')!.click();
+  await oauthStartedPromise;
+
+  // Switch account to Bob BEFORE OAuth resolves -> sends non-blocking cancel with the exact connectAttemptId!
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+  surface.accountAnchor!.setAttribute('aria-label', 'Google Account: Bob (bob@example.com)');
+  runtime.rescanNow();
+  await flushTicks(60);
+
+  assert.equal(observedCancels.length, 1);
+  assert.equal(observedCancels[0].email, 'alice@example.com');
+  assert.ok(observedCancels[0].attemptId);
+
+  // Now release Alice's in-flight OAuth -> backend sees cancelled attemptId and aborts cleanly!
+  releaseOAuth?.();
+  const connectRes = await inFlightConnectPromise!;
+  assert.equal(connectRes.ok, false);
+  assert.equal(connectRes.staleAttempt, true);
+
+  // Alice MUST remain disconnected and no Drive account file created
+  const aliceSyncStatus = await service.handleMessage({ type: 'getSyncStatus', detectedEmail: 'alice@example.com' });
+  assert.equal(aliceSyncStatus.syncStatus?.enabled, false);
+  assert.equal(server.files.filter((f) => f.name === DRIVE_ACCOUNT_SYNC_FILENAME).length, 0);
+});
+
+test('14. P1-5 regression: Failing to persist SyncLocalMeta keeps in-memory enabled=false and preserves pendingConnectAttempt for retry on both fast and upload paths', async () => {
+  // Path A: Identical remote file (fast path, no PATCH needed)
+  {
+    const local = new InMemoryStorageArea();
+    const server = new MockDriveServer();
+    server.accountEmail = 'alice@example.com';
+    // Seed empty remote account file matching empty local state + legacy file to exercise pendingConnectAttempt
+    server.seedEnvelope(
+      DRIVE_SYNC_FILENAME,
+      { projects: [], chats: [], prompts: [], tombstones: createEmptyTombstones() },
+      1,
+      100,
+      100
+    );
+    const drive = new GoogleDriveSyncClient({
+      local,
+      identity: createIdentity(server),
+      fetchImpl: server.fetchImpl,
+      retryDelayMs: 0
+    });
+    const service = createBackgroundService({ local, drive });
+    cleanups.push(() => service.dispose());
+
+    const init = await service.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+    assert.equal(init.ok, true);
+    const attemptId = init.connectAttemptId!;
+
+    // Seed identical remote account file before confirming 'skip' so it hits the identical-remote fast path
+    server.seedEnvelope(
+      DRIVE_ACCOUNT_SYNC_FILENAME,
+      { projects: [], chats: [], prompts: [], tombstones: createEmptyTombstones() },
+      1,
+      200,
+      200
+    );
+    const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+    const syncMetaKey = getScopeKeySet(aliceScope).syncMetaKey;
+
+    local.failNextSetMatcher = (items) =>
+      Object.hasOwn(items, syncMetaKey) ? new Error('QuotaExceededError') : null;
+
+    const failed = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'skip',
+      connectAttemptId: attemptId
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.syncStatus?.enabled, false, 'Fast path failure must keep enabled=false');
+    assert.equal(failed.needsLegacyDriveChoice, true, 'Fast path failure must retain pendingConnectAttempt');
+    assert.equal(failed.connectAttemptId, attemptId);
+
+    const statusAfterFail = await service.handleMessage({ type: 'getSyncStatus', detectedEmail: 'alice@example.com' });
+    assert.equal(statusAfterFail.syncStatus?.enabled, false, 'In-memory sync status must remain disabled');
+
+    // Retry with same attemptId now succeeds
+    const retried = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'skip',
+      connectAttemptId: attemptId
+    });
+    assert.equal(retried.ok, true);
+    assert.equal(retried.syncStatus?.enabled, true);
+  }
+
+  // Path B: Legacy copy upload path
+  {
+    const local = new InMemoryStorageArea();
+    const server = new MockDriveServer();
+    server.accountEmail = 'alice@example.com';
+    server.seedEnvelope(
+      DRIVE_SYNC_FILENAME,
+      {
+        projects: [{ id: 'p-copy', name: 'Copied', icon: 'default', iconStyle: 'duotone', createdAt: 100, updatedAt: 200, sortIndex: 0 }],
+        chats: [],
+        prompts: [],
+        tombstones: createEmptyTombstones()
+      },
+      1,
+      200,
+      100
+    );
+    const drive = new GoogleDriveSyncClient({
+      local,
+      identity: createIdentity(server),
+      fetchImpl: server.fetchImpl,
+      retryDelayMs: 0
+    });
+    const service = createBackgroundService({ local, drive });
+    cleanups.push(() => service.dispose());
+
+    const init = await service.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+    assert.equal(init.ok, true);
+    const attemptId = init.connectAttemptId!;
+    const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+    const syncMetaKey = getScopeKeySet(aliceScope).syncMetaKey;
+
+    local.failNextSetMatcher = (items) =>
+      Object.hasOwn(items, syncMetaKey) ? new Error('QuotaExceededError') : null;
+
+    const failed = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'copy',
+      connectAttemptId: attemptId
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.syncStatus?.enabled, false, 'Upload path failure must keep enabled=false');
+    assert.equal(failed.needsLegacyDriveChoice, true, 'Upload path failure must retain pendingConnectAttempt');
+    assert.equal(failed.connectAttemptId, attemptId);
+
+    const statusAfterFail = await service.handleMessage({ type: 'getSyncStatus', detectedEmail: 'alice@example.com' });
+    assert.equal(statusAfterFail.syncStatus?.enabled, false);
+
+    // Retry succeeds cleanly
+    const retried = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'copy',
+      connectAttemptId: attemptId
+    });
+    assert.equal(retried.ok, true);
+    assert.equal(retried.syncStatus?.enabled, true);
+  }
+});
+
+test('15. P1-6 regression: One-time local claim migrates legacy SYNC_LOCAL_META_KEY tombstones (keeping Drive disabled) so legacy Drive copy does not resurrect deleted items', async () => {
+  const local = new InMemoryStorageArea();
+  const nowTs = Date.now();
+  const oldTs = nowTs - 10_000;
+  const delTs = nowTs - 2_000;
+
+  // Pre-upgrade local state: p-kept exists; p-deleted, c-deleted, pr-deleted were deleted offline before upgrade!
+  await local.set({
+    [STORAGE_KEY]: {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      projects: [makeProject('p-kept', 'Kept Project', oldTs)],
+      chatIndex: {},
+      uiPrefs: { projectsCollapsed: false }
+    },
+    [SYNC_LOCAL_META_KEY]: {
+      schemaVersion: 1,
+      enabled: true,
+      clientId: 'legacy-client',
+      driveFileId: 'legacy-file-id',
+      lastSyncedRev: 4,
+      lastSyncedAt: oldTs,
+      tombstones: {
+        projects: { 'p-deleted-offline': delTs },
+        chats: { 'c-deleted-offline': delTs },
+        prompts: { 'pr-deleted-offline': delTs }
+      }
+    },
+    [DRIVE_AUTH_STORAGE_KEY]: {
+      accessToken: 'legacy-token-must-not-migrate',
+      expiresAt: nowTs + 3600_000,
+      email: 'alice@example.com'
+    }
+  });
+
+  const server = new MockDriveServer();
+  server.accountEmail = 'alice@example.com';
+  // Legacy Drive file still contains the offline-deleted items from before upgrade
+  server.seedEnvelope(
+    DRIVE_SYNC_FILENAME,
+    {
+      projects: [
+        { id: 'p-kept', name: 'Kept Project', icon: 'coding', iconStyle: 'duotone', createdAt: oldTs, updatedAt: oldTs, sortIndex: 0 },
+        { id: 'p-deleted-offline', name: 'Deleted Offline Project', icon: 'default', iconStyle: 'duotone', createdAt: oldTs, updatedAt: oldTs, sortIndex: 1 },
+        { id: 'p-remote-only', name: 'Remote Only', icon: 'research', iconStyle: 'duotone', createdAt: oldTs, updatedAt: oldTs, sortIndex: 2 }
+      ],
+      chats: [
+        { conversationId: 'c-deleted-offline', projectId: 'p-kept', title: 'Deleted Chat', url: `${DEFAULT_GEMINI_ORIGIN}/app/c-deleted-offline`, updatedAt: oldTs }
+      ],
+      prompts: [
+        { id: 'pr-deleted-offline', title: 'Deleted Prompt', content: 'old', createdAt: oldTs, updatedAt: oldTs }
+      ],
+      tombstones: createEmptyTombstones()
+    },
+    4,
+    oldTs,
+    oldTs
+  );
+
+  const drive = new GoogleDriveSyncClient({
+    local,
+    identity: createIdentity(server),
+    fetchImpl: server.fetchImpl,
+    retryDelayMs: 0
+  });
+  const service = createBackgroundService({ local, drive });
+  cleanups.push(() => service.dispose());
+
+  // First confirmed account claims local data + tombstones, keeps Drive disabled, and does NOT migrate legacy auth token
+  const scopeRes = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' });
+  assert.equal(scopeRes.ok, true);
+  const aliceKeys = getScopeKeySet(scopeRes.scopeKey!);
+  const aliceSyncMeta = local.data[aliceKeys.syncMetaKey] as {
+    enabled?: boolean;
+    tombstones?: { projects: Record<string, number>; chats: Record<string, number>; prompts: Record<string, number> };
+  };
+  assert.equal(aliceSyncMeta.enabled, false, 'Migrated sync meta must stay disabled until user connects');
+  assert.equal(aliceSyncMeta.tombstones?.projects['p-deleted-offline'], delTs);
+  assert.equal(aliceSyncMeta.tombstones?.chats['c-deleted-offline'], delTs);
+  assert.equal(aliceSyncMeta.tombstones?.prompts['pr-deleted-offline'], delTs);
+  assert.equal(local.data[aliceKeys.driveAuthKey], undefined, 'Legacy OAuth credentials must NOT be migrated');
+
+  // Now connect Drive and choose 'Copy previous data and connect'
+  const init = await service.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+  assert.equal(init.ok, true);
+  assert.equal(init.needsLegacyDriveChoice, true);
+
+  const copied = await service.handleMessage({
+    type: 'connectGoogleDrive',
+    detectedEmail: 'alice@example.com',
+    legacyDriveAction: 'copy',
+    connectAttemptId: init.connectAttemptId
+  });
+  assert.equal(copied.ok, true);
+  assert.equal(copied.syncStatus?.enabled, true);
+
+  // Verify offline-deleted project, chat, and prompt were NOT resurrected, while remote-only item was copied!
+  const finalState = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+  const projectIds = new Set(finalState.projects.map((p) => p.id));
+  assert.equal(projectIds.has('p-kept'), true);
+  assert.equal(projectIds.has('p-remote-only'), true);
+  assert.equal(projectIds.has('p-deleted-offline'), false, 'Offline-deleted project must NOT be resurrected');
+  assert.equal(finalState.chatIndex['c-deleted-offline'], undefined, 'Offline-deleted chat must NOT be resurrected');
+
+  const finalPrompts = (await service.handleMessage({ type: 'getPrompts', detectedEmail: 'alice@example.com' })).prompts!;
+  assert.equal(finalPrompts.prompts['pr-deleted-offline'], undefined, 'Offline-deleted prompt must NOT be resurrected');
+});
+
+test('16. P2-1 regression: Response Folding restores pending deltas on rejected sendMessage and isolates per-scope persist tails so hung A never blocks B', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  cleanups.push(() => service.dispose());
+
+  const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+  const bobScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'bob@example.com' })).scopeKey!;
+  await service.handleMessage({
+    type: 'mergeResponseFolds',
+    detectedEmail: 'bob@example.com',
+    adds: ['conv-fold-p2::id:resp-p2-1'],
+    deletes: [],
+    maxRemembered: 100
+  });
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app/conv-fold-p2`, reducedMotion: true });
+  const main = addElement(dom.body, 'main');
+  const respRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-p2-1' });
+  const markdown = addElement(respRoot, 'div', { class: 'markdown' }, 'C'.repeat(240));
+  respRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+  markdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+  Object.defineProperty(markdown, 'scrollHeight', { configurable: true, get: () => 720 });
+
+  let rejectFirstMerge = true;
+  let hangSecondMerge = false;
+  let releaseHungAliceMerge: (() => void) | null = null;
+
+  initGeminiResponseFolding({
+    minTextLength: 40,
+    sendMessage: async (msg) => {
+      if (msg.type === 'mergeResponseFolds' && msg.detectedEmail === 'alice@example.com') {
+        if (rejectFirstMerge) {
+          rejectFirstMerge = false;
+          throw new Error('Transient channel disconnect');
+        }
+        if (hangSecondMerge) {
+          hangSecondMerge = false;
+          await new Promise<void>((resolve) => {
+            releaseHungAliceMerge = resolve;
+          });
+        }
+      }
+      return service.handleMessage(msg);
+    },
+    accountContext: {
+      status: 'resolved',
+      email: 'alice@example.com',
+      scopeKey: aliceScope,
+      responseFoldsKey: getScopeKeySet(aliceScope).responseFoldsKey
+    }
+  });
+  cleanups.push(() => disposeGeminiResponseFolding());
+  await flushTicks(40);
+
+  // Part A: Fold on Alice -> first mergeResponseFolds REJECTS -> pending delta must be restored and persisted on next flush!
+  const foldBtn = respRoot.querySelector('.gp-rf-button') as FixtureElement;
+  assert.ok(foldBtn);
+  foldBtn.click(); // collapse (debounced 180ms -> rejects)
+  await flushTicks(240);
+
+  const afterReject = await service.handleMessage({ type: 'getResponseFoldingState', detectedEmail: 'alice@example.com' });
+  assert.equal(afterReject.ok, true);
+  if (afterReject.ok) assert.deepEqual(afterReject.foldedKeys, []);
+
+  // Trigger a second fold flush (e.g. toggling a second response or re-flushing on switch)
+  const respRoot2 = addElement(main, 'model-response', { 'data-response-id': 'resp-p2-2' });
+  const markdown2 = addElement(respRoot2, 'div', { class: 'markdown' }, 'D'.repeat(240));
+  respRoot2.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+  markdown2.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+  Object.defineProperty(markdown2, 'scrollHeight', { configurable: true, get: () => 720 });
+  FakeMutationObserver.flush([{ type: 'childList', target: main, addedNodes: [respRoot2] }]);
+  await flushTicks(260);
+  const foldBtn2 = respRoot2.querySelector('.gp-rf-button') as FixtureElement;
+  assert.ok(foldBtn2);
+  foldBtn2.click();
+  await flushTicks(240);
+
+  const afterRetry = await service.handleMessage({ type: 'getResponseFoldingState', detectedEmail: 'alice@example.com' });
+  assert.equal(afterRetry.ok, true);
+  if (afterRetry.ok) {
+    assert.ok(
+      afterRetry.foldedKeys?.includes('conv-fold-p2::id:resp-p2-1'),
+      'Delta from rejected mergeResponseFolds must be restored and persisted on retry'
+    );
+    assert.ok(afterRetry.foldedKeys?.includes('conv-fold-p2::id:resp-p2-2'));
+  }
+
+  // Part B: Start a HUNG mergeResponseFolds on Alice, then immediately switch to Bob -> Bob must load immediately without waiting for Alice!
+  hangSecondMerge = true;
+  foldBtn.click(); // unfold resp-p2-1 on Alice (flushed on switch, hangs in background)
+  setResponseFoldingAccountContext({
+    status: 'resolved',
+    email: 'bob@example.com',
+    scopeKey: bobScope,
+    responseFoldsKey: getScopeKeySet(bobScope).responseFoldsKey
+  });
+  await flushTicks(80);
+
+  // Bob had resp-p2-1 folded -> must already be collapsed even though Alice's mergeResponseFolds is STILL hung!
+  assert.equal(
+    markdown.classList.contains('gp-rf-collapsed'),
+    true,
+    'Hung Account A persistTail must NOT block Account B fold state loading'
+  );
+  releaseHungAliceMerge?.();
+  await flushTicks(20);
+});
+
+test('17. P2-2 regression: Prompt Library A -> B -> A discards late rejection from first Account A refresh', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  cleanups.push(() => service.dispose());
+
+  await service.handleMessage({
+    type: 'savePrompt',
+    detectedEmail: 'alice@example.com',
+    prompt: { title: 'Alice Good Prompt', content: 'Body A' }
+  });
+  await service.handleMessage({
+    type: 'savePrompt',
+    detectedEmail: 'bob@example.com',
+    prompt: { title: 'Bob Prompt', content: 'Body B' }
+  });
+
+  const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+  const bobScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'bob@example.com' })).scopeKey!;
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+  const surface = buildAccountGeminiSurface(dom, [], 'alice@example.com');
+
+  let aliceGetCount = 0;
+  let rejectFirstAlice!: (err: Error) => void;
+  const store = createPromptStore({
+    sendMessage: async (msg) => {
+      if (msg.type === 'getPrompts' && msg.detectedEmail === 'alice@example.com') {
+        aliceGetCount += 1;
+        if (aliceGetCount === 1) {
+          return await new Promise<BackgroundResponse>((_resolve, reject) => {
+            rejectFirstAlice = reject;
+          });
+        }
+      }
+      return service.handleMessage(msg);
+    },
+    storageChanged: local.onChanged,
+    accountContext: {
+      status: 'resolved',
+      email: 'alice@example.com',
+      scopeKey: aliceScope,
+      promptsKey: getScopeKeySet(aliceScope).promptsKey
+    }
+  });
+  const picker = new PromptPicker(store);
+  cleanups.push(() => {
+    picker.dispose();
+    store.dispose();
+  });
+
+  // Open on A1 (starts request #1 which will later reject)
+  picker.toggle(surface.composer as unknown as HTMLElement, null);
+  await flushTicks(15);
+
+  // Switch to B, then back to A (A2 loads successfully)
+  store.setAccountContext({
+    status: 'resolved',
+    email: 'bob@example.com',
+    scopeKey: bobScope,
+    promptsKey: getScopeKeySet(bobScope).promptsKey
+  });
+  await flushTicks(20);
+
+  store.setAccountContext({
+    status: 'resolved',
+    email: 'alice@example.com',
+    scopeKey: aliceScope,
+    promptsKey: getScopeKeySet(aliceScope).promptsKey
+  });
+  await flushTicks(40);
+
+  const shadow = dom.document.getElementById('gp-prompt-picker-root')!.shadowRoot!;
+  assert.ok(shadow.getElementById('list-container')!.textContent.includes('Alice Good Prompt'));
+
+  // Now reject A1's stale request -> MUST be discarded and NOT turn A2 into an error state!
+  rejectFirstAlice(new Error('Stale A1 failure'));
+  await flushTicks(30);
+
+  const listText = shadow.getElementById('list-container')!.textContent;
+  assert.ok(listText.includes('Alice Good Prompt'), 'Late failure from A1 must not wipe A2 list');
+  assert.equal(listText.includes("Couldn't load"), false, 'Late failure from A1 must not show load error on A2');
+});
+
+test('18. P2-3 regression: Backup export and restore cancel cleanly when account generation changes mid-flight', async () => {
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+
+  // Part A: Export cancelled when account changes while awaiting exportBackupSnapshot
+  let validExport = true;
+  let releaseExport!: (res: BackgroundResponse) => void;
+  const origCreateObjectUrl = URL.createObjectURL;
+  let objectUrlCalls = 0;
+  URL.createObjectURL = () => {
+    objectUrlCalls += 1;
+    return 'blob:should-not-download';
+  };
+  try {
+    const exportPromise = exportAllData({
+      detectedEmail: 'alice@example.com',
+      isStillValid: () => validExport,
+      sendMessage: () => new Promise<BackgroundResponse>((resolve) => {
+        releaseExport = resolve;
+      })
+    });
+    // Account switches before snapshot arrives
+    validExport = false;
+    releaseExport({
+      ok: true,
+      backupSnapshot: {
+        projects: { schemaVersion: CURRENT_SCHEMA_VERSION, projects: [], chatIndex: {}, uiPrefs: { projectsCollapsed: false } },
+        prompts: null
+      }
+    });
+    await assert.rejects(exportPromise, /Google account changed/i);
+    assert.equal(objectUrlCalls, 0, 'Stale export must not trigger download');
+  } finally {
+    URL.createObjectURL = origCreateObjectUrl;
+  }
+
+  // Part B: Restore cancelled when account changes while reading file before sending restoreBackup
+  let validRestore = true;
+  let restoreSendCount = 0;
+  let releaseFileRead!: (text: string) => void;
+  const fakeFile = {
+    text: () => new Promise<string>((resolve) => {
+      releaseFileRead = resolve;
+    })
+  } as unknown as File;
+
+  const restorePromise = importData(fakeFile, {
+    detectedEmail: 'alice@example.com',
+    isStillValid: () => validRestore,
+    sendMessage: async () => {
+      restoreSendCount += 1;
+      return { ok: true };
+    }
+  });
+  validRestore = false;
+  releaseFileRead(JSON.stringify({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    projects: { schemaVersion: CURRENT_SCHEMA_VERSION, projects: [], chatIndex: {}, uiPrefs: { projectsCollapsed: false } },
+    prompts: null
+  }));
+  const restoreResult = await restorePromise;
+  assert.equal(restoreResult.success, false);
+  assert.match(restoreResult.message, /Google account changed/i);
+  assert.equal(restoreSendCount, 0, 'Stale restore must not send restoreBackup');
+  void dom;
+});
+
+test('19. P2-4 regression: Firefox MV3 without Navigation API or storage.session switches accounts via real popstate and MutationObserver without manual rescanNow()', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local, session: null });
+  cleanups.push(() => service.dispose());
+
+  await service.handleMessage({
+    type: 'upsertProject',
+    detectedEmail: 'alice@example.com',
+    project: makeProject('p-ff-alice', 'Firefox Alice', 100),
+    editing: false
+  });
+  await service.handleMessage({
+    type: 'upsertProject',
+    detectedEmail: 'bob@example.com',
+    project: makeProject('p-ff-bob', 'Firefox Bob', 200),
+    editing: false
+  });
+
+  const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/u/0/app`, reducedMotion: true });
+  // Explicitly ensure Navigation API is absent (Firefox MV3)
+  Object.defineProperty(dom.window, 'navigation', { configurable: true, writable: true, value: undefined });
+  const surface = buildAccountGeminiSurface(
+    dom,
+    [{ id: 'chat-ff-a1', title: 'Alice FF Chat', hrefPrefix: '/u/0/app/' }],
+    'alice@example.com'
+  );
+
+  const runtime = createContentRuntime({
+    doc: dom.document as unknown as Document,
+    win: dom.window as unknown as Window,
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    accountDetectTimeoutMs: 250,
+    accountDetectPollMs: 15
+  });
+  cleanups.push(() => runtime.dispose());
+  await runtime.start();
+  await flushTicks(40);
+
+  // Initial state is Alice (NO rescanNow called)
+  const initialAcc = runtime.getAccountState();
+  assert.equal(initialAcc.status, 'resolved');
+  if (initialAcc.status === 'resolved') assert.equal(initialAcc.email, 'alice@example.com');
+  assert.deepEqual(runtime.getStateSnapshot().projects.map((p) => p.id), ['p-ff-alice']);
+
+  // Simulate real Firefox SPA switch to Bob: URL changes + popstate fires, followed by avatar + chat list DOM mutations
+  dom.window.location.href = `${DEFAULT_GEMINI_ORIGIN}/u/1/app`;
+  dom.window.dispatchEvent(new FixtureEvent('popstate'));
+  await flushTicks(30);
+
+  surface.accountAnchor!.setAttribute('aria-label', 'Google Account: Bob (bob@example.com)');
+  surface.list.innerHTML = '';
+  const bobRow = addElement(surface.list, 'div', { 'data-test-id': 'conversation' });
+  addElement(bobRow, 'a', { href: '/u/1/app/chat-ff-b1' }, 'Bob FF Chat');
+  FakeMutationObserver.flush([
+    { type: 'attributes', target: surface.accountAnchor!, attributeName: 'aria-label' },
+    { type: 'childList', target: surface.list, addedNodes: [bobRow] }
+  ]);
+  await flushTicks(80);
+
+  // Must automatically resolve Bob and load Bob's projects purely from real events (zero rescanNow calls)
+  const bobAcc = runtime.getAccountState();
+  assert.equal(bobAcc.status, 'resolved');
+  if (bobAcc.status === 'resolved') assert.equal(bobAcc.email, 'bob@example.com');
+  assert.deepEqual(runtime.getStateSnapshot().projects.map((p) => p.id), ['p-ff-bob']);
 });

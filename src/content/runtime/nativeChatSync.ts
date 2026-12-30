@@ -114,8 +114,9 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
   // 纯内存态：追踪后台流式生成中的对话，以及无原生 unread 标记时的生成完成未读锁存。
   const inProgressConversationIds = new Set<string>();
   const latchedUnreadConversationIds = new Set<string>();
-  // 切号防串写屏障：保存上一已确认账号观测到的原生对话 ID，待新账号聊天列表与当前槽位一致后才允许读写。
+  // 切号防串写屏障：记录旧对话列表所属作用域；切回同一账号时解除屏障，切到其他账号时等待列表替换。
   const staleAccountChatIds = new Set<string>();
+  let staleBarrierOwnerScopeKey: string | null = null;
   let activeScopeKey: string | null = null;
   let settledScopeKey: string | null = null;
   let lastConsistent = false;
@@ -176,6 +177,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
 
     // 聊天列表已无跨槽位链接且不再包含旧账号对话，确认列表已切换到当前账号。
     staleAccountChatIds.clear();
+    staleBarrierOwnerScopeKey = null;
     lastConsistent = true;
     if (activeScopeKey && settledScopeKey !== activeScopeKey) {
       settledScopeKey = activeScopeKey;
@@ -186,7 +188,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
 
   function onAccountContextChanged(nextScopeKey: string | null, previousScopeKey: string | null) {
     if (nextScopeKey === previousScopeKey) return;
-    // 在切离上一已确认账号前记录其当前侧栏原生对话 ID，防止新账号先确认而列表延迟切换时串写。
+    // 在切离上一已确认账号前记录其当前侧栏原生对话 ID 与归属作用域，防止新账号先确认而列表延迟切换时串写。
     if (previousScopeKey !== null) {
       const observedIds = new Set<string>(state.nativeConversationIds);
       if (chatsList) {
@@ -198,7 +200,13 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
       if (observedIds.size > 0) {
         staleAccountChatIds.clear();
         for (const id of observedIds) staleAccountChatIds.add(id);
+        staleBarrierOwnerScopeKey = previousScopeKey;
       }
+    }
+    // A -> B(未确认) -> A 切回原账号时，当前聊天列表即属于原账号本身，立即解除旧账号屏障。
+    if (nextScopeKey !== null && nextScopeKey === staleBarrierOwnerScopeKey) {
+      staleAccountChatIds.clear();
+      staleBarrierOwnerScopeKey = null;
     }
     activeScopeKey = nextScopeKey;
     settledScopeKey = null;
@@ -765,6 +773,7 @@ export function createNativeChatSync(deps: NativeChatSyncDeps): NativeChatSync {
     detachChatsList();
     confirmedNativeDeletes.clear();
     staleAccountChatIds.clear();
+    staleBarrierOwnerScopeKey = null;
     activeScopeKey = null;
     settledScopeKey = null;
     lastConsistent = false;

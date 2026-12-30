@@ -58,6 +58,7 @@ export class PromptPicker {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private hasPointerSample = false;
+  private refreshAttemptSeq = 0;
 
   constructor(store: PromptStore = promptStore) {
     this.store = store;
@@ -84,6 +85,9 @@ export class PromptPicker {
       const nextScopeKey = account.status === 'resolved' ? account.scopeKey : null;
       const scopeChanged = nextScopeKey !== this.lastAccountScopeKey;
       this.lastAccountScopeKey = nextScopeKey;
+      if (scopeChanged) {
+        this.refreshAttemptSeq += 1;
+      }
       if (scopeChanged && this.isEditing()) {
         // 账号切换或失联时关闭旧账号的编辑弹窗，防止误保存到新账号。
         this.editorModal.close(false, true);
@@ -164,6 +168,7 @@ export class PromptPicker {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.refreshAttemptSeq += 1;
     this.isOpen = false;
     this.session = null;
     this.opener = null;
@@ -227,12 +232,13 @@ export class PromptPicker {
 
   private async triggerRefresh(): Promise<void> {
     const startScope = this.lastAccountScopeKey;
+    const attemptSeq = ++this.refreshAttemptSeq;
     try {
       await this.store.refresh();
     } catch {
       const current = this.store.getAccountContext();
       const currentScope = current.status === 'resolved' ? current.scopeKey : null;
-      if (currentScope === startScope) {
+      if (!this.disposed && attemptSeq === this.refreshAttemptSeq && currentScope === startScope) {
         this.loadError = true;
         if (this.isOpen) this.updateList();
       }
@@ -241,6 +247,7 @@ export class PromptPicker {
 
   public close(restoreFocus = false) {
     const { session, opener } = this;
+    this.refreshAttemptSeq += 1;
     this.isOpen = false;
     this.session = null;
     this.opener = null;

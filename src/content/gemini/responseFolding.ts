@@ -108,7 +108,7 @@ interface RuntimeState {
   pendingDeletes: Set<string>;
   inFlightAdds: Set<string>;
   inFlightDeletes: Set<string>;
-  persistTail: Promise<void>;
+  persistTails: Map<string, Promise<void>>;
   pendingRoots: Set<HTMLElement> | null;
   observedRoots: Set<HTMLElement>;
   idKeyByRoot: Map<HTMLElement, string>;
@@ -142,7 +142,7 @@ const runtime: RuntimeState = {
   pendingDeletes: new Set<string>(),
   inFlightAdds: new Set<string>(),
   inFlightDeletes: new Set<string>(),
-  persistTail: Promise.resolve(),
+  persistTails: new Map<string, Promise<void>>(),
   pendingRoots: null,
   observedRoots: new Set<HTMLElement>(),
   idKeyByRoot: new Map<HTMLElement, string>(),
@@ -252,6 +252,8 @@ export function setResponseFoldingAccountContext(next: ResponseFoldingAccountCon
       runtime.foldState.clear();
       runtime.pendingAdds.clear();
       runtime.pendingDeletes.clear();
+      runtime.inFlightAdds.clear();
+      runtime.inFlightDeletes.clear();
       runtime.pendingDeltaScopeKey = null;
       if (runtime.active) scheduleScan(0);
     }
@@ -269,13 +271,17 @@ export function setResponseFoldingAccountContext(next: ResponseFoldingAccountCon
   } else {
     runtime.pendingAdds.clear();
     runtime.pendingDeletes.clear();
+    runtime.inFlightAdds.clear();
+    runtime.inFlightDeletes.clear();
     runtime.pendingDeltaScopeKey = next.scopeKey;
     runtime.foldState.clear();
   }
 
+  const targetScopeKey = next.scopeKey;
   if (runtime.active) {
     void guardedAsync('accountSwitchLoad', async () => {
-      await runtime.persistTail;
+      // 仅等待目标作用域自身的落盘队列，避免旧作用域挂起的 persist 阻塞新账号加载。
+      await getPersistTailForScope(targetScopeKey);
       if (nextScopeGen !== runtime.scopeGeneration || !runtime.active || runtime.tripped) return;
       await loadFoldState(nextScopeGen);
       if (nextScopeGen !== runtime.scopeGeneration || !runtime.active || runtime.tripped) return;
@@ -306,6 +312,7 @@ export function disposeGeminiResponseFolding(): void {
   runtime.pendingDeletes.clear();
   runtime.inFlightAdds.clear();
   runtime.inFlightDeletes.clear();
+  runtime.persistTails.clear();
   runtime.idKeyByRoot.clear();
   runtime.initialized = false;
   runtime.accountManaged = false;
@@ -352,7 +359,7 @@ async function applyFeatureEnabledState(enabled: boolean): Promise<void> {
   const scopeGen = runtime.scopeGeneration;
   runtime.active = true;
   ensureStyles();
-  await runtime.persistTail;
+  await getPersistTailForScope(getCurrentPersistScopeKey());
   await loadFoldState(scopeGen);
   if (seq !== runtime.featureToggleSeq || !runtime.active || runtime.desiredEnabled === false || runtime.tripped) {
     return;
@@ -999,6 +1006,17 @@ async function loadFoldState(expectedScopeGen = runtime.scopeGeneration): Promis
   }
 }
 
+function getCurrentPersistScopeKey(): string {
+  if (!runtime.accountManaged) return '__default__';
+  return runtime.accountContext.status === 'resolved'
+    ? runtime.accountContext.scopeKey
+    : '__unconfirmed__';
+}
+
+function getPersistTailForScope(scopeKey: string): Promise<void> {
+  return runtime.persistTails.get(scopeKey) ?? Promise.resolve();
+}
+
 function flushPendingPersist(): void {
   if (runtime.persistTimerId !== null) {
     window.clearTimeout(runtime.persistTimerId);
@@ -1015,10 +1033,21 @@ function flushPendingPersist(): void {
   runtime.pendingDeletes.clear();
 
   const targetScopeGen = runtime.scopeGeneration;
+  const targetScopeKey = getCurrentPersistScopeKey();
   const detectedEmail =
     runtime.accountManaged && runtime.accountContext.status === 'resolved'
       ? runtime.accountContext.email
       : undefined;
+
+  const restoreBatchIfSameScope = () => {
+    if (targetScopeGen !== runtime.scopeGeneration) return;
+    for (const key of batchAdds) {
+      if (!runtime.pendingDeletes.has(key)) runtime.pendingAdds.add(key);
+    }
+    for (const key of batchDeletes) {
+      if (!runtime.pendingAdds.has(key)) runtime.pendingDeletes.add(key);
+    }
+  };
 
   // 经由后台单写者串行队列原子合并增量，防止多标签页同时折叠不同回复时互相覆盖。
   const task = async () => {
@@ -1035,25 +1064,26 @@ function flushPendingPersist(): void {
     }
     try {
       await guardedAsync('persist', async () => {
-        const response = await runtime.sendMessage({
-          type: 'mergeResponseFolds',
-          ...(detectedEmail ? { detectedEmail } : {}),
-          adds: batchAdds,
-          deletes: batchDeletes,
-          maxRemembered: runtime.maxRemembered
-        });
+        let response: BackgroundResponse;
+        try {
+          response = await runtime.sendMessage({
+            type: 'mergeResponseFolds',
+            ...(detectedEmail ? { detectedEmail } : {}),
+            adds: batchAdds,
+            deletes: batchDeletes,
+            maxRemembered: runtime.maxRemembered
+          });
+        } catch (error) {
+          // 发送链路异常或 Promise reject 时按同作用域代次回填未落盘增量。
+          restoreBatchIfSameScope();
+          throw error;
+        }
         if (!response?.ok || !Array.isArray(response.foldedKeys)) {
           // 后台未确认或写入失败时，若仍处于同一作用域则保留未落盘增量以便后续重试。
-          if (isSameScope()) {
-            for (const key of batchAdds) {
-              if (!runtime.pendingDeletes.has(key)) runtime.pendingAdds.add(key);
-            }
-            for (const key of batchDeletes) {
-              if (!runtime.pendingAdds.has(key)) runtime.pendingDeletes.add(key);
-            }
-          }
+          restoreBatchIfSameScope();
           throw new Error(response && !response.ok ? response.error : 'Could not save response fold state.');
         }
+        runtime.consecutiveErrors = 0;
         if (isSameScope()) {
           runtime.foldState = new Set(
             mergeFoldDelta(response.foldedKeys, runtime.pendingAdds, runtime.pendingDeletes, runtime.maxRemembered)
@@ -1061,11 +1091,20 @@ function flushPendingPersist(): void {
         }
       });
     } finally {
-      batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
-      batchDeletes.forEach((key) => runtime.inFlightDeletes.delete(key));
+      if (isSameScope()) {
+        batchAdds.forEach((key) => runtime.inFlightAdds.delete(key));
+        batchDeletes.forEach((key) => runtime.inFlightDeletes.delete(key));
+      }
     }
   };
-  runtime.persistTail = runtime.persistTail.then(task, task);
+  const prevTail = getPersistTailForScope(targetScopeKey);
+  const nextTail = prevTail.then(task, task);
+  runtime.persistTails.set(targetScopeKey, nextTail);
+  void nextTail.finally(() => {
+    if (runtime.persistTails.get(targetScopeKey) === nextTail) {
+      runtime.persistTails.delete(targetScopeKey);
+    }
+  });
 }
 
 function schedulePersist(): void {

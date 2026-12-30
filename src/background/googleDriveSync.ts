@@ -56,6 +56,21 @@ export interface DriveFileMeta {
   id: string;
   modifiedTime?: string;
   version?: string;
+  headRevisionId?: string;
+}
+
+export function driveFileMetaMatches(expected: DriveFileMeta, actual: DriveFileMeta): boolean {
+  if (expected.id !== actual.id) return false;
+  if (expected.headRevisionId || actual.headRevisionId) {
+    if (expected.headRevisionId !== actual.headRevisionId) return false;
+  }
+  if (expected.version || actual.version) {
+    if (expected.version !== actual.version) return false;
+  }
+  if (expected.modifiedTime || actual.modifiedTime) {
+    if (expected.modifiedTime !== actual.modifiedTime) return false;
+  }
+  return Boolean(expected.headRevisionId || expected.version || expected.modifiedTime);
 }
 
 export type DriveFileReadResult =
@@ -271,6 +286,12 @@ function parseDriveVersion(raw: unknown): string | undefined {
     return String(raw);
   }
   return undefined;
+}
+
+function parseHeadRevisionId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 256 ? trimmed : undefined;
 }
 
 export class GoogleDriveSyncClient {
@@ -589,7 +610,7 @@ export class GoogleDriveSyncClient {
     const url =
       `${DRIVE_FILES_API}?spaces=appDataFolder` +
       `&q=${encodeURIComponent(query)}` +
-      `&fields=files(id,modifiedTime,version)&orderBy=createdTime`;
+      `&fields=files(id,modifiedTime,version,headRevisionId)&orderBy=createdTime`;
     const response = await this.authorizedFetch(
       url,
       { method: 'GET' },
@@ -605,10 +626,12 @@ export class GoogleDriveSyncClient {
     const files: DriveFileMeta[] = [];
     for (const item of data.files) {
       if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue;
+      const headRevisionId = parseHeadRevisionId(item.headRevisionId);
       files.push({
         id: item.id.trim(),
         modifiedTime: typeof item.modifiedTime === 'string' ? item.modifiedTime : undefined,
-        version: parseDriveVersion(item.version)
+        version: parseDriveVersion(item.version),
+        ...(headRevisionId ? { headRevisionId } : {})
       });
     }
     return files;
@@ -652,7 +675,7 @@ export class GoogleDriveSyncClient {
       `--${boundary}--`;
 
     const response = await this.authorizedFetch(
-      `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,modifiedTime,version`,
+      `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,modifiedTime,version,headRevisionId`,
       {
         method: 'POST',
         headers: {
@@ -669,18 +692,20 @@ export class GoogleDriveSyncClient {
     if (!isRecord(data) || typeof data.id !== 'string' || !data.id.trim()) {
       throw new DriveApiError(response.status, 'Google Drive did not return a file ID.');
     }
+    const headRevisionId = parseHeadRevisionId(data.headRevisionId);
     return {
       id: data.id.trim(),
       modifiedTime: typeof data.modifiedTime === 'string' ? data.modifiedTime : undefined,
-      version: parseDriveVersion(data.version)
+      version: parseDriveVersion(data.version),
+      ...(headRevisionId ? { headRevisionId } : {})
     };
   }
 
   public async updateSyncFile(
     fileId: string,
     jsonBody: string
-  ): Promise<{ notFound: true } | { notFound: false; modifiedTime?: string; version?: string }> {
-    const url = `${DRIVE_UPLOAD_API}/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime,version`;
+  ): Promise<{ notFound: true } | { notFound: false; modifiedTime?: string; version?: string; headRevisionId?: string }> {
+    const url = `${DRIVE_UPLOAD_API}/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime,version,headRevisionId`;
     const response = await this.authorizedFetch(
       url,
       {
@@ -700,6 +725,7 @@ export class GoogleDriveSyncClient {
     }
     let modifiedTime: string | undefined;
     let version: string | undefined;
+    let headRevisionId: string | undefined;
     try {
       const data: unknown = await response.json();
       if (isRecord(data)) {
@@ -707,11 +733,12 @@ export class GoogleDriveSyncClient {
           modifiedTime = data.modifiedTime;
         }
         version = parseDriveVersion(data.version);
+        headRevisionId = parseHeadRevisionId(data.headRevisionId);
       }
     } catch {
       // Some responses may omit JSON body; ignore safely.
     }
-    return { notFound: false, modifiedTime, version };
+    return { notFound: false, modifiedTime, version, ...(headRevisionId ? { headRevisionId } : {}) };
   }
 
   public async deleteFile(fileId: string): Promise<void> {

@@ -125,6 +125,13 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let currentRouteIndex = getGeminiAccountRouteIndex(win.location.href);
   // 纯内存槽位记忆：仅在聊天列表与账号一致后记录槽位对应的已确认邮箱，用于解决 A -> B -> A 与头像先到的排除条件问题。
   const slotEmailMemory = new Map<string, string>();
+  // 跨槽位切号尚未确认新邮箱前持续保留排除约束，防止 Try again 或 unavailable 自动重查误确认旧账号。
+  let pendingSlotSwitchExclusion: {
+    fromRouteIndex: string;
+    targetRouteIndex: string;
+    excludedEmail: string;
+  } | null = null;
+  let activeConnectAttempt: { email: string; attemptId: string } | null = null;
   let detectionFailureCount = 0;
   let accountDomObserver: MutationObserver | null = null;
 
@@ -209,17 +216,30 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     setResponseFoldingAccountContext(buildResponseFoldingAccountContext());
   }
 
-  function cancelPendingLegacyDriveModalIfOpen() {
+  function cancelPendingDriveConnectAttempts() {
+    const cancelledIds = new Set<string>();
     const panel = sidebarLifecycle.getPanel();
-    const pendingAttempt = panel?.getActiveLegacyDriveAttempt();
-    if (!pendingAttempt) return;
-    panel?.closeLegacyDriveModal();
-    void sendMessage({
-      type: 'connectGoogleDrive',
-      detectedEmail: pendingAttempt.email,
-      legacyDriveAction: 'cancel',
-      connectAttemptId: pendingAttempt.attemptId
-    }).catch(() => undefined);
+    const modalAttempt = panel?.getActiveLegacyDriveAttempt();
+    if (modalAttempt) {
+      panel?.closeLegacyDriveModal();
+      cancelledIds.add(modalAttempt.attemptId);
+      void sendMessage({
+        type: 'connectGoogleDrive',
+        detectedEmail: modalAttempt.email,
+        legacyDriveAction: 'cancel',
+        connectAttemptId: modalAttempt.attemptId
+      }).catch(() => undefined);
+    }
+    if (activeConnectAttempt && !cancelledIds.has(activeConnectAttempt.attemptId)) {
+      const pending = activeConnectAttempt;
+      void sendMessage({
+        type: 'connectGoogleDrive',
+        detectedEmail: pending.email,
+        legacyDriveAction: 'cancel',
+        connectAttemptId: pending.attemptId
+      }).catch(() => undefined);
+    }
+    activeConnectAttempt = null;
   }
 
   function clearRuntimeAccountData(
@@ -227,7 +247,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     options: { preservePendingOpenChat?: boolean } = {}
   ) {
     const prevScopeKey = activeScopeKey;
-    cancelPendingLegacyDriveModalIfOpen();
+    cancelPendingDriveConnectAttempts();
     stateReady = false;
     activeEmail = null;
     activeScopeKey = null;
@@ -445,16 +465,31 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       detectionFailureCount = 0;
     }
 
-    // 仅在 URL 槽位实际切向不同槽位时，才对当前代次临时排除旧槽位已确认的邮箱；
-    // A -> B -> A 切回或手动重试一律不排除，且该排除严格绑定当前代次。
-    let excludedEmail: string | null = null;
+    // 跨槽位切号后，只要尚未确认新邮箱且未切回原槽位，Try again 与自动重查都必须持续保留旧邮箱排除，
+    // 防止头像晚于 URL/聊天列表更新时误把 B 的聊天写进 A；切回原槽位时立刻解除排除以支持 A -> B -> A 恢复。
+    if (pendingSlotSwitchExclusion && nextRouteIndex === pendingSlotSwitchExclusion.fromRouteIndex) {
+      pendingSlotSwitchExclusion = null;
+    }
     if (trigger === 'route_slot_change' && prevRouteIndex !== nextRouteIndex) {
       const prevSlotEmail = slotEmailMemory.get(prevRouteIndex) ?? null;
       const nextSlotEmail = slotEmailMemory.get(nextRouteIndex) ?? null;
       if (prevSlotEmail && prevSlotEmail !== nextSlotEmail) {
-        excludedEmail = prevSlotEmail;
+        pendingSlotSwitchExclusion = {
+          fromRouteIndex: prevRouteIndex,
+          targetRouteIndex: nextRouteIndex,
+          excludedEmail: prevSlotEmail
+        };
+      } else if (pendingSlotSwitchExclusion) {
+        pendingSlotSwitchExclusion = {
+          ...pendingSlotSwitchExclusion,
+          targetRouteIndex: nextRouteIndex
+        };
       }
     }
+    const excludedEmail =
+      pendingSlotSwitchExclusion && nextRouteIndex !== pendingSlotSwitchExclusion.fromRouteIndex
+        ? pendingSlotSwitchExclusion.excludedEmail
+        : null;
 
     // 若当前已有旧作用域或尚未就绪，先切入 resolving 暂停读写与原生菜单注入。
     // 首次冷启动时保留 sessionStorage 中的跨重载删聊待检测意图，切号时则立刻清空。
@@ -509,6 +544,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
       const prevScopeKey = activeScopeKey;
       detectionFailureCount = 0;
+      pendingSlotSwitchExclusion = null;
       activeEmail = detectedEmail;
       activeScopeKey = scopeKey;
       activeScopeKeys = scopeKeys;
@@ -557,7 +593,16 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
 
     if (accountUiState.status === 'unavailable') {
-      // 之前识别失败或被旧槽位排除时，一旦 DOM 出现有效账号锚点自动恢复。
+      // 跨槽位切号尚未看到新邮箱时，忽略仍指向旧槽位被排除邮箱的 DOM 变动，避免误确认旧账号。
+      const liveRouteIndex = getGeminiAccountRouteIndex(win.location.href);
+      if (
+        pendingSlotSwitchExclusion &&
+        liveRouteIndex !== pendingSlotSwitchExclusion.fromRouteIndex &&
+        domEmail === pendingSlotSwitchExclusion.excludedEmail
+      ) {
+        return;
+      }
+      // 之前识别失败或被旧槽位排除时，一旦 DOM 出现有效非排除账号锚点自动恢复。
       void reconcileAccountContext('avatar_change');
     }
   }
@@ -601,17 +646,33 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     const reqEmail = activeEmail;
     if (!reqEmail) throw new Error('Google account could not be confirmed.');
 
-    const response = await sendMessage({ type: 'connectGoogleDrive', detectedEmail: reqEmail });
-    if (disposed || reqGen !== accountContextGeneration || activeEmail !== reqEmail) {
-      // 连接完成时若已切号，立刻按原尝试 ID 取消待确认令牌，避免误提交或污染新账号。
-      if (response.ok && response.needsLegacyDriveChoice && response.connectAttemptId) {
-        void sendMessage({
-          type: 'connectGoogleDrive',
-          detectedEmail: reqEmail,
-          legacyDriveAction: 'cancel',
-          connectAttemptId: response.connectAttemptId
-        }).catch(() => undefined);
+    const attemptId =
+      typeof globalThis.crypto?.randomUUID === 'function'
+        ? globalThis.crypto.randomUUID()
+        : `conn_${now()}_${++optimisticSeq}`;
+    activeConnectAttempt = { email: reqEmail, attemptId };
+
+    let response: BackgroundResponse;
+    try {
+      response = await sendMessage({
+        type: 'connectGoogleDrive',
+        detectedEmail: reqEmail,
+        connectAttemptId: attemptId
+      });
+    } finally {
+      if (activeConnectAttempt?.attemptId === attemptId) {
+        activeConnectAttempt = null;
       }
+    }
+
+    if (disposed || reqGen !== accountContextGeneration || activeEmail !== reqEmail) {
+      // 连接返回时若已切号，立刻按同一 attemptId 发送非阻塞取消并丢弃响应。
+      void sendMessage({
+        type: 'connectGoogleDrive',
+        detectedEmail: reqEmail,
+        legacyDriveAction: 'cancel',
+        connectAttemptId: response.ok && response.connectAttemptId ? response.connectAttemptId : attemptId
+      }).catch(() => undefined);
       throw new Error('Google account changed during connection. Please try again.');
     }
     if (response.syncStatus) updateSyncStatus(response.syncStatus);
@@ -619,7 +680,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     return {
       ...(response.syncStatus ?? syncStatus),
       ...(response.needsLegacyDriveChoice ? { needsLegacyDriveChoice: true } : {}),
-      ...(response.connectAttemptId ? { connectAttemptId: response.connectAttemptId } : {}),
+      ...(response.connectAttemptId ? { connectAttemptId: response.connectAttemptId } : { connectAttemptId: attemptId }),
       ...(response.accountEmail ? { accountEmail: response.accountEmail } : { accountEmail: reqEmail })
     };
   }
@@ -637,7 +698,15 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       connectAttemptId: attemptId
     });
     const isSameAccount = !disposed && reqGen === accountContextGeneration && activeEmail === email;
-    if (isSameAccount && response.syncStatus) {
+    if (!isSameAccount) {
+      return {
+        ok: false,
+        error: 'Google account changed during connection. Please try again.',
+        status: syncStatus,
+        staleAttempt: true
+      };
+    }
+    if (response.syncStatus) {
       updateSyncStatus(response.syncStatus);
     }
     if (response.ok) {
@@ -666,17 +735,28 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   }
 
   async function handleBackup(): Promise<void> {
-    if (!activeEmail) throw new Error('Google account could not be confirmed.');
-    await exportAllData({ detectedEmail: activeEmail, sendMessage });
+    const reqGen = accountContextGeneration;
+    const email = activeEmail;
+    if (!email) throw new Error('Google account could not be confirmed.');
+    await exportAllData({
+      detectedEmail: email,
+      sendMessage,
+      isStillValid: () => !disposed && reqGen === accountContextGeneration && activeEmail === email
+    });
   }
 
   function handleRestore(onComplete: (result: { success: boolean; message: string }) => void): void {
+    const reqGen = accountContextGeneration;
     const email = activeEmail;
     if (!email) {
       onComplete({ success: false, message: 'Google account could not be confirmed.' });
       return;
     }
-    triggerImport(onComplete, { detectedEmail: email, sendMessage });
+    triggerImport(onComplete, {
+      detectedEmail: email,
+      sendMessage,
+      isStillValid: () => !disposed && reqGen === accountContextGeneration && activeEmail === email
+    });
   }
 
   async function handleSaveProject(project: Project, editing: boolean) {
@@ -1202,6 +1282,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     closeReviewPromptCard?.();
     closeReviewPromptCard = null;
 
+    cancelPendingDriveConnectAttempts();
     newChatCoordinator.dispose();
     deletedChatOpenTracker.dispose();
     dragCoordinator.dispose();
@@ -1221,6 +1302,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     pendingProjectPins.clear();
     pendingChatMoves.clear();
     slotEmailMemory.clear();
+    pendingSlotSwitchExclusion = null;
     doc.getElementById(NATIVE_HIDE_STYLE_ID)?.remove();
     doc.documentElement.removeAttribute('data-gp-build');
   }

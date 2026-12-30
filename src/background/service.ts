@@ -10,6 +10,14 @@ import {
 import { createSeedData, normalizePromptsData, PROMPTS_KEY, PromptsData } from '../shared/prompts';
 import { RESPONSE_FOLDS_KEY } from '../shared/responseFolding';
 import { createEmptyState, isRecord, isSafeId, normalizeProjectsState, STORAGE_KEY } from '../shared/storage';
+import {
+  createDefaultLocalMeta,
+  DRIVE_TOMBSTONES_BYTE_LIMIT,
+  hasAnyTombstones,
+  pruneAndBoundTombstones,
+  sanitizeTombstones,
+  SYNC_LOCAL_META_KEY
+} from '../shared/sync';
 import { BackgroundRequest, BackgroundResponse, StoredState } from '../shared/types';
 import { CloudSyncManager, StorageAreaLike } from './cloudSync';
 import type { GoogleDriveSyncClient } from './googleDriveSync';
@@ -291,9 +299,11 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         STORAGE_KEY,
         PROMPTS_KEY,
         RESPONSE_FOLDS_KEY,
+        SYNC_LOCAL_META_KEY,
         targetKeys.projectsKey,
         targetKeys.promptsKey,
-        targetKeys.responseFoldsKey
+        targetKeys.responseFoldsKey,
+        targetKeys.syncMetaKey
       ]);
 
       if (raw[LEGACY_MIGRATION_STATE_KEY] !== undefined) {
@@ -304,11 +314,17 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
       const legacyProjects = raw[STORAGE_KEY] !== undefined ? normalizeProjectsState(raw[STORAGE_KEY]) : null;
       const legacyPrompts = raw[PROMPTS_KEY] !== undefined ? normalizePromptsData(raw[PROMPTS_KEY]) : null;
       const legacyFolds = isRecord(raw[RESPONSE_FOLDS_KEY]) ? raw[RESPONSE_FOLDS_KEY] : null;
+      const legacySyncMetaRaw = raw[SYNC_LOCAL_META_KEY];
+      const legacyTombstones = isRecord(legacySyncMetaRaw)
+        ? pruneAndBoundTombstones(sanitizeTombstones(legacySyncMetaRaw.tombstones), clockNow(), DRIVE_TOMBSTONES_BYTE_LIMIT)
+        : null;
+      const hasLegacyTombstones = Boolean(legacyTombstones && hasAnyTombstones(legacyTombstones));
 
       const hasLegacyData = Boolean(
         legacyProjects ||
         legacyPrompts ||
-        (legacyFolds && Object.keys(legacyFolds).length > 0)
+        (legacyFolds && Object.keys(legacyFolds).length > 0) ||
+        hasLegacyTombstones
       );
 
       if (!hasLegacyData) {
@@ -338,6 +354,14 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
       }
       if (legacyFolds && raw[targetKeys.responseFoldsKey] === undefined) {
         patch[targetKeys.responseFoldsKey] = legacyFolds;
+      }
+      // 迁入升级前未同步的本地删除 tombstone，同时保持 Drive 未连接且不迁移旧 OAuth 凭证，
+      // 防止后续复制旧 Drive 数据时复活已离线删除的项目、聊天或提示词。
+      if (hasLegacyTombstones && legacyTombstones && raw[targetKeys.syncMetaKey] === undefined) {
+        const driveAvailable = Boolean(deps.drive && deps.drive.available);
+        const migratedMeta = createDefaultLocalMeta(generateId(), driveAvailable, false);
+        migratedMeta.tombstones = legacyTombstones;
+        patch[targetKeys.syncMetaKey] = migratedMeta;
       }
 
       await deps.local.set(patch);

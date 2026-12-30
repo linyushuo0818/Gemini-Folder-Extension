@@ -5,6 +5,8 @@ import { BackgroundRequest, BackgroundResponse, StoredState } from './types';
 import { runtimeSendMessage } from './webext';
 
 const BACKUP_VERSION = 1;
+const BACKUP_ACCOUNT_CHANGED_ERROR = 'Google account changed. Backup cancelled.';
+const RESTORE_ACCOUNT_CHANGED_ERROR = 'Google account changed. Restore cancelled.';
 
 export interface BackupData {
   version: number;
@@ -16,6 +18,7 @@ export interface BackupData {
 export interface BackupTransportOptions {
   detectedEmail?: string;
   sendMessage?: (message: BackgroundRequest) => Promise<BackgroundResponse>;
+  isStillValid?: () => boolean;
 }
 
 function buildFilename(): string {
@@ -37,11 +40,17 @@ export function validateBackup(raw: unknown): { projects?: StoredState; prompts?
 }
 
 export async function fetchBackupPayload(options: BackupTransportOptions = {}): Promise<BackupData> {
+  if (options.isStillValid && !options.isStillValid()) {
+    throw new Error(BACKUP_ACCOUNT_CHANGED_ERROR);
+  }
   const send = options.sendMessage ?? ((message: BackgroundRequest) => runtimeSendMessage<BackgroundResponse>(message));
   const response = await send({
     type: 'exportBackupSnapshot',
     ...(options.detectedEmail ? { detectedEmail: options.detectedEmail } : {})
   });
+  if (options.isStillValid && !options.isStillValid()) {
+    throw new Error(BACKUP_ACCOUNT_CHANGED_ERROR);
+  }
   if (!response?.ok || !response.backupSnapshot) {
     throw new Error(response && !response.ok ? response.error : 'Could not export backup data.');
   }
@@ -55,6 +64,9 @@ export async function fetchBackupPayload(options: BackupTransportOptions = {}): 
 
 export async function exportAllData(options: BackupTransportOptions = {}): Promise<void> {
   const payload = await fetchBackupPayload(options);
+  if (options.isStillValid && !options.isStillValid()) {
+    throw new Error(BACKUP_ACCOUNT_CHANGED_ERROR);
+  }
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -71,8 +83,18 @@ export async function importData(
   file: File,
   options: BackupTransportOptions = {}
 ): Promise<{ success: boolean; message: string }> {
+  if (options.isStillValid && !options.isStillValid()) {
+    return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
+  }
   try {
-    const data: unknown = JSON.parse(await file.text());
+    const rawText = await file.text();
+    if (options.isStillValid && !options.isStillValid()) {
+      return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
+    }
+    const data: unknown = JSON.parse(rawText);
+    if (options.isStillValid && !options.isStillValid()) {
+      return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
+    }
     const send = options.sendMessage ?? ((message: BackgroundRequest) => runtimeSendMessage<BackgroundResponse>(message));
     const response = await send({
       type: 'restoreBackup',
@@ -97,6 +119,10 @@ export function triggerImport(
   input.onchange = async () => {
     const file = input.files?.[0];
     if (!file) return;
+    if (options.isStillValid && !options.isStillValid()) {
+      onComplete?.({ success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR });
+      return;
+    }
     const result = await importData(file, options);
     onComplete?.(result);
   };

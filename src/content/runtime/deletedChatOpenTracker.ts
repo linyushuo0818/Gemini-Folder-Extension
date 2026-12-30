@@ -1,3 +1,4 @@
+import { getGeminiAccountRouteIndex } from '../../shared/accountScope';
 import { isRecord, isSafeId } from '../../shared/storage';
 import type { RuntimeState } from '../../shared/types';
 import { findDeletedChatAlert } from '../dom/deletedChatAlert';
@@ -34,6 +35,11 @@ export interface DeletedChatOpenTracker {
   syncFromUrl(previousUrl: string, nextUrl: string): void;
   reconcileAfterRender(): void;
   dispose(): void;
+}
+
+function normalizeStoredSlotToRouteIndex(slot: string | null): string {
+  if (!slot) return '0';
+  return getGeminiAccountRouteIndex(slot);
 }
 
 export function createDeletedChatOpenTracker(deps: DeletedChatOpenTrackerDeps): DeletedChatOpenTracker {
@@ -113,8 +119,8 @@ export function createDeletedChatOpenTracker(deps: DeletedChatOpenTrackerDeps): 
       clear();
       return null;
     }
-    const currentSlot = extractUserSlot(win.location.href, win.location.origin);
-    if (pending.userSlot !== currentSlot) {
+    const currentRouteIndex = getGeminiAccountRouteIndex(win.location.href);
+    if (normalizeStoredSlotToRouteIndex(pending.userSlot) !== currentRouteIndex) {
       clear();
       return null;
     }
@@ -160,7 +166,7 @@ export function createDeletedChatOpenTracker(deps: DeletedChatOpenTrackerDeps): 
   function syncFromUrl(previousUrl: string, nextUrl: string) {
     if (
       previousUrl !== nextUrl &&
-      extractUserSlot(previousUrl, win.location.origin) !== extractUserSlot(nextUrl, win.location.origin)
+      getGeminiAccountRouteIndex(previousUrl) !== getGeminiAccountRouteIndex(nextUrl)
     ) {
       clear();
       return;

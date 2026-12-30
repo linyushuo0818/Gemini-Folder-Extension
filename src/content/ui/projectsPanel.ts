@@ -205,6 +205,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   let currentState: RuntimeState | null = null;
   let currentSyncStatus: CloudSyncStatus = syncActions.getSyncStatus?.() ?? createDefaultSyncStatus();
   let currentAccountState: AccountUiState | undefined = accountActions?.getAccountState?.();
+  let accountGeneration = 0;
   let dragExpandTimer: number | null = null;
   let dragExpandProjectId: string | null = null;
 
@@ -303,8 +304,11 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       ? `resolved:${next.scopeKey}`
       : `${next.status}:${next.status === 'unavailable' ? next.canReload : ''}`;
     currentAccountState = next;
-    if (prevKey !== nextKey && next.status !== 'resolved') {
-      closeAllOverlays();
+    if (prevKey !== nextKey) {
+      accountGeneration += 1;
+      if (next.status !== 'resolved') {
+        closeAllOverlays();
+      }
     }
     if (currentState) {
       render(currentState);
@@ -388,7 +392,10 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       }
     } catch (error) {
       console.error('[Gemini Projects] Backup failed', error);
-      showToast('Backup failed. Please try again.');
+      const message = error instanceof Error && /account changed/i.test(error.message)
+        ? error.message
+        : 'Backup failed. Please try again.';
+      showToast(message);
     }
   }
 
@@ -425,13 +432,17 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
       },
       onSyncNow: async () => {
+        const gen = accountGeneration;
         const next = await syncActions.onSyncNow();
+        if (gen !== accountGeneration) return;
         setSyncStatus(next);
         showToast('Synced with Google Drive');
       },
       onConnectGoogleDrive: async () => {
+        const gen = accountGeneration;
         const wasConnected = currentSyncStatus.enabled;
         const next = await syncActions.onConnectGoogleDrive();
+        if (gen !== accountGeneration) return;
         setSyncStatus(next);
         if (next.needsLegacyDriveChoice && next.connectAttemptId && syncActions.onResolveLegacyDriveChoice) {
           const accountEmail =
@@ -446,7 +457,11 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
               panelRoot.querySelector<HTMLElement>('[data-gp-action="section-menu"]')?.focus({ preventScroll: true });
             },
             onChoose: async (action, currentAttemptId) => {
+              const choiceGen = accountGeneration;
               const res = await syncActions.onResolveLegacyDriveChoice!(accountEmail, action, currentAttemptId);
+              if (choiceGen !== accountGeneration) {
+                return { done: true };
+              }
               setSyncStatus(res.status);
               if (action === 'cancel') {
                 return { done: true };
@@ -472,7 +487,9 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         showToast(wasConnected ? 'Reconnected to Google Drive' : 'Connected to Google Drive');
       },
       onDisconnectGoogleDrive: async () => {
+        const gen = accountGeneration;
         const next = await syncActions.onDisconnectGoogleDrive();
+        if (gen !== accountGeneration) return;
         setSyncStatus(next);
         showToast('Disconnected from Google Drive');
       },

@@ -121,15 +121,22 @@ export class PromptStore {
     const reqGen = this.contextGeneration;
     const reqSeq = ++this.refreshSeq;
     const { email, scopeKey } = this.accountContext;
-    const response = await this.send({ type: 'getPrompts', detectedEmail: email });
-    // 丢弃账号切换、重复刷新或更新的 storage.onChanged 到达前的过期响应。
-    if (
+    const isStale = () =>
       this.disposed ||
       reqGen !== this.contextGeneration ||
       reqSeq !== this.refreshSeq ||
       this.accountContext.status !== 'resolved' ||
-      this.accountContext.scopeKey !== scopeKey
-    ) {
+      this.accountContext.scopeKey !== scopeKey;
+    let response: BackgroundResponse;
+    try {
+      response = await this.send({ type: 'getPrompts', detectedEmail: email });
+    } catch (error) {
+      // 丢弃账号切换、切回或更新刷新到达前的过期失败响应，避免污染当前界面。
+      if (isStale()) return;
+      throw error;
+    }
+    // 丢弃账号切换、重复刷新或更新的 storage.onChanged 到达前的过期响应。
+    if (isStale()) {
       return;
     }
     if (response.prompts) {

@@ -5,7 +5,6 @@ import { getConversationId } from '../dom/anchors';
 import {
   evaluatePendingNewChatTransition,
   extractAppConversationId,
-  extractUserSlot,
   findNativeNewChatButton,
   isBlankNewChatUrl,
   isNativeNewChatButtonElement,
@@ -153,13 +152,11 @@ export function createNewChatCoordinator(deps: NewChatCoordinatorDeps): NewChatC
     const nextId = getConversationId(nextUrl);
     const strictAppId = extractAppConversationId(nextUrl, win.location.origin);
     const activeChanged = nextId !== previousActiveId;
+    // 统一按规范化槽位比较（/app 与 /u/0/app 等价，均对应槽位 '0'），等价跳转不清空挂起意图。
     const routeSlotChanged =
       previousUrl !== nextUrl &&
       getGeminiAccountRouteIndex(previousUrl) !== getGeminiAccountRouteIndex(nextUrl);
-    const userSlotChanged =
-      routeSlotChanged ||
-      (previousUrl !== nextUrl &&
-        extractUserSlot(previousUrl, win.location.origin) !== extractUserSlot(nextUrl, win.location.origin));
+    const userSlotChanged = routeSlotChanged;
     let clearedUnread = false;
     if (userSlotChanged) {
       deps.clearUnreadTracking();
