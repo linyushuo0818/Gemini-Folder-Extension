@@ -703,9 +703,11 @@ export class GoogleDriveSyncClient {
 
   public async updateSyncFile(
     fileId: string,
-    jsonBody: string
+    jsonBody: string,
+    options: { retryable?: boolean } = {}
   ): Promise<{ notFound: true } | { notFound: false; modifiedTime?: string; version?: string; headRevisionId?: string }> {
     const url = `${DRIVE_UPLOAD_API}/${encodeURIComponent(fileId)}?uploadType=media&fields=id,modifiedTime,version,headRevisionId`;
+    // 变更类 PATCH 请求默认禁止传输层 503/网络盲重试，避免用旧快照覆盖另一设备并发写入。
     const response = await this.authorizedFetch(
       url,
       {
@@ -715,7 +717,7 @@ export class GoogleDriveSyncClient {
         },
         body: jsonBody
       },
-      { timeoutMs: this.uploadTimeoutMs, retryable: true }
+      { timeoutMs: this.uploadTimeoutMs, retryable: options.retryable ?? false }
     );
     if (response.status === 404) {
       return { notFound: true };
@@ -741,12 +743,13 @@ export class GoogleDriveSyncClient {
     return { notFound: false, modifiedTime, version, ...(headRevisionId ? { headRevisionId } : {}) };
   }
 
-  public async deleteFile(fileId: string): Promise<void> {
+  public async deleteFile(fileId: string, options: { retryable?: boolean } = {}): Promise<void> {
     const url = `${DRIVE_FILES_API}/${encodeURIComponent(fileId)}`;
+    // 变更类 DELETE 请求默认禁止传输层盲重试，避免在并发更新后误删副本。
     const response = await this.authorizedFetch(
       url,
       { method: 'DELETE' },
-      { timeoutMs: this.requestTimeoutMs, retryable: true }
+      { timeoutMs: this.requestTimeoutMs, retryable: options.retryable ?? false }
     );
     if (response.status === 404 || response.status === 204 || response.ok) {
       return;

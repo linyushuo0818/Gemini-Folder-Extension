@@ -29,6 +29,7 @@ import {
 } from '../shared/sync';
 import {
   DRIVE_SESSION_EXPIRED_MESSAGE,
+  DriveApiError,
   DriveAuthError,
   DriveFileMeta,
   driveFileMetaMatches,
@@ -763,22 +764,41 @@ export class CloudSyncManager {
           };
         }
 
-        // 已启用状态下重新连接（例如 auth_expired 恢复）直接恢复同步。
+        // 已启用状态下重新连接（例如 auth_expired 恢复）透传 attemptId 校验并恢复同步。
         if (meta.enabled) {
           this.pendingConnectAttempt = null;
-          await this.hooks.runSerialized(async () => {
-            const latest = await this.ensureMetaLoaded();
-            const nextMeta: SyncLocalMeta = {
-              ...latest,
-              status: this.buildStatus(latest, 'syncing', {
-                bytesUsed: latest.status.bytesUsed
-              })
-            };
-            await this.persistMeta(nextMeta);
-            this.syncGeneration += 1;
-            this.consecutiveErrorCount = 0;
-          });
-          return await this.reconcileWithDrive('connect');
+          this.activeOAuthAttemptId = attemptId;
+          try {
+            const reconnectState = await this.hooks.runSerialized(async () => {
+              const latest = await this.ensureMetaLoaded();
+              if (this.isConnectAttemptCancelled(attemptId)) {
+                return { cancelled: true as const, status: { ...latest.status } };
+              }
+              const nextMeta: SyncLocalMeta = {
+                ...latest,
+                status: this.buildStatus(latest, 'syncing', {
+                  bytesUsed: latest.status.bytesUsed
+                })
+              };
+              await this.persistMeta(nextMeta);
+              this.syncGeneration += 1;
+              this.consecutiveErrorCount = 0;
+              return { cancelled: false as const, status: { ...nextMeta.status } };
+            });
+            if (reconnectState.cancelled || this.isConnectAttemptCancelled(attemptId)) {
+              return {
+                ok: false,
+                error: 'Google Drive sign-in was cancelled.',
+                status: reconnectState.status,
+                staleAttempt: true
+              };
+            }
+            return await this.reconcileWithDrive('connect', attemptId);
+          } finally {
+            if (this.activeOAuthAttemptId === attemptId) {
+              this.activeOAuthAttemptId = null;
+            }
+          }
         }
 
         // 新连接尝试取代任何旧的待确认尝试。
@@ -876,16 +896,14 @@ export class CloudSyncManager {
     const failConnect = async (error: unknown): Promise<SyncActionResult> => {
       const classified = classifyDriveError(error);
       const latestMeta = await this.hooks.runSerialized(() => this.ensureMetaLoaded());
-      if (!preserveLegacyChoice && this.pendingConnectAttempt?.attemptId === attemptId) {
-        this.pendingConnectAttempt = null;
-      }
+      // 仅在 persistMeta 成功落盘、明确取消或被新尝试覆盖时才清除 pendingConnectAttempt，写盘或网络失败保留可重试态。
       return this.finishReconcile({
         ok: false,
         error: classified.message,
         status: { ...latestMeta.status },
-        ...(preserveLegacyChoice && this.isConnectAttemptActive(attemptId)
+        ...(this.isConnectAttemptActive(attemptId)
           ? {
-              needsLegacyDriveChoice: true,
+              ...(preserveLegacyChoice ? { needsLegacyDriveChoice: true } : {}),
               connectAttemptId: attemptId,
               accountEmail: drive.getExpectedAccountEmail()
             }
@@ -969,6 +987,9 @@ export class CloudSyncManager {
             return { kind: 'stale' as const, status: { ...meta.status } };
           }
           const localData = await this.hooks.readRawLocalSnapshot();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return { kind: 'stale' as const, status: { ...meta.status } };
+          }
           const now = this.clockNow();
           const beforeLocalSnapshot = extractSyncSnapshot(
             localData.state,
@@ -1037,12 +1058,18 @@ export class CloudSyncManager {
             validRemoteEnvelopes.length === 1 &&
             mergedHash === validRemoteEnvelopes[0].hash
           ) {
+            if (!this.isConnectAttemptActive(attemptId)) {
+              return { kind: 'stale' as const, status: { ...meta.status } };
+            }
             await this.applyMergedRemoteDataIfNeeded(localData, {
               state: currentState,
               prompts: currentPrompts,
               stateChanged: anyStateChanged,
               promptsChanged: anyPromptsChanged
             });
+            if (!this.isConnectAttemptActive(attemptId)) {
+              return { kind: 'stale' as const, status: { ...meta.status } };
+            }
             const nextMeta: SyncLocalMeta = {
               ...meta,
               enabled: true,
@@ -1120,7 +1147,18 @@ export class CloudSyncManager {
             throw new Error('Google Drive sync file changed concurrently. Please try again.');
           }
 
-          const patched = await this.updateOrCreateDriveFile(accountFiles[0].id, prepared.upload.json);
+          let patched: DriveFileMeta;
+          try {
+            patched = await this.updateOrCreateDriveFile(accountFiles[0].id, prepared.upload.json);
+          } catch (error) {
+            const isTransientMutationError =
+              error instanceof DriveApiError && (error.status === 429 || error.status >= 500);
+            if (isTransientMutationError && conflictAttempt + 1 < MAX_CONNECT_CONFLICT_RETRIES) {
+              // 变更请求遇到 503/5xx/429 时不盲重发旧体，回到冲突循环重读最新版本合并后再写。
+              continue;
+            }
+            throw error;
+          }
           finalFile = patched;
 
           // 清理多余副本前逐个复核版本：仅当副本版本仍与已读取版本一致时才删除，避免误删并发更新。
@@ -1156,6 +1194,9 @@ export class CloudSyncManager {
           }
 
           const latestLocal = await this.hooks.readRawLocalSnapshot();
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return { kind: 'stale' as const, status: { ...meta.status } };
+          }
           const commitNow = this.clockNow();
           const latestLocalHash = computeSnapshotHash(
             extractSyncSnapshot(
@@ -1209,6 +1250,9 @@ export class CloudSyncManager {
               bytesUsed: utf8ByteLength(prepared.upload.json)
             })
           };
+          if (!this.isConnectAttemptActive(attemptId)) {
+            return { kind: 'stale' as const, status: { ...meta.status } };
+          }
           // 必须先成功写入 chrome.storage.local，再切内存态与清除待确认尝试，写盘失败时保留可重试态。
           await this.persistMeta(nextMeta);
           this.syncGeneration += 1;
@@ -1294,8 +1338,26 @@ export class CloudSyncManager {
     return result;
   }
 
-  private isSyncStale(generation: number): boolean {
-    return this.disposed || generation !== this.syncGeneration || !this.localMeta?.enabled;
+  private isSyncStale(generation: number, connectAttemptId?: string): boolean {
+    return (
+      this.disposed ||
+      generation !== this.syncGeneration ||
+      !this.localMeta?.enabled ||
+      Boolean(connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId))
+    );
+  }
+
+  private async buildStaleSyncResult(connectAttemptId?: string): Promise<SyncActionResult> {
+    const status = await this.getStatus();
+    if (connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId)) {
+      return {
+        ok: false,
+        error: 'Google Drive sign-in was cancelled.',
+        status,
+        staleAttempt: true
+      };
+    }
+    return { ok: true, status };
   }
 
   private buildEnvelopeUpload(
@@ -1327,11 +1389,22 @@ export class CloudSyncManager {
   private commitUploadedFileMeta(
     generation: number,
     file: { id: string; modifiedTime?: string; version?: string },
-    prepared: { json: string; nextRev: number; hash: string; now: number }
+    prepared: { json: string; nextRev: number; hash: string; now: number },
+    connectAttemptId?: string
   ): Promise<SyncActionResult> {
     return this.hooks.runSerialized(async () => {
       const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { ok: true, status: { ...meta.status } };
+      if (this.isSyncStale(generation, connectAttemptId)) {
+        if (connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId)) {
+          return {
+            ok: false,
+            error: 'Google Drive sign-in was cancelled.',
+            status: { ...meta.status },
+            staleAttempt: true
+          };
+        }
+        return { ok: true, status: { ...meta.status } };
+      }
       meta.driveFileId = file.id;
       meta.driveLastModifiedTime = file.modifiedTime;
       meta.driveLastVersion = file.version;
@@ -1372,12 +1445,20 @@ export class CloudSyncManager {
   private recordSyncErrorStatus(
     generation: number,
     reason: string,
-    state: 'auth_expired' | 'error' = 'error'
+    state: 'auth_expired' | 'error' = 'error',
+    connectAttemptId?: string
   ): Promise<SyncActionResult> {
     return this.hooks.runSerialized(async () => {
       const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) {
-        return { ok: false, error: reason, status: { ...meta.status } };
+      if (this.isSyncStale(generation, connectAttemptId)) {
+        return {
+          ok: false,
+          error: connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId)
+            ? 'Google Drive sign-in was cancelled.'
+            : reason,
+          status: { ...meta.status },
+          ...(connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId) ? { staleAttempt: true } : {})
+        };
       }
       meta.status = this.buildStatus(meta, state, {
         lastError: reason,
@@ -1407,13 +1488,17 @@ export class CloudSyncManager {
   }
 
   private async reconcileWithDrive(
-    mode: 'init' | 'connect' | 'manual' | 'stale' | 'push'
+    mode: 'init' | 'connect' | 'manual' | 'stale' | 'push',
+    connectAttemptId?: string
   ): Promise<SyncActionResult> {
     const generation = this.syncGeneration;
     const preflight = await this.hooks.runSerialized(async () => {
       const meta = await this.ensureMetaLoaded();
+      if (connectAttemptId && this.isConnectAttemptCancelled(connectAttemptId)) {
+        return { active: false as const, cancelled: true as const, status: { ...meta.status } };
+      }
       if (!meta.enabled || !this.available || this.disposed) {
-        return { active: false as const, status: { ...meta.status } };
+        return { active: false as const, cancelled: false as const, status: { ...meta.status } };
       }
       this.lastDriveAttemptAt = this.clockNow();
       if (mode === 'manual') {
@@ -1422,10 +1507,19 @@ export class CloudSyncManager {
       }
       return {
         active: true as const,
+        cancelled: false as const,
         driveFileId: meta.driveFileId
       };
     });
 
+    if (preflight.cancelled) {
+      return {
+        ok: false,
+        error: 'Google Drive sign-in was cancelled.',
+        status: preflight.status,
+        staleAttempt: true
+      };
+    }
     if (!preflight.active) {
       return { ok: false, error: 'Google Drive sync is not active.', status: preflight.status };
     }
@@ -1438,19 +1532,24 @@ export class CloudSyncManager {
       }
 
       const files = await this.drive!.listSyncFiles();
-      if (this.isSyncStale(generation)) {
-        return { ok: true, status: await this.getStatus() };
+      if (this.isSyncStale(generation, connectAttemptId)) {
+        return await this.buildStaleSyncResult(connectAttemptId);
       }
 
       if (files.length === 0) {
         const prepared = await this.hooks.runSerialized(async () => {
           const meta = await this.ensureMetaLoaded();
-          if (this.isSyncStale(generation)) return { kind: 'aborted' as const, status: { ...meta.status } };
+          if (this.isSyncStale(generation, connectAttemptId)) {
+            return { kind: 'aborted' as const, status: { ...meta.status } };
+          }
           meta.driveFileId = undefined;
           meta.driveLastModifiedTime = undefined;
           meta.driveLastVersion = undefined;
 
           const localData = await this.hooks.readRawLocalSnapshot();
+          if (this.isSyncStale(generation, connectAttemptId)) {
+            return { kind: 'aborted' as const, status: { ...meta.status } };
+          }
           const now = this.clockNow();
           if (mode === 'init' && !localData.hasLocalProjects && !localData.hasLocalPrompts) {
             if (meta.status.state !== 'synced') {
@@ -1470,12 +1569,18 @@ export class CloudSyncManager {
           return this.buildEnvelopeUpload(meta, snapshot, meta.lastSyncedRev, now);
         });
 
+        if (prepared.kind === 'aborted') {
+          return await this.buildStaleSyncResult(connectAttemptId);
+        }
         if (prepared.kind !== 'upload') {
           return this.finishReconcile({ ok: true, status: prepared.status });
         }
+        if (this.isSyncStale(generation, connectAttemptId)) {
+          return await this.buildStaleSyncResult(connectAttemptId);
+        }
 
         const created = await this.drive!.createSyncFile(prepared.json);
-        return this.finishReconcile(await this.commitUploadedFileMeta(generation, created, prepared));
+        return this.finishReconcile(await this.commitUploadedFileMeta(generation, created, prepared, connectAttemptId));
       }
 
       // 焦点轻量检查：若单文件 modifiedTime 与 version 均未变且本地快照哈希与上次一致，跳过下载。
@@ -1521,15 +1626,15 @@ export class CloudSyncManager {
       }
 
       if (files.length === 1) {
-        return this.finishReconcile(await this.reconcileSingleDriveFile(files[0], generation));
+        return this.finishReconcile(await this.reconcileSingleDriveFile(files[0], generation, connectAttemptId));
       }
 
       // 并发冷启动产生多份同名同步文件时，合并全部有效副本到最旧主文件并清理多余副本。
-      return this.finishReconcile(await this.healDuplicateDriveFiles(files, generation));
+      return this.finishReconcile(await this.healDuplicateDriveFiles(files, generation, connectAttemptId));
     } catch (error) {
       const classified = classifyDriveError(error);
       return this.finishReconcile(
-        await this.recordSyncErrorStatus(generation, classified.message, classified.state)
+        await this.recordSyncErrorStatus(generation, classified.message, classified.state, connectAttemptId)
       );
     }
   }
@@ -1632,17 +1737,19 @@ export class CloudSyncManager {
 
   private async reconcileSingleDriveFile(
     primary: DriveFileMeta,
-    generation: number
+    generation: number,
+    connectAttemptId?: string
   ): Promise<SyncActionResult> {
     const readRes = await this.drive!.readSyncFile(primary.id);
-    if (this.isSyncStale(generation)) {
-      return { ok: true, status: await this.getStatus() };
+    if (this.isSyncStale(generation, connectAttemptId)) {
+      return await this.buildStaleSyncResult(connectAttemptId);
     }
     if (readRes.kind === 'not_found') {
       const prepared = await this.hooks.runSerialized(async () => {
         const meta = await this.ensureMetaLoaded();
-        if (this.isSyncStale(generation)) return { kind: 'done' as const, status: { ...meta.status } };
+        if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'done' as const, status: { ...meta.status } };
         const localData = await this.hooks.readRawLocalSnapshot();
+        if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'done' as const, status: { ...meta.status } };
         const now = this.clockNow();
         const snapshot = extractSyncSnapshot(
           localData.state,
@@ -1653,25 +1760,27 @@ export class CloudSyncManager {
         );
         return this.buildEnvelopeUpload(meta, snapshot, meta.lastSyncedRev, now);
       });
-      if (prepared.kind === 'done') return { ok: true, status: prepared.status };
+      if (prepared.kind === 'done') return await this.buildStaleSyncResult(connectAttemptId);
+      if (this.isSyncStale(generation, connectAttemptId)) return await this.buildStaleSyncResult(connectAttemptId);
       const created = await this.drive!.createSyncFile(prepared.json);
-      return this.commitUploadedFileMeta(generation, created, prepared);
+      return this.commitUploadedFileMeta(generation, created, prepared, connectAttemptId);
     }
 
     if (readRes.kind === 'corrupt') {
-      return this.recordSyncErrorStatus(generation, readRes.reason);
+      return this.recordSyncErrorStatus(generation, readRes.reason, 'error', connectAttemptId);
     }
 
     const parsed = parseDriveSyncEnvelope(readRes.content);
     if (parsed.kind === 'invalid') {
-      return this.recordSyncErrorStatus(generation, parsed.reason);
+      return this.recordSyncErrorStatus(generation, parsed.reason, 'error', connectAttemptId);
     }
 
     const remoteEnv = parsed.envelope;
     const prepared = await this.hooks.runSerialized(async () => {
       const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       const localData = await this.hooks.readRawLocalSnapshot();
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       const now = this.clockNow();
 
       const merged = mergeSyncData(
@@ -1694,6 +1803,7 @@ export class CloudSyncManager {
       const hash = computeSnapshotHash(mergedSnapshot);
 
       if (hash === remoteEnv.hash) {
+        if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
         meta.driveFileId = primary.id;
         meta.driveLastModifiedTime = primary.modifiedTime;
         meta.driveLastVersion = primary.version;
@@ -1709,6 +1819,7 @@ export class CloudSyncManager {
         return { kind: 'done' as const, result: { ok: true, status: { ...meta.status } } };
       }
 
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       meta.tombstones = mergedSnapshot.tombstones;
       await this.persistMeta(meta);
 
@@ -1721,23 +1832,30 @@ export class CloudSyncManager {
       );
     });
 
+    if (prepared.kind === 'stale') {
+      return await this.buildStaleSyncResult(connectAttemptId);
+    }
     if (prepared.kind === 'done') {
       return prepared.result;
     }
+    if (this.isSyncStale(generation, connectAttemptId)) {
+      return await this.buildStaleSyncResult(connectAttemptId);
+    }
 
     const finalFile = await this.updateOrCreateDriveFile(primary.id, prepared.json);
-    return this.commitUploadedFileMeta(generation, finalFile, prepared);
+    return this.commitUploadedFileMeta(generation, finalFile, prepared, connectAttemptId);
   }
 
   private async healDuplicateDriveFiles(
     files: DriveFileMeta[],
-    generation: number
+    generation: number,
+    connectAttemptId?: string
   ): Promise<SyncActionResult> {
     const primary = files[0];
     const duplicates = files.slice(1);
     const readResults = await Promise.all(files.map((file) => this.drive!.readSyncFile(file.id)));
-    if (this.isSyncStale(generation)) {
-      return { ok: true, status: await this.getStatus() };
+    if (this.isSyncStale(generation, connectAttemptId)) {
+      return await this.buildStaleSyncResult(connectAttemptId);
     }
 
     const validEnvelopes: DriveSyncEnvelopeV1[] = [];
@@ -1750,13 +1868,14 @@ export class CloudSyncManager {
     }
 
     if (validEnvelopes.length === 0) {
-      return this.recordSyncErrorStatus(generation, 'Google Drive sync files are corrupted.');
+      return this.recordSyncErrorStatus(generation, 'Google Drive sync files are corrupted.', 'error', connectAttemptId);
     }
 
     const prepared = await this.hooks.runSerialized(async () => {
       const meta = await this.ensureMetaLoaded();
-      if (this.isSyncStale(generation)) return { kind: 'done' as const, status: { ...meta.status } };
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       const localData = await this.hooks.readRawLocalSnapshot();
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       const now = this.clockNow();
 
       let currentState = localData.state;
@@ -1797,6 +1916,7 @@ export class CloudSyncManager {
         now,
         DRIVE_TOMBSTONES_BYTE_LIMIT
       );
+      if (this.isSyncStale(generation, connectAttemptId)) return { kind: 'stale' as const };
       meta.tombstones = mergedSnapshot.tombstones;
       await this.persistMeta(meta);
 
@@ -1808,13 +1928,19 @@ export class CloudSyncManager {
       );
     });
 
-    if (prepared.kind === 'done') {
-      return { ok: true, status: prepared.status };
+    if (prepared.kind === 'stale') {
+      return await this.buildStaleSyncResult(connectAttemptId);
+    }
+    if (this.isSyncStale(generation, connectAttemptId)) {
+      return await this.buildStaleSyncResult(connectAttemptId);
     }
 
     const finalFile = await this.updateOrCreateDriveFile(primary.id, prepared.json);
 
     for (const duplicate of duplicates) {
+      if (this.isSyncStale(generation, connectAttemptId)) {
+        return await this.buildStaleSyncResult(connectAttemptId);
+      }
       try {
         await this.drive!.deleteFile(duplicate.id);
       } catch {
@@ -1822,7 +1948,7 @@ export class CloudSyncManager {
       }
     }
 
-    return this.commitUploadedFileMeta(generation, finalFile, prepared);
+    return this.commitUploadedFileMeta(generation, finalFile, prepared, connectAttemptId);
   }
 
   public dispose(): void {

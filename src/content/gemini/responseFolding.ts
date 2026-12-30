@@ -108,6 +108,8 @@ interface RuntimeState {
   pendingDeletes: Set<string>;
   inFlightAdds: Set<string>;
   inFlightDeletes: Set<string>;
+  opSeq: number;
+  keyOpSeq: Map<string, number>;
   persistTails: Map<string, Promise<void>>;
   pendingRoots: Set<HTMLElement> | null;
   observedRoots: Set<HTMLElement>;
@@ -142,6 +144,8 @@ const runtime: RuntimeState = {
   pendingDeletes: new Set<string>(),
   inFlightAdds: new Set<string>(),
   inFlightDeletes: new Set<string>(),
+  opSeq: 0,
+  keyOpSeq: new Map<string, number>(),
   persistTails: new Map<string, Promise<void>>(),
   pendingRoots: null,
   observedRoots: new Set<HTMLElement>(),
@@ -254,6 +258,7 @@ export function setResponseFoldingAccountContext(next: ResponseFoldingAccountCon
       runtime.pendingDeletes.clear();
       runtime.inFlightAdds.clear();
       runtime.inFlightDeletes.clear();
+      runtime.keyOpSeq.clear();
       runtime.pendingDeltaScopeKey = null;
       if (runtime.active) scheduleScan(0);
     }
@@ -273,6 +278,7 @@ export function setResponseFoldingAccountContext(next: ResponseFoldingAccountCon
     runtime.pendingDeletes.clear();
     runtime.inFlightAdds.clear();
     runtime.inFlightDeletes.clear();
+    runtime.keyOpSeq.clear();
     runtime.pendingDeltaScopeKey = next.scopeKey;
     runtime.foldState.clear();
   }
@@ -312,6 +318,8 @@ export function disposeGeminiResponseFolding(): void {
   runtime.pendingDeletes.clear();
   runtime.inFlightAdds.clear();
   runtime.inFlightDeletes.clear();
+  runtime.opSeq = 0;
+  runtime.keyOpSeq.clear();
   runtime.persistTails.clear();
   runtime.idKeyByRoot.clear();
   runtime.initialized = false;
@@ -699,6 +707,7 @@ function bindToggleControl(control: HTMLButtonElement, root: HTMLElement): void 
       const wasFocused = document.activeElement === control;
       const nextCollapsed = !content.classList.contains(COLLAPSED_CLASS);
       const beforeTop = nextCollapsed ? root.getBoundingClientRect().top : 0;
+      runtime.keyOpSeq.set(key, ++runtime.opSeq);
       if (nextCollapsed) {
         rememberFoldedKey(key);
         runtime.pendingDeletes.delete(key);
@@ -1029,6 +1038,13 @@ function flushPendingPersist(): void {
   const batchAdds = Array.from(runtime.pendingAdds);
   const batchDeletes = Array.from(runtime.pendingDeletes);
   if (!batchAdds.length && !batchDeletes.length) return;
+  const batchKeySeq = new Map<string, number>();
+  for (const key of batchAdds) {
+    batchKeySeq.set(key, runtime.keyOpSeq.get(key) ?? 0);
+  }
+  for (const key of batchDeletes) {
+    batchKeySeq.set(key, runtime.keyOpSeq.get(key) ?? 0);
+  }
   runtime.pendingAdds.clear();
   runtime.pendingDeletes.clear();
 
@@ -1042,10 +1058,21 @@ function flushPendingPersist(): void {
   const restoreBatchIfSameScope = () => {
     if (targetScopeGen !== runtime.scopeGeneration) return;
     for (const key of batchAdds) {
-      if (!runtime.pendingDeletes.has(key)) runtime.pendingAdds.add(key);
+      const latestSeq = runtime.keyOpSeq.get(key) ?? 0;
+      const snappedSeq = batchKeySeq.get(key) ?? 0;
+      // 若该回复已有更新的用户操作或相反待写意图，跳过旧失败批次的回填。
+      if (latestSeq > snappedSeq || runtime.pendingDeletes.has(key) || !runtime.foldState.has(key)) {
+        continue;
+      }
+      runtime.pendingAdds.add(key);
     }
     for (const key of batchDeletes) {
-      if (!runtime.pendingAdds.has(key)) runtime.pendingDeletes.add(key);
+      const latestSeq = runtime.keyOpSeq.get(key) ?? 0;
+      const snappedSeq = batchKeySeq.get(key) ?? 0;
+      if (latestSeq > snappedSeq || runtime.pendingAdds.has(key) || runtime.foldState.has(key)) {
+        continue;
+      }
+      runtime.pendingDeletes.add(key);
     }
   };
 

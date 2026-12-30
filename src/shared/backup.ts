@@ -82,10 +82,11 @@ export async function exportAllData(options: BackupTransportOptions = {}): Promi
 export async function importData(
   file: File,
   options: BackupTransportOptions = {}
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; stale?: boolean }> {
   if (options.isStillValid && !options.isStillValid()) {
     return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
   }
+  let restoreSent = false;
   try {
     const rawText = await file.text();
     if (options.isStillValid && !options.isStillValid()) {
@@ -96,15 +97,24 @@ export async function importData(
       return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
     }
     const send = options.sendMessage ?? ((message: BackgroundRequest) => runtimeSendMessage<BackgroundResponse>(message));
+    restoreSent = true;
     const response = await send({
       type: 'restoreBackup',
       data,
       ...(options.detectedEmail ? { detectedEmail: options.detectedEmail } : {})
     });
+    if (options.isStillValid && !options.isStillValid()) {
+      return { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR, stale: true };
+    }
     return response.ok
       ? { success: true, message: response.warning || 'Restore completed.' }
       : { success: false, message: response.error };
   } catch {
+    if (options.isStillValid && !options.isStillValid()) {
+      return restoreSent
+        ? { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR, stale: true }
+        : { success: false, message: RESTORE_ACCOUNT_CHANGED_ERROR };
+    }
     return { success: false, message: 'Could not restore the backup. Please check the file and try again.' };
   }
 }
@@ -124,6 +134,8 @@ export function triggerImport(
       return;
     }
     const result = await importData(file, options);
+    // restoreBackup 异步返回成功或失败时若已切号，丢弃迟到的 UI 提示以免污染新账号界面。
+    if (result.stale) return;
     onComplete?.(result);
   };
   input.click();

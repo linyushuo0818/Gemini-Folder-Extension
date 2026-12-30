@@ -16,7 +16,7 @@ import {
   isValidAccountScopeId,
   LEGACY_MIGRATION_STATE_KEY
 } from '../src/shared/accountScope';
-import { exportAllData, fetchBackupPayload, importData } from '../src/shared/backup';
+import { exportAllData, fetchBackupPayload, importData, triggerImport } from '../src/shared/backup';
 import { PROMPTS_KEY } from '../src/shared/prompts';
 import { RESPONSE_FOLDS_KEY } from '../src/shared/responseFolding';
 import { CURRENT_SCHEMA_VERSION, STORAGE_KEY } from '../src/shared/storage';
@@ -50,6 +50,7 @@ class InMemoryStorageArea implements StorageAreaLike {
   readonly data: Record<string, unknown> = {};
   readonly listeners = new Set<(changes: Record<string, chrome.storage.StorageChange>, area: string) => void>();
   failNextSetMatcher: ((items: Record<string, unknown>) => Error | null) | null = null;
+  onBeforeGet: ((keys?: string | string[] | Record<string, unknown> | null) => Promise<void> | void) | null = null;
 
   readonly onChanged: StorageChangedEventLike = {
     addListener: (cb) => {
@@ -61,6 +62,9 @@ class InMemoryStorageArea implements StorageAreaLike {
   };
 
   async get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>> {
+    if (this.onBeforeGet) {
+      await this.onBeforeGet(keys);
+    }
     if (keys === undefined || keys === null) return cloneJson(this.data);
     if (typeof keys === 'string') {
       return Object.hasOwn(this.data, keys) ? { [keys]: cloneJson(this.data[keys]) } : {};
@@ -1662,7 +1666,10 @@ test('14. P1-5 regression: Failing to persist SyncLocalMeta keeps in-memory enab
     const syncMetaKey = getScopeKeySet(aliceScope).syncMetaKey;
 
     local.failNextSetMatcher = (items) =>
-      Object.hasOwn(items, syncMetaKey) ? new Error('QuotaExceededError') : null;
+      Object.hasOwn(items, syncMetaKey) &&
+      Boolean((items[syncMetaKey] as { enabled?: boolean } | undefined)?.enabled)
+        ? new Error('QuotaExceededError')
+        : null;
 
     const failed = await service.handleMessage({
       type: 'connectGoogleDrive',
@@ -1722,7 +1729,10 @@ test('14. P1-5 regression: Failing to persist SyncLocalMeta keeps in-memory enab
     const syncMetaKey = getScopeKeySet(aliceScope).syncMetaKey;
 
     local.failNextSetMatcher = (items) =>
-      Object.hasOwn(items, syncMetaKey) ? new Error('QuotaExceededError') : null;
+      Object.hasOwn(items, syncMetaKey) &&
+      Boolean((items[syncMetaKey] as { enabled?: boolean } | undefined)?.enabled)
+        ? new Error('QuotaExceededError')
+        : null;
 
     const failed = await service.handleMessage({
       type: 'connectGoogleDrive',
@@ -2180,4 +2190,375 @@ test('19. P2-4 regression: Firefox MV3 without Navigation API or storage.session
   assert.equal(bobAcc.status, 'resolved');
   if (bobAcc.status === 'resolved') assert.equal(bobAcc.email, 'bob@example.com');
   assert.deepEqual(runtime.getStateSnapshot().projects.map((p) => p.id), ['p-ff-bob']);
+});
+
+test('20. Round-3 regressions: PATCH 503 re-reads concurrent update, cancel during snapshot read & reconnect aborts commit, direct-connect meta failure retains retry, fold rollback skips superseded ops, and late restore UI is discarded', async () => {
+  // (1) P1-3: PATCH 503 must NOT blind-retry stale body in transport layer; conflict loop must re-read concurrent write and merge!
+  {
+    const local = new InMemoryStorageArea();
+    const server = new MockDriveServer();
+    server.accountEmail = 'alice@example.com';
+    server.seedEnvelope(
+      DRIVE_SYNC_FILENAME,
+      {
+        projects: [{ id: 'p-legacy-503', name: 'Legacy 503', icon: 'default', iconStyle: 'duotone', createdAt: 100, updatedAt: 200, sortIndex: 0 }],
+        chats: [],
+        prompts: [],
+        tombstones: createEmptyTombstones()
+      },
+      1,
+      200,
+      100
+    );
+    const drive = new GoogleDriveSyncClient({
+      local,
+      identity: createIdentity(server),
+      fetchImpl: server.fetchImpl,
+      retryDelayMs: 0
+    });
+    const service = createBackgroundService({ local, drive });
+    cleanups.push(() => service.dispose());
+
+    const init = await service.handleMessage({ type: 'connectGoogleDrive', detectedEmail: 'alice@example.com' });
+    assert.equal(init.ok, true);
+    const attemptId = init.connectAttemptId!;
+
+    const primary = server.seedEnvelope(
+      DRIVE_ACCOUNT_SYNC_FILENAME,
+      {
+        projects: [{ id: 'p-remote-before-503', name: 'Remote V1', icon: 'coding', iconStyle: 'duotone', createdAt: 100, updatedAt: 250, sortIndex: 1 }],
+        chats: [],
+        prompts: [],
+        tombstones: createEmptyTombstones()
+      },
+      1,
+      250,
+      200
+    );
+
+    let injected503 = false;
+    server.onBeforeRequest = ({ method, pathname }) => {
+      if (method === 'PATCH' && pathname === `/upload/drive/v3/files/${primary.id}` && !injected503) {
+        injected503 = true;
+        // Simulate HTTP 503 on PATCH while another device commits p-written-during-503!
+        server.mutateEnvelope(
+          primary.id,
+          {
+            projects: [
+              { id: 'p-remote-before-503', name: 'Remote V1', icon: 'coding', iconStyle: 'duotone', createdAt: 100, updatedAt: 250, sortIndex: 1 },
+              { id: 'p-written-during-503', name: 'Concurrent 503 Edit', icon: 'research', iconStyle: 'duotone', createdAt: 100, updatedAt: 400, sortIndex: 2 }
+            ],
+            chats: [],
+            prompts: [],
+            tombstones: createEmptyTombstones()
+          },
+          2,
+          400
+        );
+        server.failNextRequests.push({ status: 503 });
+      }
+    };
+
+    const res = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'copy',
+      connectAttemptId: attemptId
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.syncStatus?.enabled, true);
+
+    const finalState = (await service.handleMessage({ type: 'getState', detectedEmail: 'alice@example.com' })).state!;
+    const ids = new Set(finalState.projects.map((p) => p.id));
+    assert.equal(ids.has('p-legacy-503'), true);
+    assert.equal(ids.has('p-written-during-503'), true, '503 on PATCH must re-read and merge concurrent update instead of blind retry');
+  }
+
+  // (2) P1-4: Cancel arriving during readRawLocalSnapshot window before persistMeta({ enabled: true }) aborts commit;
+  //           and reconnect path propagates attemptId so mid-reconcile cancel aborts without uploading.
+  {
+    const local = new InMemoryStorageArea();
+    const server = new MockDriveServer();
+    server.accountEmail = 'alice@example.com';
+    const drive = new GoogleDriveSyncClient({
+      local,
+      identity: createIdentity(server),
+      fetchImpl: server.fetchImpl,
+      retryDelayMs: 0
+    });
+    const service = createBackgroundService({ local, drive });
+    cleanups.push(() => service.dispose());
+
+    const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+    const aliceKeys = getScopeKeySet(aliceScope);
+    const attemptId = 'attempt-snapshot-window';
+
+    let uploadedToDrive = false;
+    server.onBeforeRequest = ({ method, pathname }) => {
+      if (method === 'POST' && pathname === '/upload/drive/v3/files') {
+        uploadedToDrive = true;
+      }
+    };
+
+    let pausedInCommitSnapshot = false;
+    let releaseSnapshotRead!: () => void;
+    let reachedSnapshotRead!: () => void;
+    const reachedSnapshotPromise = new Promise<void>((resolve) => {
+      reachedSnapshotRead = resolve;
+    });
+    local.onBeforeGet = async (keys) => {
+      if (uploadedToDrive && !pausedInCommitSnapshot && Array.isArray(keys) && keys.includes(aliceKeys.projectsKey)) {
+        pausedInCommitSnapshot = true;
+        reachedSnapshotRead();
+        await new Promise<void>((resolve) => {
+          releaseSnapshotRead = resolve;
+        });
+      }
+    };
+
+    const connectPromise = service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      connectAttemptId: attemptId
+    });
+    await reachedSnapshotPromise;
+
+    // Cancel arrives right inside the readRawLocalSnapshot window before persistMeta({ enabled: true })!
+    const cancelPromise = service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'cancel',
+      connectAttemptId: attemptId
+    });
+    releaseSnapshotRead();
+
+    const [connectRes, cancelRes] = await Promise.all([connectPromise, cancelPromise]);
+    assert.equal(cancelRes.ok, true);
+    assert.equal(connectRes.ok, false);
+    assert.equal(connectRes.staleAttempt, true);
+    const statusAfterCancel = await service.handleMessage({ type: 'getSyncStatus', detectedEmail: 'alice@example.com' });
+    assert.equal(statusAfterCancel.syncStatus?.enabled, false, 'Cancel during readRawLocalSnapshot must block enabled=true commit');
+
+    // Now connect normally, then test reconnect cancel with attemptId
+    local.onBeforeGet = null;
+    server.onBeforeRequest = null;
+    const enabledRes = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      connectAttemptId: 'attempt-enable-ok'
+    });
+    assert.equal(enabledRes.ok, true);
+    assert.equal(enabledRes.syncStatus?.enabled, true);
+
+    const reconnectAttemptId = 'attempt-reconnect-cancel';
+    let releaseReconnectList!: () => void;
+    let reachedReconnectList!: () => void;
+    const reconnectListReached = new Promise<void>((resolve) => {
+      reachedReconnectList = resolve;
+    });
+    let pausedListOnce = false;
+    server.onBeforeRequest = async ({ method, pathname }) => {
+      if (method === 'GET' && pathname === '/drive/v3/files' && !pausedListOnce) {
+        pausedListOnce = true;
+        reachedReconnectList();
+        await new Promise<void>((resolve) => {
+          releaseReconnectList = resolve;
+        });
+      }
+    };
+
+    const reconnectPromise = service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      connectAttemptId: reconnectAttemptId
+    });
+    await reconnectListReached;
+
+    const cancelReconnect = service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'cancel',
+      connectAttemptId: reconnectAttemptId
+    });
+    releaseReconnectList();
+
+    const [reconnectRes] = await Promise.all([reconnectPromise, cancelReconnect]);
+    assert.equal(reconnectRes.ok, false);
+    assert.equal(reconnectRes.staleAttempt, true, 'Cancelled reconnect attempt must abort with staleAttempt');
+  }
+
+  // (3) P1-5: Direct connect path (no legacy Drive file) retains pendingConnectAttempt on persistMeta failure
+  {
+    const local = new InMemoryStorageArea();
+    const server = new MockDriveServer();
+    server.accountEmail = 'alice@example.com';
+    const drive = new GoogleDriveSyncClient({
+      local,
+      identity: createIdentity(server),
+      fetchImpl: server.fetchImpl,
+      retryDelayMs: 0
+    });
+    const service = createBackgroundService({ local, drive });
+    cleanups.push(() => service.dispose());
+
+    const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+    const syncMetaKey = getScopeKeySet(aliceScope).syncMetaKey;
+    const directAttemptId = 'attempt-direct-meta-fail';
+
+    local.failNextSetMatcher = (items) =>
+      Object.hasOwn(items, syncMetaKey) &&
+      Boolean((items[syncMetaKey] as { enabled?: boolean } | undefined)?.enabled)
+        ? new Error('QuotaExceededError')
+        : null;
+
+    const failedDirect = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      connectAttemptId: directAttemptId
+    });
+    assert.equal(failedDirect.ok, false);
+    assert.equal(failedDirect.syncStatus?.enabled, false);
+    assert.equal(failedDirect.connectAttemptId, directAttemptId, 'Direct connect persistMeta failure must retain pendingConnectAttempt');
+
+    // Retrying with the preserved attemptId (via skip or direct reconnect) succeeds cleanly
+    const retriedDirect = await service.handleMessage({
+      type: 'connectGoogleDrive',
+      detectedEmail: 'alice@example.com',
+      legacyDriveAction: 'skip',
+      connectAttemptId: directAttemptId
+    });
+    assert.equal(retriedDirect.ok, true);
+    assert.equal(retriedDirect.syncStatus?.enabled, true);
+  }
+
+  // (4) P2-1: Failed old fold batch must NOT restore an add after user subsequently unfolded (even if Batch 2 already drained pendingDeletes)
+  {
+    const local = new InMemoryStorageArea();
+    const service = createBackgroundService({ local });
+    cleanups.push(() => service.dispose());
+
+    const aliceScope = (await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'alice@example.com' })).scopeKey!;
+    const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app/conv-fold-order`, reducedMotion: true });
+    const main = addElement(dom.body, 'main');
+    const respRoot = addElement(main, 'model-response', { 'data-response-id': 'resp-order-1' });
+    const markdown = addElement(respRoot, 'div', { class: 'markdown' }, 'E'.repeat(240));
+    respRoot.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    markdown.setBoundingClientRect({ top: 0, left: 0, width: 640, height: 720 });
+    Object.defineProperty(markdown, 'scrollHeight', { configurable: true, get: () => 720 });
+
+    let mergeCall = 0;
+    let rejectBatch1!: (err: Error) => void;
+    let batch1Started!: () => void;
+    const batch1StartedPromise = new Promise<void>((resolve) => {
+      batch1Started = resolve;
+    });
+
+    initGeminiResponseFolding({
+      minTextLength: 40,
+      sendMessage: async (msg) => {
+        if (msg.type === 'mergeResponseFolds') {
+          mergeCall += 1;
+          if (mergeCall === 1) {
+            batch1Started();
+            return await new Promise<BackgroundResponse>((_resolve, reject) => {
+              rejectBatch1 = reject;
+            });
+          }
+        }
+        return service.handleMessage(msg);
+      },
+      accountContext: {
+        status: 'resolved',
+        email: 'alice@example.com',
+        scopeKey: aliceScope,
+        responseFoldsKey: getScopeKeySet(aliceScope).responseFoldsKey
+      }
+    });
+    cleanups.push(() => disposeGeminiResponseFolding());
+    await flushTicks(40);
+
+    const foldBtn = respRoot.querySelector('.gp-rf-button') as FixtureElement;
+    assert.ok(foldBtn);
+
+    // Fold -> wait for Batch 1 to start in flight
+    foldBtn.click();
+    await batch1StartedPromise;
+
+    // While Batch 1 (add) is still in flight, user unfolds -> wait >180ms so Batch 2 drains pendingDeletes onto persistTail!
+    foldBtn.click();
+    await flushTicks(220);
+
+    // Now reject old Batch 1 -> Batch 1 MUST NOT re-add resp-order-1 over the newer unfold!
+    rejectBatch1(new Error('Old batch 1 failed'));
+    await flushTicks(80);
+
+    assert.equal(markdown.classList.contains('gp-rf-collapsed'), false);
+    const finalFolds = await service.handleMessage({ type: 'getResponseFoldingState', detectedEmail: 'alice@example.com' });
+    assert.equal(finalFolds.ok, true);
+    if (finalFolds.ok) {
+      assert.deepEqual(finalFolds.foldedKeys, [], 'Failed older fold batch must not resurrect fold after newer unfold');
+    }
+    disposeGeminiResponseFolding();
+  }
+
+  // (5) P2-3: Late restoreBackup response (success or failure) after account switch discards UI onComplete callback
+  {
+    const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
+    for (const outcome of ['success', 'error'] as const) {
+      let valid = true;
+      let onCompleteCalls = 0;
+      let releaseRestore!: (res: BackgroundResponse) => void;
+
+      let createdInput: FixtureElement | null = null;
+      const origCreateElement = dom.document.createElement.bind(dom.document);
+      dom.document.createElement = ((tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag === 'input') createdInput = el;
+        return el;
+      }) as typeof dom.document.createElement;
+
+      try {
+        triggerImport(
+          () => {
+            onCompleteCalls += 1;
+          },
+          {
+            detectedEmail: 'alice@example.com',
+            isStillValid: () => valid,
+            sendMessage: () => new Promise<BackgroundResponse>((resolve) => {
+              releaseRestore = resolve;
+            })
+          }
+        );
+
+        assert.ok(createdInput);
+        const inputEl = createdInput as unknown as {
+          files: unknown[];
+          onchange: (() => Promise<void>) | null;
+        };
+        inputEl.files = [
+          {
+            text: async () =>
+              JSON.stringify({
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                projects: { schemaVersion: CURRENT_SCHEMA_VERSION, projects: [], chatIndex: {}, uiPrefs: { projectsCollapsed: false } },
+                prompts: null
+              })
+          }
+        ];
+        const onchangePromise = inputEl.onchange!();
+        await flushTicks(10);
+
+        // Account switches while restoreBackup is in flight!
+        valid = false;
+        releaseRestore(outcome === 'success' ? { ok: true } : { ok: false, error: 'Restore failed' });
+        await onchangePromise;
+
+        assert.equal(onCompleteCalls, 0, `Late restoreBackup ${outcome} after account switch must discard UI callback`);
+      } finally {
+        dom.document.createElement = origCreateElement;
+      }
+    }
+  }
 });
