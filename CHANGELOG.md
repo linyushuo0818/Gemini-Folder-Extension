@@ -2,6 +2,13 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.3.0
+
+- **Automatic per-account isolation** (#2, #3): Projects, chat assignments, prompts, response fold states, and Google Drive sync now isolate automatically per signed-in Google account with zero extra mode switches or UI clutter. Local data uses device-local HMAC-scoped keys, Google Drive sync uses a dedicated per-account `gemini-projects-sync-account-v1.json` file with fail-closed account verification, and existing users' local data (including pending deletion tombstones) is claimed automatically on first account confirmation with a one-time Shadow DOM migration prompt if legacy Google Drive sync data is found.
+- **Drag-and-drop folder reordering** (#4): Drag project rows directly within the pinned or unpinned sections to reorder folders without interfering with chat drag-and-drop or action buttons. Pinned folders maintain an independent `pinnedSortIndex` so unpinning always restores a folder's original position, and cross-device sync merges sort updates independently from edits and deletion tombstones.
+- **Firefox MV3 compatibility & latest Gemini web UI support** (#6): Restored Firefox MV3 background/packaging support (`npm run package:firefox`) with safe fallbacks when `storage.session` or the Navigation API is absent, and hardened pinned-title parsing, split Pinned/All chat list handling, composer root detection, and incremental response fold deduplication for Gemini's latest web UI.
+- **Runtime & packaging polish**: Reduced unnecessary alert/unread scans and sync serialization overhead, and suppressed Windows PowerShell `Compress-Archive` progress bar errors during packaging.
+
 ## v3.2.1
 
 - **3-level unread indicators** (#5): Unread dots now surface across project chats, project rows, and the collapsed **Projects** section header (including background streaming completions and virtualized lists), clearing automatically when you open the chat or switch accounts.
