@@ -275,6 +275,7 @@ export interface ProjectListViewOptions {
   shadow: ShadowRoot;
   panelRoot: HTMLElement;
   onBeforeRestoreFocus?: () => void;
+  onProjectElementInvalidated?: (projectIds: ReadonlySet<string>) => void;
 }
 
 export function createProjectListView(options: ProjectListViewOptions) {
@@ -579,8 +580,11 @@ export function createProjectListView(options: ProjectListViewOptions) {
       }
     }
 
+    const invalidatedProjectIds = new Set<string>();
+
     // 仅空列表与非空列表切换时需要更换新建入口。
     if (!list || (rendered.size === 0) !== (rows.length === 0)) {
+      for (const id of rendered.keys()) invalidatedProjectIds.add(id);
       dispose();
       panelRoot.innerHTML = buildPanelMarkup(state, syncStatus, rows);
       list = panelRoot.querySelector<HTMLElement>('.gp-list-content')!;
@@ -594,6 +598,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
       const ids = new Set(rows.map(row => row.project.id));
       for (const [id, { element }] of rendered) {
         if (ids.has(id)) continue;
+        invalidatedProjectIds.add(id);
         cancelProjectCollapseTimer(id);
         cancelProjectExitingRows(id, false);
         element.remove();
@@ -605,6 +610,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
         let element: HTMLElement;
         if (!previous || previous.headerKey !== row.headerKey) {
           if (previous) {
+            invalidatedProjectIds.add(row.project.id);
             cancelProjectCollapseTimer(row.project.id);
             cancelProjectExitingRows(row.project.id, false);
           }
@@ -651,6 +657,9 @@ export function createProjectListView(options: ProjectListViewOptions) {
       else sectionTitle.removeAttribute('data-gp-unread');
       if (collapsed && anyUnread) sectionTitle.setAttribute('aria-label', 'Projects (Unread)');
       else sectionTitle.removeAttribute('aria-label');
+    }
+    if (invalidatedProjectIds.size > 0) {
+      options.onProjectElementInvalidated?.(invalidatedProjectIds);
     }
     options.onBeforeRestoreFocus?.();
     const focusTarget = restoreFocus?.();

@@ -86,6 +86,34 @@ export function sanitizeProject(
   const validIconStyle = isProjectIconStyle(iconStyle);
   if (strict && iconStyle !== undefined && !validIconStyle) return null;
 
+  const hasValidSortUpdatedAt =
+    typeof candidate.sortUpdatedAt === 'number' &&
+    Number.isFinite(candidate.sortUpdatedAt) &&
+    candidate.sortUpdatedAt >= 0;
+  if (strict && candidate.sortUpdatedAt !== undefined && candidate.sortUpdatedAt !== null && !hasValidSortUpdatedAt) {
+    return null;
+  }
+
+  const hasValidPinnedSortIndex =
+    typeof candidate.pinnedSortIndex === 'number' &&
+    Number.isFinite(candidate.pinnedSortIndex);
+  if (strict && candidate.pinnedSortIndex !== undefined && candidate.pinnedSortIndex !== null && !hasValidPinnedSortIndex) {
+    return null;
+  }
+
+  const hasValidPinnedSortUpdatedAt =
+    typeof candidate.pinnedSortUpdatedAt === 'number' &&
+    Number.isFinite(candidate.pinnedSortUpdatedAt) &&
+    candidate.pinnedSortUpdatedAt >= 0;
+  if (
+    strict &&
+    candidate.pinnedSortUpdatedAt !== undefined &&
+    candidate.pinnedSortUpdatedAt !== null &&
+    !hasValidPinnedSortUpdatedAt
+  ) {
+    return null;
+  }
+
   const now = Date.now();
   return {
     id: candidate.id,
@@ -97,7 +125,10 @@ export function sanitizeProject(
     isPinned: candidate.isPinned === true,
     createdAt: typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt) ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : now,
-    sortIndex: typeof candidate.sortIndex === 'number' && Number.isFinite(candidate.sortIndex) ? candidate.sortIndex : fallbackIndex
+    sortIndex: typeof candidate.sortIndex === 'number' && Number.isFinite(candidate.sortIndex) ? candidate.sortIndex : fallbackIndex,
+    ...(hasValidSortUpdatedAt ? { sortUpdatedAt: candidate.sortUpdatedAt } : {}),
+    ...(hasValidPinnedSortIndex ? { pinnedSortIndex: candidate.pinnedSortIndex } : {}),
+    ...(hasValidPinnedSortUpdatedAt ? { pinnedSortUpdatedAt: candidate.pinnedSortUpdatedAt } : {})
   };
 }
 

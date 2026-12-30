@@ -1,6 +1,6 @@
 import { exportAllData, triggerImport } from '../../shared/backup';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
-import type { Project, RuntimeState } from '../../shared/types';
+import type { Project, ProjectReorderIntent, ProjectReorderPosition, RuntimeState } from '../../shared/types';
 import { findSidebarNativeChatLink, navigateToNativeConversation } from '../dom/chatDom';
 import {
   clearActiveDraggedChat,
@@ -33,7 +33,7 @@ import { createProjectModal, type ProjectModalCreateOptions } from './panel/proj
 import { createSectionMenu, getSectionMenuBounds, getSyncWarningTitle } from './panel/sectionMenu';
 import { createToast, type ToastAction } from './panel/toast';
 import { bindProjectIconMotion } from './projectIconMotion';
-import { computeReorderedProjectIds } from './projectList';
+import { canApplyProjectReorder } from './projectList';
 import { getOpenReviewPromptCardHeight } from './reviewPromptCard';
 import { observeGeminiTheme } from './theme';
 
@@ -53,7 +53,7 @@ export interface ProjectsPanelProjectActions {
   onToggleProjectPin: (projectId: string, isPinned: boolean) => Promise<void>;
   onToggleProjectExpand: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
-  onReorderProjects?: (orderedIds: string[]) => Promise<void>;
+  onReorderProject?: (intent: ProjectReorderIntent) => Promise<void>;
   onNewChatInProject?: (projectId: string) => void;
   onCancelPendingNewChat?: () => void;
 }
@@ -126,7 +126,7 @@ function resolvePanelDelegates(options: ProjectsPanelOptions): GroupedProjectsPa
       onToggleProjectPin: options.onToggleProjectPin,
       onToggleProjectExpand: options.onToggleProjectExpand,
       onDeleteProject: options.onDeleteProject,
-      onReorderProjects: options.onReorderProjects,
+      onReorderProject: options.onReorderProject,
       onNewChatInProject: options.onNewChatInProject,
       onCancelPendingNewChat: options.onCancelPendingNewChat
     },
@@ -155,8 +155,9 @@ function resolvePanelDelegates(options: ProjectsPanelOptions): GroupedProjectsPa
 
 const DRAG_EXPAND_DELAY_MS = 450;
 export const PROJECT_DRAG_MIME = 'application/x-gemini-project-id';
+const PROJECT_ROW_CONTROL_SELECTOR = 'button, [data-gp-action="new-chat-in-project"], [data-gp-action="project-menu"]';
 
-function getProjectDropPlacement(projectEl: HTMLElement, clientY: number): 'before' | 'after' {
+function getProjectDropPlacement(projectEl: HTMLElement, clientY: number): ProjectReorderPosition {
   const rowEl = projectEl.querySelector<HTMLElement>('.gp-project-row') ?? projectEl;
   const rect = rowEl.getBoundingClientRect();
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
@@ -192,7 +193,8 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   let currentSyncStatus: CloudSyncStatus = syncActions.getSyncStatus?.() ?? createDefaultSyncStatus();
   let dragExpandTimer: number | null = null;
   let dragExpandProjectId: string | null = null;
-  let activeProjectDrop: { projectId: string; placement: 'before' | 'after' } | null = null;
+  let activeProjectDrop: { projectId: string; placement: ProjectReorderPosition } | null = null;
+  let suppressNextProjectDrag = false;
 
   const isIconMotionEnabled = () => currentState?.uiPrefs.iconMotionEnabled !== false;
   const isResponseFoldingEnabled = () => preferenceActions.getResponseFoldingEnabled();
@@ -203,7 +205,18 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
   const listView = createProjectListView({
     shadow,
     panelRoot,
-    onBeforeRestoreFocus: () => newChatTooltip.reconcile()
+    onBeforeRestoreFocus: () => newChatTooltip.reconcile(),
+    onProjectElementInvalidated: (projectIds) => {
+      const draggedProject = getActiveDraggedProject();
+      if (draggedProject && projectIds.has(draggedProject.projectId)) {
+        clearDragFeedback();
+        clearActiveDraggedProject();
+        return;
+      }
+      if (activeProjectDrop && projectIds.has(activeProjectDrop.projectId)) {
+        clearProjectDropIndicator();
+      }
+    }
   });
   const toast = sharedOverlayWidgets?.toast ?? createToast(overlayLayer, {
     getBottomObstacleHeight: getToastBottomObstacleHeight ?? (() => getOpenReviewPromptCardHeight())
@@ -606,10 +619,28 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       }
     }, { signal });
 
+    // 按 HTML 拖放规范，操作按钮起拖时浏览器会把 dragstart 派发在可拖祖先 .gp-project-row 上，需记录按下起点并取消。
+    const recordProjectDragSuppression = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      suppressNextProjectDrag = Boolean(
+        target?.closest('.gp-project-row') && target.closest(PROJECT_ROW_CONTROL_SELECTOR)
+      );
+    };
+    const clearProjectDragSuppression = () => {
+      suppressNextProjectDrag = false;
+    };
+    panelRoot.addEventListener('pointerdown', recordProjectDragSuppression, { signal });
+    panelRoot.addEventListener('mousedown', recordProjectDragSuppression, { signal });
+    window.addEventListener('pointerup', clearProjectDragSuppression, { signal });
+    window.addEventListener('mouseup', clearProjectDragSuppression, { signal });
+    window.addEventListener('pointercancel', clearProjectDragSuppression, { signal });
+    window.addEventListener('blur', clearProjectDragSuppression, { signal });
+
     panelRoot.addEventListener('dragstart', (event) => {
       const target = event.target as HTMLElement | null;
       const chatRow = target?.closest<HTMLElement>('[data-gp-chat-id]');
       if (chatRow) {
+        suppressNextProjectDrag = false;
         if (chatRow.hasAttribute('data-gp-chat-exiting') || target?.closest('[data-gp-action="chat-menu"]')) return;
         const conversationId = chatRow.dataset.gpChatId;
         const sourceProjectId = chatRow.dataset.gpProjectId || null;
@@ -626,8 +657,13 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       }
 
       const projectRow = target?.closest<HTMLElement>('.gp-project-row');
-      if (!projectRow) return;
-      if (target?.closest('button, [data-gp-action="new-chat-in-project"], [data-gp-action="project-menu"]')) {
+      if (!projectRow) {
+        suppressNextProjectDrag = false;
+        return;
+      }
+      const shouldSuppress = suppressNextProjectDrag;
+      suppressNextProjectDrag = false;
+      if (shouldSuppress || target?.closest(PROJECT_ROW_CONTROL_SELECTOR)) {
         event.preventDefault();
         return;
       }
@@ -661,13 +697,12 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
           return;
         }
         const placement = getProjectDropPlacement(projectEl, event.clientY);
-        const orderedIds = computeReorderedProjectIds(
-          currentState.projects,
-          draggedProject.projectId,
+        const canReorder = canApplyProjectReorder(currentState.projects, {
+          projectId: draggedProject.projectId,
           targetProjectId,
-          placement
-        );
-        if (!orderedIds) {
+          position: placement
+        });
+        if (!canReorder) {
           clearProjectDropIndicator();
           return;
         }
@@ -727,7 +762,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         const target = event.target as HTMLElement | null;
         const projectEl = target?.closest<HTMLElement>('.gp-project');
         const targetProjectId = projectEl?.dataset.gpProjectId;
-        let placement: 'before' | 'after' | null = null;
+        let placement: ProjectReorderPosition | null = null;
         if (projectEl && targetProjectId) {
           const rowEl = projectEl.querySelector<HTMLElement>('.gp-project-row') ?? projectEl;
           const rowRect = rowEl.getBoundingClientRect();
@@ -739,21 +774,27 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
               ? activeProjectDrop.placement
               : getProjectDropPlacement(projectEl, event.clientY);
         }
-        const orderedIds =
-          currentState && targetProjectId && placement
-            ? computeReorderedProjectIds(
-                currentState.projects,
-                draggedProject.projectId,
+        const intent: ProjectReorderIntent | null =
+          currentState &&
+          targetProjectId &&
+          placement &&
+          canApplyProjectReorder(currentState.projects, {
+            projectId: draggedProject.projectId,
+            targetProjectId,
+            position: placement
+          })
+            ? {
+                projectId: draggedProject.projectId,
                 targetProjectId,
-                placement
-              )
+                position: placement
+              }
             : null;
         clearDragFeedback();
         clearActiveDraggedProject();
-        if (!orderedIds) return;
+        if (!intent) return;
 
         event.preventDefault();
-        void projectActions.onReorderProjects?.(orderedIds)?.catch((error) => {
+        void projectActions.onReorderProject?.(intent)?.catch((error) => {
           console.warn('[Gemini Projects] Could not reorder projects', error);
           showToast('Could not reorder projects. Please try again.');
         });
@@ -783,6 +824,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
     }, { signal });
 
     panelRoot.addEventListener('dragend', () => {
+      suppressNextProjectDrag = false;
       clearDragFeedback();
       clearActiveDraggedProject();
       clearActiveDraggedChat();

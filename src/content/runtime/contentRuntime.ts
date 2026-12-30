@@ -7,6 +7,7 @@ import type {
   ChatRef,
   NativeChatMetadata,
   Project,
+  ProjectReorderIntent,
   RuntimeState,
   StoredState
 } from '../../shared/types';
@@ -23,7 +24,7 @@ import {
 import {
   type PendingChatMoveOverlay,
   type PendingPinOverlay,
-  type PendingProjectOrderOverlay,
+  type PendingProjectReorderOverlay,
   projectOptimisticState
 } from '../optimisticState';
 import * as prompts from '../prompts';
@@ -113,7 +114,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let storageSyncSeq = 0;
   let optimisticSeq = 0;
   const pendingProjectPins = new Map<string, PendingPinOverlay>();
-  let pendingProjectOrder: PendingProjectOrderOverlay | null = null;
+  const pendingProjectReorders: PendingProjectReorderOverlay[] = [];
   const pendingChatMoves = new Map<string, PendingChatMoveOverlay>();
   let reviewPromptTimer: number | null = null;
   let reviewPromptCheckedInSession = false;
@@ -154,7 +155,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       committedChatIndex,
       pendingProjectPins,
       pendingChatMoves,
-      pendingProjectOrder
+      pendingProjectReorders
     );
     state.projects = projected.projects;
     state.chatIndex = projected.chatIndex;
@@ -384,23 +385,29 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
   }
 
-  async function handleReorderProjects(orderedIds: string[]) {
+  async function handleReorderProject(intent: ProjectReorderIntent) {
     const token = ++optimisticSeq;
     const beforeStorageSeq = storageSyncSeq;
-    pendingProjectOrder = { token, orderedIds: [...orderedIds] };
+    pendingProjectReorders.push({ token, ...intent });
     reprojectState();
     sidebarLifecycle.getPanel()?.render(state);
 
     try {
-      const response = await sendMessage({ type: 'reorderProjects', orderedIds });
+      const response = await sendMessage({
+        type: 'reorderProject',
+        projectId: intent.projectId,
+        targetProjectId: intent.targetProjectId,
+        position: intent.position
+      });
       if (!response.ok) throw new Error(response.error);
       if (!disposed && response.state && storageSyncSeq === beforeStorageSeq) {
         committedProjects = response.state.projects;
         committedChatIndex = new Map(Object.entries(response.state.chatIndex));
       }
     } finally {
-      if (pendingProjectOrder?.token === token) {
-        pendingProjectOrder = null;
+      const index = pendingProjectReorders.findIndex((entry) => entry.token === token);
+      if (index !== -1) {
+        pendingProjectReorders.splice(index, 1);
       }
       if (!disposed) {
         reprojectState();
@@ -653,7 +660,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       onToggleProjectPin: handleToggleProjectPin,
       onToggleProjectExpand: handleToggleProjectExpand,
       onDeleteProject: handleDeleteProject,
-      onReorderProjects: handleReorderProjects,
+      onReorderProject: handleReorderProject,
       onNewChatInProject: (projectId) => newChatCoordinator.handleNewChatInProject(projectId),
       onCancelPendingNewChat: () => newChatCoordinator.clearPendingNewChat()
     },
@@ -826,7 +833,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
 
     pendingProjectPins.clear();
-    pendingProjectOrder = null;
+    pendingProjectReorders.length = 0;
     pendingChatMoves.clear();
     doc.getElementById(NATIVE_HIDE_STYLE_ID)?.remove();
     doc.getElementById('gp-review-prompt-host')?.remove();

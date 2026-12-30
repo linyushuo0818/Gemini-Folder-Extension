@@ -360,20 +360,26 @@ export class CloudSyncManager {
     for (const ts of Object.values(nextMeta.tombstones.projects)) maxTs = Math.max(maxTs, ts);
     for (const ts of Object.values(nextMeta.tombstones.chats)) maxTs = Math.max(maxTs, ts);
     for (const ts of Object.values(nextMeta.tombstones.prompts)) maxTs = Math.max(maxTs, ts);
-    for (const p of prevState.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+    for (const p of prevState.projects) {
+      maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+    }
     for (const c of Object.values(prevState.chatIndex)) maxTs = Math.max(maxTs, c.updatedAt);
     if (prevPrompts) {
       for (const p of Object.values(prevPrompts.prompts)) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
     }
     if (restoredProjects) {
-      for (const p of restoredProjects.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+      for (const p of restoredProjects.projects) {
+        maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+      }
       for (const c of Object.values(restoredProjects.chatIndex)) maxTs = Math.max(maxTs, c.updatedAt);
     }
     if (restoredPrompts) {
       for (const p of Object.values(restoredPrompts.prompts)) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
     }
     if (remoteSnapshot) {
-      for (const p of remoteSnapshot.projects) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
+      for (const p of remoteSnapshot.projects) {
+        maxTs = Math.max(maxTs, p.updatedAt, p.createdAt, p.sortUpdatedAt ?? 0, p.pinnedSortUpdatedAt ?? 0);
+      }
       for (const c of remoteSnapshot.chats) maxTs = Math.max(maxTs, c.updatedAt);
       for (const p of remoteSnapshot.prompts) maxTs = Math.max(maxTs, p.updatedAt, p.createdAt);
       for (const ts of Object.values(remoteSnapshot.tombstones.projects)) maxTs = Math.max(maxTs, ts);
@@ -431,7 +437,12 @@ export class CloudSyncManager {
 
       stampedProjects = {
         ...restoredProjects,
-        projects: restoredProjects.projects.map((p) => ({ ...p, updatedAt: stamp })),
+        projects: restoredProjects.projects.map((p) => ({
+          ...p,
+          updatedAt: stamp,
+          sortUpdatedAt: stamp,
+          pinnedSortUpdatedAt: stamp
+        })),
         chatIndex: nextChatIndex
       };
     }

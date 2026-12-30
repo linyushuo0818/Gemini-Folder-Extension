@@ -38,6 +38,9 @@ export interface SyncProject {
   createdAt: number;
   updatedAt: number;
   sortIndex: number;
+  sortUpdatedAt?: number;
+  pinnedSortIndex?: number;
+  pinnedSortUpdatedAt?: number;
 }
 
 export interface SyncChat {
@@ -179,6 +182,19 @@ export function projectToSync(project: Project): SyncProject {
   if (isProjectColor(project.color)) out.color = project.color;
   if (project.useIconPalette === true) out.useIconPalette = true;
   if (project.isPinned === true) out.isPinned = true;
+  if (typeof project.sortUpdatedAt === 'number' && Number.isFinite(project.sortUpdatedAt) && project.sortUpdatedAt >= 0) {
+    out.sortUpdatedAt = project.sortUpdatedAt;
+  }
+  if (typeof project.pinnedSortIndex === 'number' && Number.isFinite(project.pinnedSortIndex)) {
+    out.pinnedSortIndex = project.pinnedSortIndex;
+  }
+  if (
+    typeof project.pinnedSortUpdatedAt === 'number' &&
+    Number.isFinite(project.pinnedSortUpdatedAt) &&
+    project.pinnedSortUpdatedAt >= 0
+  ) {
+    out.pinnedSortUpdatedAt = project.pinnedSortUpdatedAt;
+  }
   return out;
 }
 
@@ -565,10 +581,10 @@ export function sanitizeLocalMeta(
   };
 }
 
-function canonicalProjectKey(p: SyncProject): string {
+function canonicalProjectContentKey(p: SyncProject): string {
   return JSON.stringify([
     p.id, p.name, p.icon, p.iconStyle, p.color ?? '',
-    p.useIconPalette === true, p.isPinned === true, p.createdAt, p.updatedAt, p.sortIndex
+    p.useIconPalette === true, p.isPinned === true, p.createdAt, p.updatedAt
   ]);
 }
 
@@ -580,7 +596,7 @@ function canonicalPromptKey(p: SyncPrompt): string {
   return JSON.stringify([p.id, p.title, p.content, p.createdAt, p.updatedAt]);
 }
 
-function syncProjectEquals(a: SyncProject, b: SyncProject): boolean {
+function syncProjectContentEquals(a: SyncProject, b: SyncProject): boolean {
   return (
     a.id === b.id &&
     a.name === b.name &&
@@ -590,8 +606,7 @@ function syncProjectEquals(a: SyncProject, b: SyncProject): boolean {
     (a.useIconPalette === true) === (b.useIconPalette === true) &&
     (a.isPinned === true) === (b.isPinned === true) &&
     a.createdAt === b.createdAt &&
-    a.updatedAt === b.updatedAt &&
-    a.sortIndex === b.sortIndex
+    a.updatedAt === b.updatedAt
   );
 }
 
@@ -627,7 +642,10 @@ function projectEquals(a: Project, b: Project): boolean {
     (a.isPinned === true) === (b.isPinned === true) &&
     a.createdAt === b.createdAt &&
     a.updatedAt === b.updatedAt &&
-    a.sortIndex === b.sortIndex
+    a.sortIndex === b.sortIndex &&
+    (a.sortUpdatedAt ?? undefined) === (b.sortUpdatedAt ?? undefined) &&
+    (a.pinnedSortIndex ?? undefined) === (b.pinnedSortIndex ?? undefined) &&
+    (a.pinnedSortUpdatedAt ?? undefined) === (b.pinnedSortUpdatedAt ?? undefined)
   );
 }
 
@@ -713,8 +731,89 @@ function syncProjectToLocal(p: SyncProject): Project {
     isPinned: p.isPinned === true,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
-    sortIndex: p.sortIndex
+    sortIndex: p.sortIndex,
+    ...(p.sortUpdatedAt !== undefined ? { sortUpdatedAt: p.sortUpdatedAt } : {}),
+    ...(p.pinnedSortIndex !== undefined ? { pinnedSortIndex: p.pinnedSortIndex } : {}),
+    ...(p.pinnedSortUpdatedAt !== undefined ? { pinnedSortUpdatedAt: p.pinnedSortUpdatedAt } : {})
   };
+}
+
+function pickSortOrder(
+  a: SyncProject,
+  b: SyncProject
+): { sortIndex: number; sortUpdatedAt?: number } {
+  const aTs = a.sortUpdatedAt ?? 0;
+  const bTs = b.sortUpdatedAt ?? 0;
+  if (aTs !== bTs) {
+    const winner = aTs > bTs ? a : b;
+    return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
+  }
+  if (a.sortIndex === b.sortIndex) {
+    return { sortIndex: a.sortIndex, sortUpdatedAt: a.sortUpdatedAt ?? b.sortUpdatedAt };
+  }
+  if (a.updatedAt !== b.updatedAt) {
+    const winner = a.updatedAt > b.updatedAt ? a : b;
+    return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
+  }
+  const winner = a.sortIndex > b.sortIndex ? a : b;
+  return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
+}
+
+function pickPinnedSortOrder(
+  a: SyncProject,
+  b: SyncProject
+): { pinnedSortIndex?: number; pinnedSortUpdatedAt?: number } {
+  const aTs = a.pinnedSortUpdatedAt ?? 0;
+  const bTs = b.pinnedSortUpdatedAt ?? 0;
+  if (aTs !== bTs) {
+    const winner = aTs > bTs ? a : b;
+    return {
+      pinnedSortIndex: winner.pinnedSortIndex,
+      pinnedSortUpdatedAt: winner.pinnedSortUpdatedAt
+    };
+  }
+  if (a.pinnedSortIndex === b.pinnedSortIndex) {
+    return {
+      pinnedSortIndex: a.pinnedSortIndex,
+      pinnedSortUpdatedAt: a.pinnedSortUpdatedAt ?? b.pinnedSortUpdatedAt
+    };
+  }
+  if (a.pinnedSortIndex === undefined) {
+    return { pinnedSortIndex: b.pinnedSortIndex, pinnedSortUpdatedAt: b.pinnedSortUpdatedAt };
+  }
+  if (b.pinnedSortIndex === undefined) {
+    return { pinnedSortIndex: a.pinnedSortIndex, pinnedSortUpdatedAt: a.pinnedSortUpdatedAt };
+  }
+  const winner = a.pinnedSortIndex > b.pinnedSortIndex ? a : b;
+  return {
+    pinnedSortIndex: winner.pinnedSortIndex,
+    pinnedSortUpdatedAt: winner.pinnedSortUpdatedAt
+  };
+}
+
+// 项目资料按 updatedAt 合并，普通/置顶排序分别按独立排序时间戳合并，避免重排覆盖资料或复活已删除项目。
+function mergeSyncProjects(local: SyncProject | undefined, remote: SyncProject | undefined): SyncProject | undefined {
+  if (!local) return remote;
+  if (!remote) return local;
+  const contentWinner = pickWinner(local, remote, syncProjectContentEquals, canonicalProjectContentKey)!;
+  const sortOrder = pickSortOrder(local, remote);
+  const pinnedSortOrder = pickPinnedSortOrder(local, remote);
+  const merged: SyncProject = {
+    id: contentWinner.id,
+    name: contentWinner.name,
+    icon: contentWinner.icon,
+    iconStyle: contentWinner.iconStyle,
+    createdAt: contentWinner.createdAt,
+    updatedAt: contentWinner.updatedAt,
+    sortIndex: sortOrder.sortIndex
+  };
+  if (contentWinner.color !== undefined) merged.color = contentWinner.color;
+  if (contentWinner.useIconPalette === true) merged.useIconPalette = true;
+  if (contentWinner.isPinned === true) merged.isPinned = true;
+  if (sortOrder.sortUpdatedAt !== undefined) merged.sortUpdatedAt = sortOrder.sortUpdatedAt;
+  if (pinnedSortOrder.pinnedSortIndex !== undefined) merged.pinnedSortIndex = pinnedSortOrder.pinnedSortIndex;
+  if (pinnedSortOrder.pinnedSortUpdatedAt !== undefined) merged.pinnedSortUpdatedAt = pinnedSortOrder.pinnedSortUpdatedAt;
+  return merged;
 }
 
 export function mergeSyncData(
@@ -749,13 +848,14 @@ export function mergeSyncData(
       Object.hasOwn(localTombstones.projects, id) ? localTombstones.projects[id] : 0,
       Object.hasOwn(remote.tombstones.projects, id) ? remote.tombstones.projects[id] : 0
     );
-    const winner = pickWinner(localProjectMap.get(id), remoteProjectMap.get(id), syncProjectEquals, canonicalProjectKey);
+    const winner = mergeSyncProjects(localProjectMap.get(id), remoteProjectMap.get(id));
 
     if (!winner) {
       if (tombstone > 0) mergedTombstones.projects[id] = tombstone;
       continue;
     }
 
+    // 删除墓碑严格基于项目内容 updatedAt 判定，纯排序更新不可复活已删除项目。
     if (tombstone >= winner.updatedAt) {
       mergedTombstones.projects[id] = tombstone;
     } else {

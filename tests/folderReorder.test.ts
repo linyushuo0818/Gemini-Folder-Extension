@@ -7,15 +7,33 @@ import { createContentRuntime } from '../src/content/runtime/contentRuntime';
 import type { StorageChangedEventLike } from '../src/content/prompts/store';
 import { createProjectsPanel, PROJECT_DRAG_MIME } from '../src/content/ui/projectsPanel';
 import { sortedProjects } from '../src/content/ui/projectList';
-import { createDefaultSyncStatus, SYNC_LOCAL_META_KEY } from '../src/shared/sync';
+import { validateBackup } from '../src/shared/backup';
+import {
+  createDefaultSyncStatus,
+  createEmptyTombstones,
+  extractSyncSnapshot,
+  mergeSyncData,
+  SYNC_LOCAL_META_KEY
+} from '../src/shared/sync';
 import { STORAGE_KEY } from '../src/shared/storage';
-import type { BackgroundRequest, BackgroundResponse, ChatRef, Project, RuntimeState, StoredState } from '../src/shared/types';
+import type {
+  BackgroundRequest,
+  BackgroundResponse,
+  ChatRef,
+  Project,
+  ProjectReorderIntent,
+  RuntimeState,
+  StoredState
+} from '../src/shared/types';
 import {
   addElement,
   createDomFixture,
   DEFAULT_GEMINI_ORIGIN,
   FixtureElement,
+  FixtureEvent,
+  FixtureKeyboardEvent,
   FixtureMouseEvent,
+  FixturePointerEvent,
   restoreDomGlobals
 } from './helpers/domFixture';
 
@@ -175,89 +193,89 @@ function buildGeminiSurface(dom: ReturnType<typeof createDomFixture>, chats: { i
   return { sidebar, section, list, rows };
 }
 
-function createDriveClientWithInMemoryServer(local: StorageAreaLike, now: () => number) {
-  const files = new Map<string, { id: string; content: string; version: number; modifiedTime: string }>();
-  let uploadCount = 0;
+class InMemoryDriveServer {
+  readonly files = new Map<string, { id: string; content: string; version: number; modifiedTime: string }>();
+  uploadCount = 0;
 
-  const client = new GoogleDriveSyncClient({
-    local,
-    now,
-    generateState: () => 'test-oauth-state',
-    identity: {
-      getRedirectURL: () => 'https://ext.chromiumapp.org/oauth2',
-      launchWebAuthFlow: async ({ url }) => {
-        const parsed = new URL(url);
-        const state = parsed.searchParams.get('state') ?? '';
-        return `https://ext.chromiumapp.org/oauth2#access_token=fake-token&expires_in=3600&state=${encodeURIComponent(state)}`;
-      }
-    },
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      const method = (init?.method ?? 'GET').toUpperCase();
+  createClient(local: StorageAreaLike, now: () => number): GoogleDriveSyncClient {
+    return new GoogleDriveSyncClient({
+      local,
+      now,
+      generateState: () => 'test-oauth-state',
+      identity: {
+        getRedirectURL: () => 'https://ext.chromiumapp.org/oauth2',
+        launchWebAuthFlow: async ({ url }) => {
+          const parsed = new URL(url);
+          const state = parsed.searchParams.get('state') ?? '';
+          return `https://ext.chromiumapp.org/oauth2#access_token=fake-token&expires_in=3600&state=${encodeURIComponent(state)}`;
+        }
+      },
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
 
-      if (url.includes('/drive/v3/about')) {
-        return new Response(JSON.stringify({ user: { emailAddress: 'test@example.com' } }), { status: 200 });
-      }
-      if (url.includes('/drive/v3/files?spaces=appDataFolder') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            files: Array.from(files.values()).map((f) => ({
-              id: f.id,
-              modifiedTime: f.modifiedTime,
-              version: String(f.version)
-            }))
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('/upload/drive/v3/files?uploadType=multipart') && method === 'POST') {
-        uploadCount += 1;
-        const body = String(init?.body ?? '');
-        const parts = body.split('\r\n\r\n');
-        const jsonBody = (parts[parts.length - 1] ?? '').split('\r\n--')[0];
-        const id = `drive-file-${uploadCount}`;
-        const entry = {
-          id,
-          content: jsonBody,
-          version: 1,
-          modifiedTime: new Date(now()).toISOString()
-        };
-        files.set(id, entry);
-        return new Response(
-          JSON.stringify({ id, modifiedTime: entry.modifiedTime, version: String(entry.version) }),
-          { status: 200 }
-        );
-      }
-      const patchMatch = /\/upload\/drive\/v3\/files\/([^?]+)\?uploadType=media/.exec(url);
-      if (patchMatch && method === 'PATCH') {
-        uploadCount += 1;
-        const id = decodeURIComponent(patchMatch[1]);
-        const existing = files.get(id);
-        if (!existing) return new Response('', { status: 404 });
-        const next = {
-          id,
-          content: String(init?.body ?? ''),
-          version: existing.version + 1,
-          modifiedTime: new Date(now()).toISOString()
-        };
-        files.set(id, next);
-        return new Response(
-          JSON.stringify({ id, modifiedTime: next.modifiedTime, version: String(next.version) }),
-          { status: 200 }
-        );
-      }
-      const readMatch = /\/drive\/v3\/files\/([^?]+)\?alt=media/.exec(url);
-      if (readMatch && method === 'GET') {
-        const id = decodeURIComponent(readMatch[1]);
-        const existing = files.get(id);
-        if (!existing) return new Response('', { status: 404 });
-        return new Response(existing.content, { status: 200 });
-      }
-      return new Response('', { status: 404 });
-    }) as typeof fetch
-  });
-
-  return { client, getUploadCount: () => uploadCount };
+        if (url.includes('/drive/v3/about')) {
+          return new Response(JSON.stringify({ user: { emailAddress: 'test@example.com' } }), { status: 200 });
+        }
+        if (url.includes('/drive/v3/files?spaces=appDataFolder') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              files: Array.from(this.files.values()).map((f) => ({
+                id: f.id,
+                modifiedTime: f.modifiedTime,
+                version: String(f.version)
+              }))
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/upload/drive/v3/files?uploadType=multipart') && method === 'POST') {
+          this.uploadCount += 1;
+          const body = String(init?.body ?? '');
+          const parts = body.split('\r\n\r\n');
+          const jsonBody = (parts[parts.length - 1] ?? '').split('\r\n--')[0];
+          const id = `drive-file-${this.uploadCount}`;
+          const entry = {
+            id,
+            content: jsonBody,
+            version: 1,
+            modifiedTime: new Date(now()).toISOString()
+          };
+          this.files.set(id, entry);
+          return new Response(
+            JSON.stringify({ id, modifiedTime: entry.modifiedTime, version: String(entry.version) }),
+            { status: 200 }
+          );
+        }
+        const patchMatch = /\/upload\/drive\/v3\/files\/([^?]+)\?uploadType=media/.exec(url);
+        if (patchMatch && method === 'PATCH') {
+          this.uploadCount += 1;
+          const id = decodeURIComponent(patchMatch[1]);
+          const existing = this.files.get(id);
+          if (!existing) return new Response('', { status: 404 });
+          const next = {
+            id,
+            content: String(init?.body ?? ''),
+            version: existing.version + 1,
+            modifiedTime: new Date(now()).toISOString()
+          };
+          this.files.set(id, next);
+          return new Response(
+            JSON.stringify({ id, modifiedTime: next.modifiedTime, version: String(next.version) }),
+            { status: 200 }
+          );
+        }
+        const readMatch = /\/drive\/v3\/files\/([^?]+)\?alt=media/.exec(url);
+        if (readMatch && method === 'GET') {
+          const id = decodeURIComponent(readMatch[1]);
+          const existing = this.files.get(id);
+          if (!existing) return new Response('', { status: 404 });
+          return new Response(existing.content, { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      }) as typeof fetch
+    });
+  }
 }
 
 const activeCleanups: (() => void)[] = [];
@@ -269,116 +287,297 @@ afterEach(() => {
   restoreDomGlobals();
 });
 
-test('background reorderProjects persists order, preserves pin groups, handles invalid/partial IDs, skips untouched updatedAt, and pushes cloud sync', async () => {
+test('background reorderProject persists sparse single-item sort updates without mutating content updatedAt, handles invalid/no-op/tied cases, and pushes cloud sync', async () => {
   const local = new InMemoryStorageArea();
+  const server = new InMemoryDriveServer();
   let clock = 1_700_000_000_000;
   const now = () => {
     clock += 100;
     return clock;
   };
-  const drive = createDriveClientWithInMemoryServer(local, now);
   const service = createBackgroundService({
     local,
-    drive: drive.client,
+    drive: server.createClient(local, now),
     now,
     debounceMs: 10
   });
   activeCleanups.push(() => service.dispose());
 
-  // Seed 2 pinned and 3 unpinned projects with canonical 0-based per-group sortIndex
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pinned One', 0, true) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p2', 'Pinned Two', 1, true) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'Work', 0, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Study', 1, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Travel', 2, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pinned One', 100, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p2', 'Pinned Two', 200, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'Work', 100, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Study', 200, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Travel', 300, false) });
 
-  // Enable cloud sync so we can verify push scheduling on change vs no-op
-  const connectRes = await service.handleMessage({ type: 'connectGoogleDrive' });
-  assert.equal(connectRes.ok, true);
+  assert.equal((await service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
   await service.flushSync();
-  const uploadsAfterConnect = drive.getUploadCount();
+  const uploadsAfterConnect = server.uploadCount;
 
-  // Reject invalid non-array payload at protocol boundary
-  const badRes = await service.handleMessage({
-    type: 'reorderProjects',
-    orderedIds: 'u1' as unknown as string[]
+  const beforeState = (await service.handleMessage({ type: 'getState' })).state!;
+  const contentUpdatedBefore = new Map(beforeState.projects.map((p) => [p.id, p.updatedAt]));
+
+  // Reject invalid protocol payloads
+  const badIdRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: '__proto__',
+    targetProjectId: 'u1',
+    position: 'before'
   });
-  assert.equal(badRes.ok, false);
-
-  // Interleaved pinned/unpinned + duplicates + unknown + prototype keys + omitted IDs (p1, u2)
-  const reorderRes = await service.handleMessage({
-    type: 'reorderProjects',
-    orderedIds: ['__proto__', 'constructor', 'nonexistent', 'u3', 'p2', 'u3', 'u1']
+  assert.equal(badIdRes.ok, false);
+  const badPosRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u3',
+    targetProjectId: 'u1',
+    position: 'inside' as unknown as 'before'
   });
-  assert.equal(reorderRes.ok, true);
-  assert.ok(reorderRes.ok && reorderRes.state);
+  assert.equal(badPosRes.ok, false);
 
-  const orderedAfterFirst = sortedProjects(reorderRes.state.projects);
-  assert.deepEqual(orderedAfterFirst.map((p) => p.id), ['p2', 'p1', 'u3', 'u1', 'u2']);
-  assert.deepEqual(orderedAfterFirst.map((p) => p.isPinned === true), [true, true, false, false, false]);
-  assert.deepEqual(orderedAfterFirst.map((p) => p.sortIndex), [0, 1, 0, 1, 2]);
+  // Cross-group & missing ID requests are no-ops without storage writes or uploads
+  const setCountBeforeInvalid = local.setCount;
+  const crossGroupRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'p2',
+    targetProjectId: 'u1',
+    position: 'before'
+  });
+  assert.equal(crossGroupRes.ok, true);
+  const missingRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'missing',
+    targetProjectId: 'u1',
+    position: 'before'
+  });
+  assert.equal(missingRes.ok, true);
+  assert.equal(local.setCount, setCountBeforeInvalid);
+
+  // Move u3 between u1 and u2 (before u2) -> only u3 gets updated sortIndex & sortUpdatedAt; content updatedAt never changes
+  const moveRes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u3',
+    targetProjectId: 'u2',
+    position: 'before'
+  });
+  assert.equal(moveRes.ok, true);
+  assert.ok(moveRes.ok && moveRes.state);
+
+  const afterMove = new Map(moveRes.state.projects.map((p) => [p.id, p]));
+  assert.deepEqual(sortedProjects(moveRes.state.projects).map((p) => p.id), ['p1', 'p2', 'u1', 'u3', 'u2']);
+  for (const p of moveRes.state.projects) {
+    assert.equal(p.updatedAt, contentUpdatedBefore.get(p.id), `content updatedAt of ${p.id} must never be mutated by reorder`);
+  }
+  assert.equal(afterMove.get('u1')!.sortIndex, 100);
+  assert.equal(afterMove.get('u1')!.sortUpdatedAt, undefined);
+  assert.equal(afterMove.get('u2')!.sortIndex, 200);
+  assert.equal(afterMove.get('u2')!.sortUpdatedAt, undefined);
+  assert.equal(afterMove.get('u3')!.sortIndex, 150);
+  assert.ok((afterMove.get('u3')!.sortUpdatedAt ?? 0) > 0);
+  assert.equal(afterMove.get('p1')!.pinnedSortIndex, undefined);
+  assert.equal(afterMove.get('p2')!.pinnedSortIndex, undefined);
 
   await service.flushSync();
-  assert.equal(drive.getUploadCount(), uploadsAfterConnect + 1);
+  assert.equal(server.uploadCount, uploadsAfterConnect + 1);
 
-  // Verify persisted across a fresh background service instance
+  // Verify persisted across fresh service restart
   const reloadedService = createBackgroundService({ local });
   activeCleanups.push(() => reloadedService.dispose());
-  const reloadedRes = await reloadedService.handleMessage({ type: 'getState' });
-  assert.equal(reloadedRes.ok, true);
-  assert.ok(reloadedRes.ok && reloadedRes.state);
-  assert.deepEqual(
-    sortedProjects(reloadedRes.state.projects).map((p) => p.id),
-    ['p2', 'p1', 'u3', 'u1', 'u2']
-  );
+  const reloadedState = (await reloadedService.handleMessage({ type: 'getState' })).state!;
+  assert.deepEqual(sortedProjects(reloadedState.projects).map((p) => p.id), ['p1', 'p2', 'u1', 'u3', 'u2']);
 
-  // Snapshot updatedAt before reordering only u2 and u1 (leaving p2, p1, u3 at the same sortIndex)
-  const updatedBefore = new Map(reorderRes.state.projects.map((p) => [p.id, p.updatedAt]));
-  const secondRes = await service.handleMessage({
-    type: 'reorderProjects',
-    orderedIds: ['p2', 'p1', 'u3', 'u2', 'u1']
-  });
-  assert.equal(secondRes.ok, true);
-  assert.ok(secondRes.ok && secondRes.state);
-
-  const byId = new Map(secondRes.state.projects.map((p) => [p.id, p]));
-  assert.equal(byId.get('p2')!.updatedAt, updatedBefore.get('p2'), 'untouched pinned project updatedAt must not change');
-  assert.equal(byId.get('p1')!.updatedAt, updatedBefore.get('p1'), 'untouched pinned project updatedAt must not change');
-  assert.equal(byId.get('u3')!.updatedAt, updatedBefore.get('u3'), 'unpinned project with unchanged sortIndex must not update updatedAt');
-  assert.ok(byId.get('u2')!.updatedAt > updatedBefore.get('u2')!, 'moved project u2 must bump updatedAt');
-  assert.ok(byId.get('u1')!.updatedAt > updatedBefore.get('u1')!, 'moved project u1 must bump updatedAt');
-  assert.equal(byId.get('u2')!.sortIndex, 1);
-  assert.equal(byId.get('u1')!.sortIndex, 2);
-
-  await service.flushSync();
-  const uploadsAfterSecond = drive.getUploadCount();
-  assert.equal(uploadsAfterSecond, uploadsAfterConnect + 2);
-
-  // No-op reorder must not write storage or trigger another cloud sync push
+  // No-op move (u3 is already right before u2) skips disk write and cloud sync upload
   const setCountBeforeNoop = local.setCount;
   const noopRes = await service.handleMessage({
-    type: 'reorderProjects',
-    orderedIds: ['p2', 'p1', 'u3', 'u2', 'u1']
+    type: 'reorderProject',
+    projectId: 'u3',
+    targetProjectId: 'u2',
+    position: 'before'
   });
   assert.equal(noopRes.ok, true);
   await service.flushSync();
   assert.equal(local.setCount, setCountBeforeNoop);
-  assert.equal(drive.getUploadCount(), uploadsAfterSecond);
+  assert.equal(server.uploadCount, uploadsAfterConnect + 1);
   assert.ok(local.data[STORAGE_KEY]);
   assert.ok(local.data[SYNC_LOCAL_META_KEY]);
 });
 
-test('projectsPanel folder drag-and-drop reorders within same group, rejects cross-group & inner button drags, and does not interfere with chat drag', async () => {
+test('pinned group reorder uses independent pinnedSortIndex so unpinning restores exact original unpinned position without sortIndex collision', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'One', 100, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Two', 200, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Three', 300, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u4', 'Four', 400, false) });
+
+  // Pin u2 and u4
+  assert.equal((await service.handleMessage({ type: 'setProjectPinned', projectId: 'u2', isPinned: true })).ok, true);
+  assert.equal((await service.handleMessage({ type: 'setProjectPinned', projectId: 'u4', isPinned: true })).ok, true);
+  let state = (await service.handleMessage({ type: 'getState' })).state!;
+  assert.deepEqual(sortedProjects(state.projects).map((p) => p.id), ['u2', 'u4', 'u1', 'u3']);
+
+  // Reorder pinned group: move u4 before u2
+  const pinnedMove = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u4',
+    targetProjectId: 'u2',
+    position: 'before'
+  });
+  assert.equal(pinnedMove.ok, true);
+  state = pinnedMove.state!;
+  assert.deepEqual(sortedProjects(state.projects).map((p) => p.id), ['u4', 'u2', 'u1', 'u3']);
+
+  const u4AfterPinnedMove = state.projects.find((p) => p.id === 'u4')!;
+  assert.equal(u4AfterPinnedMove.sortIndex, 400, 'pinned reorder must preserve base unpinned sortIndex');
+  assert.ok(typeof u4AfterPinnedMove.pinnedSortIndex === 'number' && u4AfterPinnedMove.pinnedSortIndex < 200);
+  assert.ok((u4AfterPinnedMove.pinnedSortUpdatedAt ?? 0) > 0);
+
+  // Backup export & strict validateBackup preserve pinnedSortIndex and remain backward-compatible with legacy backups
+  const exported = await service.handleMessage({ type: 'exportBackupSnapshot' });
+  assert.equal(exported.ok, true);
+  const validated = validateBackup({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    projects: exported.backupSnapshot!.projects,
+    prompts: null
+  });
+  assert.equal(validated.projects!.projects.find((p) => p.id === 'u4')!.pinnedSortIndex, u4AfterPinnedMove.pinnedSortIndex);
+
+  // Legacy backup without pinnedSortIndex / sortUpdatedAt still validates cleanly
+  const legacyValidated = validateBackup({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    projects: {
+      schemaVersion: 1,
+      projects: [makeProject('legacy1', 'Legacy', 50, true)],
+      chatIndex: {},
+      uiPrefs: { projectsCollapsed: false }
+    },
+    prompts: null
+  });
+  assert.equal(legacyValidated.projects!.projects[0].sortIndex, 50);
+
+  // Unpin u4 -> returns to its exact original position after u3 (sortIndex 400, no collision with u1/u3)
+  state = (await service.handleMessage({ type: 'setProjectPinned', projectId: 'u4', isPinned: false })).state!;
+  assert.deepEqual(sortedProjects(state.projects).map((p) => p.id), ['u2', 'u1', 'u3', 'u4']);
+
+  // Unpin u2 -> returns to its exact original position between u1 and u3
+  state = (await service.handleMessage({ type: 'setProjectPinned', projectId: 'u2', isPinned: false })).state!;
+  assert.deepEqual(sortedProjects(state.projects).map((p) => p.id), ['u1', 'u2', 'u3', 'u4']);
+  assert.deepEqual(sortedProjects(state.projects).map((p) => p.sortIndex), [100, 200, 300, 400]);
+});
+
+test('two-device Drive merge preserves remote rename and deletion when another device reorders on a stale snapshot, and converges deterministically', async () => {
+  const server = new InMemoryDriveServer();
+  let clock = 1_700_000_000_000;
+  const now = () => {
+    clock += 100;
+    return clock;
+  };
+
+  const localA = new InMemoryStorageArea();
+  const localB = new InMemoryStorageArea();
+  const deviceA = createBackgroundService({ local: localA, drive: server.createClient(localA, now), now, debounceMs: 10 });
+  const deviceB = createBackgroundService({ local: localB, drive: server.createClient(localB, now), now, debounceMs: 10 });
+  activeCleanups.push(() => {
+    deviceA.dispose();
+    deviceB.dispose();
+  });
+
+  // Seed 3 projects with tied sortIndex=0 on Device A to also exercise fallback rebalance on Device B
+  await deviceA.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('pA', 'Alpha', 0, false) });
+  await deviceA.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('pB', 'Beta', 0, false) });
+  await deviceA.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('pC', 'Gamma', 0, false) });
+  await deviceA.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('pD', 'Delta', 100, false) });
+
+  assert.equal((await deviceA.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+  await deviceA.flushSync();
+  assert.equal((await deviceB.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+  await deviceB.flushSync();
+
+  // Device A renames pA and deletes pB, then pushes to Drive
+  const stateABefore = (await deviceA.handleMessage({ type: 'getState' })).state!;
+  const pABefore = stateABefore.projects.find((p) => p.id === 'pA')!;
+  await deviceA.handleMessage({
+    type: 'upsertProject',
+    editing: true,
+    project: { ...pABefore, name: 'Alpha Renamed on A' }
+  });
+  await deviceA.handleMessage({ type: 'deleteProject', projectId: 'pB' });
+  await deviceA.flushSync();
+
+  // Device B (on stale snapshot, before syncing A's edits!) reorders pC between tied pA & pB (forcing group rebalance touching pA, pB, pC sortUpdatedAt)
+  // and moves pD before pA
+  clock += 5_000;
+  await deviceB.handleMessage({
+    type: 'reorderProject',
+    projectId: 'pC',
+    targetProjectId: 'pB',
+    position: 'before'
+  });
+  await deviceB.handleMessage({
+    type: 'reorderProject',
+    projectId: 'pD',
+    targetProjectId: 'pA',
+    position: 'before'
+  });
+
+  // Now Device B syncs with Drive, and Device A pulls the merged result
+  assert.equal((await deviceB.handleMessage({ type: 'syncNow' })).ok, true);
+  assert.equal((await deviceA.handleMessage({ type: 'syncNow' })).ok, true);
+
+  const finalA = (await deviceA.handleMessage({ type: 'getState' })).state!;
+  const finalB = (await deviceB.handleMessage({ type: 'getState' })).state!;
+
+  // 1. Deleted project pB must NOT be resurrected by Device B's later reorder/rebalance
+  assert.equal(finalA.projects.some((p) => p.id === 'pB'), false, 'pB must remain deleted on Device A');
+  assert.equal(finalB.projects.some((p) => p.id === 'pB'), false, 'pB must remain deleted on Device B');
+
+  // 2. Device A's rename of pA must NOT be overwritten by Device B's stale reorder
+  assert.equal(finalA.projects.find((p) => p.id === 'pA')!.name, 'Alpha Renamed on A');
+  assert.equal(finalB.projects.find((p) => p.id === 'pA')!.name, 'Alpha Renamed on A');
+
+  // 3. Device B's reorder of pD before pA survives and both devices converge to identical display order
+  assert.deepEqual(sortedProjects(finalA.projects).map((p) => p.id), ['pD', 'pA', 'pC']);
+  assert.deepEqual(sortedProjects(finalB.projects).map((p) => p.id), ['pD', 'pA', 'pC']);
+
+  // 4. Direct commutativity check for conflicting same-timestamp reorders
+  const baseStateA: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('x', 'X', 100, false), sortUpdatedAt: 5000 },
+      { ...makeProject('y', 'Y', 200, false), sortUpdatedAt: 5000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const baseStateB: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('x', 'X', 250, false), sortUpdatedAt: 5000 },
+      { ...makeProject('y', 'Y', 200, false), sortUpdatedAt: 5000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const emptyPrompts = { prompts: {}, version: 1 as const };
+  const snapA = extractSyncSnapshot(baseStateA, emptyPrompts, createEmptyTombstones(), 6000);
+  const snapB = extractSyncSnapshot(baseStateB, emptyPrompts, createEmptyTombstones(), 6000);
+  const mergeAB = mergeSyncData(baseStateA, emptyPrompts, createEmptyTombstones(), snapB, 6000);
+  const mergeBA = mergeSyncData(baseStateB, emptyPrompts, createEmptyTombstones(), snapA, 6000);
+  assert.deepEqual(mergeAB.state.projects, mergeBA.state.projects);
+});
+
+test('projectsPanel folder drag-and-drop handles real-browser button drag suppression, node invalidation, >450ms hover non-expand, Escape/blur cleanup, and chat drag coexistence', async () => {
   const dom = createDomFixture({ lang: 'en', reducedMotion: true });
   const local = new InMemoryStorageArea();
   const service = createBackgroundService({ local });
   activeCleanups.push(() => service.dispose());
 
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pin A', 0, true) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p2', 'Pin B', 1, true) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'Alpha', 0, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Beta', 1, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Gamma', 2, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pin A', 100, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p2', 'Pin B', 200, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'Alpha', 100, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Beta', 200, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Gamma', 300, false) });
   await service.handleMessage({
     type: 'upsertChatRefs',
     chats: [{ conversationId: 'chat-drag-1', title: 'Moveable Chat', lastUrl: `${DEFAULT_GEMINI_ORIGIN}/app/chat-drag-1` }]
@@ -391,7 +590,7 @@ test('projectsPanel folder drag-and-drop reorders within same group, rejects cro
   const overlayShadow = overlayHost.attachShadow({ mode: 'open' });
 
   const expandedProjectIds = new Set<string>(['u1']);
-  const reorderCalls: string[][] = [];
+  const reorderCalls: ProjectReorderIntent[] = [];
   let latestState: RuntimeState | null = null;
 
   function toRuntime(stored: StoredState): RuntimeState {
@@ -421,9 +620,9 @@ test('projectsPanel folder drag-and-drop reorders within same group, rejects cro
       if (latestState) panel.render(latestState);
     },
     onDeleteProject: () => undefined,
-    onReorderProjects: async (orderedIds) => {
-      reorderCalls.push(orderedIds);
-      const res = await service.handleMessage({ type: 'reorderProjects', orderedIds });
+    onReorderProject: async (intent) => {
+      reorderCalls.push(intent);
+      const res = await service.handleMessage({ type: 'reorderProject', ...intent });
       assert.equal(res.ok, true);
       if (res.ok && res.state) {
         latestState = toRuntime(res.state);
@@ -450,111 +649,103 @@ test('projectsPanel folder drag-and-drop reorders within same group, rejects cro
   activeCleanups.push(() => panel.destroy());
 
   const initRes = await service.handleMessage({ type: 'getState' });
-  assert.equal(initRes.ok, true);
-  assert.ok(initRes.ok && initRes.state);
-  latestState = toRuntime(initRes.state);
+  latestState = toRuntime(initRes.state!);
   panel.render(latestState);
 
   const panelRoot = panelShadow.getElementById('gp-panel-root')!;
   assignProjectRects(panelRoot);
 
-  // Verify draggable attributes on folder rows and inner action buttons
+  // 1. Draggable attributes & real-browser action button drag suppression:
+  // pointerdown on .gp-kebab / .gp-new-chat followed by dragstart dispatched directly on ancestor .gp-project-row
   const u3Project = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"]')!;
   const u3Row = u3Project.querySelector('.gp-project-row')!;
+  const u3Kebab = u3Row.querySelector('.gp-kebab')!;
+  const u3NewChat = u3Row.querySelector('.gp-new-chat')!;
   assert.equal(u3Row.getAttribute('draggable'), 'true');
-  assert.equal(u3Row.querySelector('.gp-new-chat')!.getAttribute('draggable'), 'false');
-  assert.equal(u3Row.querySelector('.gp-kebab')!.getAttribute('draggable'), 'false');
+  assert.equal(u3NewChat.getAttribute('draggable'), 'false');
+  assert.equal(u3Kebab.getAttribute('draggable'), 'false');
 
-  // Dragging from inner kebab button must be prevented and must not start folder drag
-  const kebabStart = dispatchDrag(u3Row.querySelector('.gp-kebab')!, 'dragstart');
-  assert.equal(kebabStart.defaultPrevented, true);
+  u3Kebab.dispatchEvent(new FixturePointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true }));
+  const kebabAncestorDrag = dispatchDrag(u3Row, 'dragstart');
+  assert.equal(kebabAncestorDrag.defaultPrevented, true, 'real-browser dragstart on ancestor .gp-project-row from kebab must be cancelled');
   assert.equal(u3Row.classList.contains('gp-dragging'), false);
 
-  // Drag unpinned u3 above unpinned u1 (top half of u1 row)
+  u3NewChat.dispatchEvent(new FixtureMouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true }));
+  const newChatAncestorDrag = dispatchDrag(u3Row, 'dragstart');
+  assert.equal(newChatAncestorDrag.defaultPrevented, true, 'real-browser dragstart on ancestor .gp-project-row from new-chat button must be cancelled');
+  assert.equal(u3Row.classList.contains('gp-dragging'), false);
+
+  // After pointerup/normal click on button, normal row drag still works
+  u3Kebab.dispatchEvent(new FixturePointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true }));
+  dom.window.dispatchEvent(new FixturePointerEvent('pointerup', { bubbles: true }));
+
+  // 2. Folder drag over collapsed u2 for >460ms must NOT trigger auto-expand (unlike chat drag)
   const u1Project = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"]')!;
   const u1Row = u1Project.querySelector('.gp-project-row')!;
+  const u2Project = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"]')!;
+  const u2Row = u2Project.querySelector('.gp-project-row')!;
   const folderDt = createFakeDataTransfer();
   dispatchDrag(u3Row, 'dragstart', { dataTransfer: folderDt });
   assert.equal(folderDt.getData(PROJECT_DRAG_MIME), 'u3');
-  assert.equal(folderDt.effectAllowed, 'move');
   assert.equal(u3Row.classList.contains('gp-dragging'), true);
 
-  const overU1 = dispatchDrag(u1Row, 'dragover', { clientY: u1Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
-  assert.equal(overU1.defaultPrevented, true);
-  assert.equal(u1Project.classList.contains('gp-project-drop-before'), true);
-  assert.equal(u1Row.classList.contains('gp-drop-target'), false, 'folder drag must not trigger chat drop-target highlight');
+  const overU2 = dispatchDrag(u2Row, 'dragover', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
+  assert.equal(overU2.defaultPrevented, true);
+  assert.equal(u2Project.classList.contains('gp-project-drop-before'), true);
+  assert.equal(u2Row.classList.contains('gp-drop-target'), false);
+  await flushTicks(480);
+  assert.equal(expandedProjectIds.has('u2'), false, 'folder drag hovering >450ms must not auto-expand collapsed folder');
 
-  // Hovering over collapsed u2 during folder drag must not auto-expand u2
-  const u2Project = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"]')!;
-  const u2Row = u2Project.querySelector('.gp-project-row')!;
-  dispatchDrag(u2Row, 'dragover', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
-  assert.equal(expandedProjectIds.has('u2'), false);
+  // 3. Concurrent replacement/removal of dragged source node during render immediately clears drag state & drop line
+  const renamedProjects = latestState.projects.map((p) => (p.id === 'u3' ? { ...p, name: 'Gamma Renamed' } : p));
+  latestState = { ...latestState, projects: renamedProjects };
+  panel.render(latestState);
+  assert.equal(u2Project.classList.contains('gp-project-drop-before'), false);
+  const staleDrop = dispatchDrag(u2Row, 'drop', { clientY: u2Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
+  assert.equal(staleDrop.defaultPrevented, false);
+  assert.equal(reorderCalls.length, 0);
 
-  // Move back to top half of u1 and drop
+  // 4. Drag u3 above u1 -> succeeds and persists
+  assignProjectRects(panelRoot);
+  const u3RowFresh = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
+  dispatchDrag(u3RowFresh, 'dragstart', { dataTransfer: folderDt });
   dispatchDrag(u1Row, 'dragover', { clientY: u1Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
-  const dropOnU1 = dispatchDrag(u1Row, 'drop', { clientY: u1Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
-  assert.equal(dropOnU1.defaultPrevented, true);
+  assert.equal(u1Project.classList.contains('gp-project-drop-before'), true);
+  dispatchDrag(u1Row, 'drop', { clientY: u1Row.getBoundingClientRect().top + 4, dataTransfer: folderDt });
   await flushTicks();
 
   assert.deepEqual(getRenderedProjectIds(panelRoot), ['p1', 'p2', 'u3', 'u1', 'u2']);
-  assert.equal(u3Row.classList.contains('gp-dragging'), false);
-  assert.equal(u1Project.classList.contains('gp-project-drop-before'), false);
+  assert.deepEqual(reorderCalls[0], { projectId: 'u3', targetProjectId: 'u1', position: 'before' });
+
+  // 5. Cross-group drag rejected
+  assignProjectRects(panelRoot);
+  const p2Row = panelRoot.querySelector('.gp-project[data-gp-project-id="p2"] .gp-project-row')!;
+  const u3RowAfter = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
+  dispatchDrag(p2Row, 'dragstart');
+  const crossOver = dispatchDrag(u3RowAfter, 'dragover', { clientY: u3RowAfter.getBoundingClientRect().top + 4 });
+  assert.equal(crossOver.defaultPrevented, false);
+  const crossDrop = dispatchDrag(u3RowAfter, 'drop', { clientY: u3RowAfter.getBoundingClientRect().top + 4 });
+  assert.equal(crossDrop.defaultPrevented, false);
   assert.equal(reorderCalls.length, 1);
 
-  // Recompute rects after reorder and reorder pinned group (p1 after p2)
-  assignProjectRects(panelRoot);
-  const p1Row = panelRoot.querySelector('.gp-project[data-gp-project-id="p1"] .gp-project-row')!;
-  const p2Project = panelRoot.querySelector('.gp-project[data-gp-project-id="p2"]')!;
-  const p2Row = p2Project.querySelector('.gp-project-row')!;
-  dispatchDrag(p1Row, 'dragstart');
-  const overP2After = dispatchDrag(p2Row, 'dragover', { clientY: p2Row.getBoundingClientRect().top + 28 });
-  assert.equal(overP2After.defaultPrevented, true);
-  assert.equal(p2Project.classList.contains('gp-project-drop-after'), true);
-  dispatchDrag(p2Row, 'drop', { clientY: p2Row.getBoundingClientRect().top + 28 });
-  await flushTicks();
-
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u1', 'u2']);
-  assert.equal(reorderCalls.length, 2);
-
-  // Cross-group drag (pinned p2 over unpinned u3) must be rejected
-  assignProjectRects(panelRoot);
-  const p2RowAfter = panelRoot.querySelector('.gp-project[data-gp-project-id="p2"] .gp-project-row')!;
-  const u3ProjectNow = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"]')!;
-  const u3RowNow = u3ProjectNow.querySelector('.gp-project-row')!;
-  dispatchDrag(p2RowAfter, 'dragstart');
-  const crossOver = dispatchDrag(u3RowNow, 'dragover', { clientY: u3RowNow.getBoundingClientRect().top + 4 });
-  assert.equal(crossOver.defaultPrevented, false);
-  assert.equal(u3ProjectNow.classList.contains('gp-project-drop-before'), false);
-  assert.equal(u3ProjectNow.classList.contains('gp-project-drop-after'), false);
-  const crossDrop = dispatchDrag(u3RowNow, 'drop', { clientY: u3RowNow.getBoundingClientRect().top + 4 });
-  assert.equal(crossDrop.defaultPrevented, false);
-  await flushTicks();
-  assert.equal(reorderCalls.length, 2);
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u1', 'u2']);
-
-  // Existing chat drag from expanded u1 into u2 still works without triggering folder reorder
+  // 6. Existing chat drag auto-expands after >450ms AND drops into target folder without touching folder order
   const chatRow = panelRoot.querySelector('.gp-chat-row[data-gp-chat-id="chat-drag-1"]')!;
   const chatDt = createFakeDataTransfer();
   dispatchDrag(chatRow, 'dragstart', { dataTransfer: chatDt });
-  assert.equal(chatDt.getData('application/x-gemini-chat-id'), 'chat-drag-1');
-  assert.equal(chatDt.getData(PROJECT_DRAG_MIME), '');
-
   const u2RowNow = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"] .gp-project-row')!;
   const chatOver = dispatchDrag(u2RowNow, 'dragover', { dataTransfer: chatDt });
   assert.equal(chatOver.defaultPrevented, true);
   assert.equal(u2RowNow.classList.contains('gp-drop-target'), true);
-  assert.equal(panelRoot.querySelector('.gp-project[data-gp-project-id="u2"]')!.classList.contains('gp-project-drop-before'), false);
+  await flushTicks(480);
+  assert.equal(expandedProjectIds.has('u2'), true, 'chat drag hovering >450ms must still auto-expand collapsed folder');
 
   dispatchDrag(u2RowNow, 'drop', { dataTransfer: chatDt });
   await flushTicks();
-
-  assert.equal(reorderCalls.length, 2);
-  const afterChatMove = await service.handleMessage({ type: 'getState' });
-  assert.equal(afterChatMove.ok, true);
-  assert.equal(afterChatMove.ok && afterChatMove.state?.chatIndex['chat-drag-1']?.projectId, 'u2');
+  assert.equal(reorderCalls.length, 1);
+  assert.equal((await service.handleMessage({ type: 'getState' })).state?.chatIndex['chat-drag-1']?.projectId, 'u2');
 });
 
-test('ContentRuntime optimistically reorders folders, rolls back with error Toast on failure, and keeps native chat drag unassign isolated', async () => {
+test('ContentRuntime cross-tab concurrent reorders preserve both groups, pending FIFO queue handles partial failures, and Escape/blur clean up drag state', async () => {
   const dom = createDomFixture({ lang: 'en', url: `${DEFAULT_GEMINI_ORIGIN}/app`, reducedMotion: true });
   const surface = buildGeminiSurface(dom, [
     { id: 'native-chat-1', title: 'Native Chat' },
@@ -565,9 +756,11 @@ test('ContentRuntime optimistically reorders folders, rolls back with error Toas
   const service = createBackgroundService({ local });
   activeCleanups.push(() => service.dispose());
 
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'First', 0, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Second', 1, false) });
-  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Third', 2, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p1', 'Pin 1', 100, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p2', 'Pin 2', 200, true) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'First', 100, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Second', 200, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Third', 300, false) });
   await service.handleMessage({
     type: 'upsertChatRefs',
     chats: [
@@ -577,18 +770,20 @@ test('ContentRuntime optimistically reorders folders, rolls back with error Toas
   });
   await service.handleMessage({ type: 'moveChat', conversationId: 'assigned-chat-1', projectId: 'u1' });
 
-  let holdReorderResolve: ((res: BackgroundResponse) => void) | null = null;
-  let interceptNextReorder = true;
+  const heldReorders: Array<{
+    request: Extract<BackgroundRequest, { type: 'reorderProject' }>;
+    resolve: (res: BackgroundResponse) => void;
+  }> = [];
+  let holdReorder = false;
 
   const runtime = createContentRuntime({
     doc: dom.document as unknown as Document,
     win: dom.window as unknown as Window,
     storageChanged: local.onChanged,
     sendMessage: (message: BackgroundRequest) => {
-      if (message.type === 'reorderProjects' && interceptNextReorder) {
-        interceptNextReorder = false;
+      if (message.type === 'reorderProject' && holdReorder) {
         return new Promise<BackgroundResponse>((resolve) => {
-          holdReorderResolve = resolve;
+          heldReorders.push({ request: message, resolve });
         });
       }
       return service.handleMessage(message);
@@ -604,76 +799,121 @@ test('ContentRuntime optimistically reorders folders, rolls back with error Toas
   const panelRoot = panelHost.shadowRoot!.getElementById('gp-panel-root')!;
   const overlayLayer = overlayHost.shadowRoot!.getElementById('gp-overlay-layer')!;
 
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['u1', 'u2', 'u3']);
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p1', 'p2', 'u1', 'u2', 'u3']);
 
-  // 1. Dragging a folder over native Chats must NOT highlight unassign zone
+  // 1. Escape and window.blur cleanly clear active folder drag feedback
   assignProjectRects(panelRoot);
-  const u1Row = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"] .gp-project-row')!;
+  const u3Row = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
+  const u1Project = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"]')!;
+  const u1Row = u1Project.querySelector('.gp-project-row')!;
+  dispatchDrag(u3Row, 'dragstart');
+  dispatchDrag(u1Row, 'dragover', { clientY: u1Row.getBoundingClientRect().top + 4 });
+  assert.equal(u3Row.classList.contains('gp-dragging'), true);
+  assert.equal(u1Project.classList.contains('gp-project-drop-before'), true);
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(u3Row.classList.contains('gp-dragging'), false);
+  assert.equal(u1Project.classList.contains('gp-project-drop-before'), false);
+
+  dispatchDrag(u3Row, 'dragstart');
+  dispatchDrag(u1Row, 'dragover', { clientY: u1Row.getBoundingClientRect().top + 4 });
+  dom.window.dispatchEvent(new FixtureEvent('blur'));
+  assert.equal(u3Row.classList.contains('gp-dragging'), false);
+  assert.equal(u1Project.classList.contains('gp-project-drop-before'), false);
+
+  // 2. Folder drag over native Chats must NOT highlight unassign zone
   dispatchDrag(u1Row, 'dragstart');
   const overNative = dispatchDrag(surface.list, 'dragover');
   assert.equal(overNative.defaultPrevented, false);
   assert.equal(surface.list.getAttribute('data-gp-drop-unassign'), null);
   dispatchDrag(u1Row, 'dragend');
 
-  // 2. Drag u3 before u1: verify optimistic update BEFORE background responds, then fail -> rollback + error Toast
+  // 3. Cross-tab concurrency: Tab B (this runtime) starts dragging unpinned u3 before u1 while held in flight.
+  // Before Tab B's request reaches background, Tab A reorders pinned p2 before p1 directly in background (emitting storage.onChanged).
+  holdReorder = true;
   assignProjectRects(panelRoot);
-  const u3Row = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
   dispatchDrag(u3Row, 'dragstart');
   dispatchDrag(u1Row, 'dragover', { clientY: u1Row.getBoundingClientRect().top + 4 });
   dispatchDrag(u1Row, 'drop', { clientY: u1Row.getBoundingClientRect().top + 4 });
 
-  // Optimistically updated immediately before background reply
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['u3', 'u1', 'u2']);
-  assert.deepEqual(
-    sortedProjects(runtime.getStateSnapshot().projects).map((p) => p.id),
-    ['u3', 'u1', 'u2']
-  );
-  assert.ok(holdReorderResolve, 'reorderProjects message should be in flight');
+  assert.equal(heldReorders.length, 1);
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p1', 'p2', 'u3', 'u1', 'u2']);
 
-  // Fail the background request -> rollback DOM & state + show error Toast
-  holdReorderResolve!({ ok: false, error: 'Simulated storage failure' });
+  // Tab A saves pinned reorder -> local.onChanged fires immediately into Tab B
+  const tabARes = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'p2',
+    targetProjectId: 'p1',
+    position: 'before'
+  });
+  assert.equal(tabARes.ok, true);
+
+  // Tab B MUST immediately show Tab A's pinned order [p2, p1] while preserving its own optimistic unpinned order [u3, u1, u2]
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u1', 'u2']);
+
+  // Now release Tab B's request to the real background service -> BOTH groups preserved in storage!
+  const pendingTabB = heldReorders.shift()!;
+  const tabBRealRes = await service.handleMessage(pendingTabB.request);
+  pendingTabB.resolve(tabBRealRes);
   await flushTicks(30);
 
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['u1', 'u2', 'u3']);
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u1', 'u2']);
   assert.deepEqual(
-    sortedProjects(runtime.getStateSnapshot().projects).map((p) => p.id),
-    ['u1', 'u2', 'u3']
+    sortedProjects((await service.handleMessage({ type: 'getState' })).state!.projects).map((p) => p.id),
+    ['p2', 'p1', 'u3', 'u1', 'u2']
   );
+
+  // 4. Two rapid consecutive reorders with partial failure:
+  // Move #1 (u2 before u1) succeeds, Move #2 (u1 before u3) fails -> #1 stays committed, #2 rolls back + error Toast!
+  assignProjectRects(panelRoot);
+  const u2RowForSeq = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"] .gp-project-row')!;
+  const u1RowForSeq = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"] .gp-project-row')!;
+  dispatchDrag(u2RowForSeq, 'dragstart');
+  dispatchDrag(u1RowForSeq, 'dragover', { clientY: u1RowForSeq.getBoundingClientRect().top + 4 });
+  dispatchDrag(u1RowForSeq, 'drop', { clientY: u1RowForSeq.getBoundingClientRect().top + 4 });
+  // Optimistic after Move #1: [p2, p1, u3, u2, u1]
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u2', 'u1']);
+
+  assignProjectRects(panelRoot);
+  const u1RowSecond = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"] .gp-project-row')!;
+  const u3RowSecond = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
+  dispatchDrag(u1RowSecond, 'dragstart');
+  dispatchDrag(u3RowSecond, 'dragover', { clientY: u3RowSecond.getBoundingClientRect().top + 4 });
+  dispatchDrag(u3RowSecond, 'drop', { clientY: u3RowSecond.getBoundingClientRect().top + 4 });
+  // Optimistic after Move #1 + #2: [p2, p1, u1, u3, u2]
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u1', 'u3', 'u2']);
+  assert.equal(heldReorders.length, 2);
+
+  // Move #1 commits cleanly, Move #2 fails
+  const move1 = heldReorders.shift()!;
+  const move2 = heldReorders.shift()!;
+  move1.resolve(await service.handleMessage(move1.request));
+  await flushTicks(20);
+  // While Move #2 is still pending, optimistic order still shows Move #2 on top of Move #1
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u1', 'u3', 'u2']);
+
+  move2.resolve({ ok: false, error: 'Simulated second reorder failure' });
+  await flushTicks(30);
+
+  // Only Move #2 rolled back; Move #1 ([u3, u2, u1]) remains intact!
+  assert.deepEqual(getRenderedProjectIds(panelRoot), ['p2', 'p1', 'u3', 'u2', 'u1']);
   const toast = overlayLayer.querySelector('.gp-toast')!;
   assert.equal(toast.dataset.gpMotionState, 'open');
   assert.ok(toast.textContent.includes('Could not reorder projects'));
 
-  // 3. Successful reorder persists end-to-end through real background service
-  assignProjectRects(panelRoot);
-  const u3RowAgain = panelRoot.querySelector('.gp-project[data-gp-project-id="u3"] .gp-project-row')!;
-  const u1RowAgain = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"] .gp-project-row')!;
-  dispatchDrag(u3RowAgain, 'dragstart');
-  dispatchDrag(u1RowAgain, 'dragover', { clientY: u1RowAgain.getBoundingClientRect().top + 4 });
-  dispatchDrag(u1RowAgain, 'drop', { clientY: u1RowAgain.getBoundingClientRect().top + 4 });
-  await flushTicks(30);
-
-  assert.deepEqual(getRenderedProjectIds(panelRoot), ['u3', 'u1', 'u2']);
-  const stored = await service.handleMessage({ type: 'getState' });
-  assert.equal(stored.ok, true);
-  assert.deepEqual(
-    sortedProjects(stored.ok && stored.state ? stored.state.projects : []).map((p) => p.id),
-    ['u3', 'u1', 'u2']
-  );
-
-  // 4. Native chat drag into folder + project chat drag back to native Chats still work end-to-end
+  // 5. Native chat drag into folder + folder chat drag back to native Chats still work end-to-end
+  holdReorder = false;
   const nativeRow = surface.rows[0].row;
   const nativeDt = createFakeDataTransfer();
   dispatchDrag(nativeRow, 'dragstart', { dataTransfer: nativeDt });
-  const u2Row = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"] .gp-project-row')!;
-  dispatchDrag(u2Row, 'dragover', { dataTransfer: nativeDt });
-  assert.equal(u2Row.classList.contains('gp-drop-target'), true);
-  dispatchDrag(u2Row, 'drop', { dataTransfer: nativeDt });
+  const u2RowTarget = panelRoot.querySelector('.gp-project[data-gp-project-id="u2"] .gp-project-row')!;
+  dispatchDrag(u2RowTarget, 'dragover', { dataTransfer: nativeDt });
+  assert.equal(u2RowTarget.classList.contains('gp-drop-target'), true);
+  dispatchDrag(u2RowTarget, 'drop', { dataTransfer: nativeDt });
   await flushTicks(30);
-
   assert.equal(runtime.getStateSnapshot().chatIndex.get('native-chat-1')?.projectId, 'u2');
 
-  // Expand u1 and drag assigned-chat-1 back to native Chats list to unassign
-  u1RowAgain.click();
+  const u1RowExpand = panelRoot.querySelector('.gp-project[data-gp-project-id="u1"] .gp-project-row')!;
+  u1RowExpand.click();
   await flushTicks(20);
   const assignedChatRow = panelRoot.querySelector('.gp-chat-row[data-gp-chat-id="assigned-chat-1"]')!;
   dispatchDrag(assignedChatRow, 'dragstart');
@@ -682,6 +922,5 @@ test('ContentRuntime optimistically reorders folders, rolls back with error Toas
   assert.equal(surface.list.getAttribute('data-gp-drop-unassign'), 'true');
   dispatchDrag(surface.list, 'drop');
   await flushTicks(30);
-
   assert.equal(runtime.getStateSnapshot().chatIndex.get('assigned-chat-1')?.projectId, null);
 });

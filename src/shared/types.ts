@@ -47,6 +47,17 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   sortIndex: number;
+  sortUpdatedAt?: number;
+  pinnedSortIndex?: number;
+  pinnedSortUpdatedAt?: number;
+}
+
+export type ProjectReorderPosition = 'before' | 'after';
+
+export interface ProjectReorderIntent {
+  projectId: string;
+  targetProjectId: string;
+  position: ProjectReorderPosition;
 }
 
 export interface ChatRef {
@@ -92,7 +103,12 @@ export type BackgroundRequest =
   | { type: 'getState' }
   | { type: 'upsertProject'; project: Project; editing: boolean }
   | { type: 'setProjectPinned'; projectId: string; isPinned: boolean }
-  | { type: 'reorderProjects'; orderedIds: string[] }
+  | {
+      type: 'reorderProject';
+      projectId: string;
+      targetProjectId: string;
+      position: ProjectReorderPosition;
+    }
   | { type: 'deleteProject'; projectId: string }
   | {
       type: 'moveChat';

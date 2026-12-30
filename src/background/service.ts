@@ -228,7 +228,7 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
       case 'getState':
       case 'upsertProject':
       case 'setProjectPinned':
-      case 'reorderProjects':
+      case 'reorderProject':
       case 'deleteProject':
       case 'moveChat':
       case 'upsertChatRefs':
