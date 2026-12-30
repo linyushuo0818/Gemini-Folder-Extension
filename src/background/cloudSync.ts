@@ -1170,7 +1170,19 @@ export class CloudSyncManager {
 
       let currentState = localData.state;
       let currentPrompts = localData.prompts;
-      let currentTombstones = meta.tombstones;
+      let currentTombstones = {
+        projects: { ...meta.tombstones.projects },
+        chats: { ...meta.tombstones.chats },
+        prompts: { ...meta.tombstones.prompts }
+      };
+      // 先汇总所有重复副本的墓碑再逐份合并，避免先合并两份活快照时被待淘汰副本的排序字段污染。
+      for (const envelope of validEnvelopes) {
+        for (const bucket of ['projects', 'chats', 'prompts'] as const) {
+          for (const [id, ts] of Object.entries(envelope.snapshot.tombstones[bucket])) {
+            currentTombstones[bucket][id] = Math.max(currentTombstones[bucket][id] ?? 0, ts);
+          }
+        }
+      }
       let maxRemoteRev = meta.lastSyncedRev;
       let anyStateChanged = false;
       let anyPromptsChanged = false;

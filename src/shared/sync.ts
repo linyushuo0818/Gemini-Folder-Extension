@@ -738,13 +738,22 @@ function syncProjectToLocal(p: SyncProject): Project {
   };
 }
 
-// 排序字段按 (sortUpdatedAt ?? 0, sortIndex) 严格全序决胜，不依赖内容 updatedAt，保证任意三方合并满足交换律与结合律。
+// 至少一侧存在显式 sortUpdatedAt 时按 (sortUpdatedAt ?? -1, sortIndex) 独立决胜；
+// 两侧均无 sortUpdatedAt（旧格式快照）时沿用按 (updatedAt, sortIndex) 决胜，整体构成严格全序满足交换律与结合律。
 function pickSortOrder(
   a: SyncProject,
   b: SyncProject
 ): { sortIndex: number; sortUpdatedAt?: number } {
-  const aTs = a.sortUpdatedAt ?? 0;
-  const bTs = b.sortUpdatedAt ?? 0;
+  const aHasSortTs = a.sortUpdatedAt !== undefined;
+  const bHasSortTs = b.sortUpdatedAt !== undefined;
+  if (!aHasSortTs && !bHasSortTs) {
+    if (a.updatedAt !== b.updatedAt) {
+      return { sortIndex: a.updatedAt > b.updatedAt ? a.sortIndex : b.sortIndex };
+    }
+    return { sortIndex: Math.max(a.sortIndex, b.sortIndex) };
+  }
+  const aTs = a.sortUpdatedAt ?? -1;
+  const bTs = b.sortUpdatedAt ?? -1;
   if (aTs !== bTs) {
     const winner = aTs > bTs ? a : b;
     return { sortIndex: winner.sortIndex, sortUpdatedAt: winner.sortUpdatedAt };
@@ -847,20 +856,23 @@ export function mergeSyncData(
       Object.hasOwn(localTombstones.projects, id) ? localTombstones.projects[id] : 0,
       Object.hasOwn(remote.tombstones.projects, id) ? remote.tombstones.projects[id] : 0
     );
-    const winner = mergeSyncProjects(localProjectMap.get(id), remoteProjectMap.get(id));
+    const localProject = localProjectMap.get(id);
+    const remoteProject = remoteProjectMap.get(id);
+    // 先用合并后的墓碑淘汰已删除记录，防止被淘汰记录的排序字段污染存活记录或导致三方合并次序发散。
+    const liveLocal = localProject && tombstone < localProject.updatedAt ? localProject : undefined;
+    const liveRemote = remoteProject && tombstone < remoteProject.updatedAt ? remoteProject : undefined;
+    const winner = mergeSyncProjects(liveLocal, liveRemote);
+
+    if (tombstone > 0) {
+      mergedTombstones.projects[id] = tombstone;
+    }
 
     if (!winner) {
-      if (tombstone > 0) mergedTombstones.projects[id] = tombstone;
       continue;
     }
 
-    // 删除墓碑严格基于项目内容 updatedAt 判定，纯排序更新不可复活已删除项目。
-    if (tombstone >= winner.updatedAt) {
-      mergedTombstones.projects[id] = tombstone;
-    } else {
-      mergedProjects.push(syncProjectToLocal(winner));
-      survivingProjectIds.add(id);
-    }
+    mergedProjects.push(syncProjectToLocal(winner));
+    survivingProjectIds.add(id);
   }
 
   mergedProjects.sort((a, b) =>

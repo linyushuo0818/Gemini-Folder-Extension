@@ -176,7 +176,15 @@ export function applyRelativeProjectReorder(
     nextBaseOrder.forEach((project, index) => {
       const targetKey = index * PROJECT_SORT_STEP;
       if (project.sortIndex !== targetKey) {
-        updates.set(project.id, withGroupSortKey(project, false, targetKey, now));
+        let updated = withGroupSortKey(project, false, targetKey, now);
+        // 置顶项目尚无显式 pinnedSortIndex 时，先固化原回退 sortIndex，防止重整基础索引翻转置顶展示顺序。
+        if (project.isPinned === true && project.pinnedSortIndex === undefined) {
+          updated = {
+            ...updated,
+            pinnedSortIndex: project.sortIndex
+          };
+        }
+        updates.set(project.id, updated);
       }
     });
   }

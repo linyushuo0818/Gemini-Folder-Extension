@@ -535,6 +535,45 @@ test('unpinned fallback rebalance preserves pinned projects relative base positi
   assert.deepEqual(sortedProjects(afterUnpin.state!.projects).map((p) => p.id), ['u1', 'p1', 'u2', 'u4', 'u3']);
 });
 
+test('unpinned fallback rebalance snapshots fallback pinnedSortIndex so pinned display order does not flip', async () => {
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local });
+  activeCleanups.push(() => service.dispose());
+
+  // p has no explicit pinnedSortIndex (falls back to sortIndex=100); q has explicit pinnedSortIndex=200 -> pinned order is [p, q]
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u0', 'Zero', 50, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('p', 'Pinned Fallback', 100, true) });
+  await service.handleMessage({
+    type: 'upsertProject',
+    editing: false,
+    project: { ...makeProject('q', 'Pinned Explicit', 150, true), pinnedSortIndex: 200, pinnedSortUpdatedAt: 5000 }
+  });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u1', 'Tied One', 300, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u2', 'Tied Two', 300, false) });
+  await service.handleMessage({ type: 'upsertProject', editing: false, project: makeProject('u3', 'Tail', 400, false) });
+
+  const initialState = (await service.handleMessage({ type: 'getState' })).state!;
+  assert.deepEqual(sortedProjects(initialState.projects).map((item) => item.id), ['p', 'q', 'u0', 'u1', 'u2', 'u3']);
+  const pUpdatedBefore = initialState.projects.find((item) => item.id === 'p')!.updatedAt;
+
+  // Trigger unpinned fallback rebalance (u3 before tied u2) -> p.sortIndex jumps to 1024 (> q.pinnedSortIndex=200),
+  // but p.pinnedSortIndex is snapshotted at 100 so pinned order stays [p, q]!
+  const res = await service.handleMessage({
+    type: 'reorderProject',
+    projectId: 'u3',
+    targetProjectId: 'u2',
+    position: 'before',
+    pinnedGroup: false
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(sortedProjects(res.state!.projects).map((item) => item.id), ['p', 'q', 'u0', 'u1', 'u3', 'u2']);
+
+  const pAfter = res.state!.projects.find((item) => item.id === 'p')!;
+  assert.equal(pAfter.pinnedSortIndex, 100);
+  assert.equal(pAfter.sortIndex, 1024);
+  assert.equal(pAfter.updatedAt, pUpdatedBefore);
+});
+
 test('two-device Drive merge preserves remote rename and deletion when another device reorders on a stale snapshot, and converges deterministically', async () => {
   const server = new InMemoryDriveServer();
   let clock = 1_700_000_000_000;
@@ -664,9 +703,118 @@ test('two-device Drive merge preserves remote rename and deletion when another d
   assert.equal(mergedOutcomes[0][0].name, 'X-C');
   assert.equal(mergedOutcomes[0][0].sortIndex, 200);
   assert.equal(mergedOutcomes[0][0].pinnedSortIndex, 20);
+
+  // 5. Legacy snapshots (both missing sortUpdatedAt): newer content updatedAt wins even with smaller sortIndex
+  const legacyOld: StoredState = {
+    schemaVersion: 1,
+    projects: [{ ...makeProject('leg', 'Old Name', 500, false), updatedAt: 1000 }],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const legacyRestored: StoredState = {
+    schemaVersion: 1,
+    projects: [{ ...makeProject('leg', 'Restored Name', 10, false), updatedAt: 2000 }],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const legMergeAB = mergeSyncData(
+    legacyOld,
+    emptyPrompts,
+    createEmptyTombstones(),
+    extractSyncSnapshot(legacyRestored, emptyPrompts, createEmptyTombstones(), 3000),
+    3000
+  );
+  const legMergeBA = mergeSyncData(
+    legacyRestored,
+    emptyPrompts,
+    createEmptyTombstones(),
+    extractSyncSnapshot(legacyOld, emptyPrompts, createEmptyTombstones(), 3000),
+    3000
+  );
+  assert.equal(legMergeAB.state.projects[0].sortIndex, 10);
+  assert.equal(legMergeBA.state.projects[0].sortIndex, 10);
+  assert.deepEqual(legMergeAB.state.projects, legMergeBA.state.projects);
+
+  // 6. Three-snapshot merge with tombstones: dead record's sort fields cannot contaminate surviving/deleted result across all 6 orderings
+  const tombStateA: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('dead', 'Dead Stale', 999, false), updatedAt: 1000, sortUpdatedAt: 9000 },
+      { ...makeProject('alive', 'Alive A', 100, false), updatedAt: 1000, sortUpdatedAt: 2000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const tombStateB: StoredState = {
+    schemaVersion: 1,
+    projects: [{ ...makeProject('alive', 'Alive B', 200, false), updatedAt: 1500, sortUpdatedAt: 1500 }],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const tombstonesB = { projects: { dead: 1500 }, chats: {}, prompts: {} };
+  const tombStateC: StoredState = {
+    schemaVersion: 1,
+    projects: [
+      { ...makeProject('dead', 'Dead Older', 50, false), updatedAt: 1200, sortUpdatedAt: 5000 },
+      { ...makeProject('alive', 'Alive C', 300, false), updatedAt: 1200, sortUpdatedAt: 2000 }
+    ],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const tombTriples = [
+    { state: tombStateA, tombstones: createEmptyTombstones() },
+    { state: tombStateB, tombstones: tombstonesB },
+    { state: tombStateC, tombstones: createEmptyTombstones() }
+  ];
+  const tombOutcomes = permutations.map(([i, j, k]) => {
+    const first = mergeSyncData(
+      tombTriples[i].state,
+      emptyPrompts,
+      tombTriples[i].tombstones,
+      extractSyncSnapshot(tombTriples[j].state, emptyPrompts, tombTriples[j].tombstones, 9500),
+      9500
+    );
+    const second = mergeSyncData(
+      first.state,
+      emptyPrompts,
+      first.tombstones,
+      extractSyncSnapshot(tombTriples[k].state, emptyPrompts, tombTriples[k].tombstones, 9500),
+      9500
+    );
+    return { projects: second.state.projects, tombstones: second.tombstones };
+  });
+  for (let i = 1; i < tombOutcomes.length; i += 1) {
+    assert.deepEqual(tombOutcomes[i], tombOutcomes[0], `tombstone permutation ${i} must match permutation 0`);
+  }
+  assert.deepEqual(tombOutcomes[0].projects.map((p) => p.id), ['alive']);
+  assert.equal(tombOutcomes[0].tombstones.projects['dead'], 1500);
+
+  // Pairwise tombstone filtering: dead local copy with higher sortUpdatedAt must not contaminate recreated remote copy
+  const deadLocal: StoredState = {
+    schemaVersion: 1,
+    projects: [{ ...makeProject('reborn', 'Old', 999, false), updatedAt: 1000, sortUpdatedAt: 9000 }],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const rebornRemote: StoredState = {
+    schemaVersion: 1,
+    projects: [{ ...makeProject('reborn', 'Reborn', 10, false), updatedAt: 2000, sortUpdatedAt: 2000 }],
+    chatIndex: {},
+    uiPrefs: { projectsCollapsed: false }
+  };
+  const rebornMerge = mergeSyncData(
+    deadLocal,
+    emptyPrompts,
+    createEmptyTombstones(),
+    extractSyncSnapshot(rebornRemote, emptyPrompts, { projects: { reborn: 1500 }, chats: {}, prompts: {} }, 9500),
+    9500
+  );
+  assert.equal(rebornMerge.state.projects[0].name, 'Reborn');
+  assert.equal(rebornMerge.state.projects[0].sortIndex, 10);
+  assert.equal(rebornMerge.state.projects[0].sortUpdatedAt, 2000);
 });
 
-test('restoreBackup raises sort timestamps above all duplicate Drive files and legacy client writeback preserves pinnedSortIndex', async () => {
+test('restoreBackup raises sort timestamps above unpulled duplicate Drive files and legacy client writeback preserves pinnedSortIndex', async () => {
   const server = new InMemoryDriveServer();
   let clock = 1_700_000_000_000;
   const now = () => {
@@ -674,7 +822,7 @@ test('restoreBackup raises sort timestamps above all duplicate Drive files and l
     return clock;
   };
 
-  // Seed two duplicate Drive files: file-1 has higher content updatedAt, file-2 has MUCH higher sortUpdatedAt & pinnedSortUpdatedAt
+  // Start clean and connect first so local prevState only has low timestamps (<= 5000)
   const emptyPrompts = { prompts: {}, version: 1 as const };
   const dup1State: StoredState = {
     schemaVersion: 1,
@@ -685,6 +833,23 @@ test('restoreBackup raises sort timestamps above all duplicate Drive files and l
     chatIndex: {},
     uiPrefs: { projectsCollapsed: false }
   };
+  const snap1 = extractSyncSnapshot(dup1State, emptyPrompts, createEmptyTombstones(), now());
+  server.files.set('dup-file-1', {
+    id: 'dup-file-1',
+    version: 1,
+    modifiedTime: new Date(now()).toISOString(),
+    content: JSON.stringify({ v: 1, clientId: 'c1', rev: 1, updatedAt: 5000, hash: computeSnapshotHash(snap1), snapshot: snap1 })
+  });
+
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local, drive: server.createClient(local, now), now, debounceMs: 10 });
+  activeCleanups.push(() => service.dispose());
+
+  assert.equal((await service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
+  const localBeforeRestore = (await service.handleMessage({ type: 'getState' })).state!;
+  assert.ok(localBeforeRestore.projects.every((p) => (p.sortUpdatedAt ?? 0) <= 5000 && (p.pinnedSortUpdatedAt ?? 0) <= 5000));
+
+  // AFTER connect, inject unpulled duplicate Drive file with lower updatedAt (4000) but MUCH higher sortUpdatedAt & pinnedSortUpdatedAt
   const dup2State: StoredState = {
     schemaVersion: 1,
     projects: [
@@ -694,33 +859,12 @@ test('restoreBackup raises sort timestamps above all duplicate Drive files and l
     chatIndex: {},
     uiPrefs: { projectsCollapsed: false }
   };
-  const snap1 = extractSyncSnapshot(dup1State, emptyPrompts, createEmptyTombstones(), now());
   const snap2 = extractSyncSnapshot(dup2State, emptyPrompts, createEmptyTombstones(), now());
-  server.files.set('dup-file-1', {
-    id: 'dup-file-1',
-    version: 1,
-    modifiedTime: new Date(now()).toISOString(),
-    content: JSON.stringify({ v: 1, clientId: 'c1', rev: 1, updatedAt: 5000, hash: computeSnapshotHash(snap1), snapshot: snap1 })
-  });
   server.files.set('dup-file-2', {
     id: 'dup-file-2',
     version: 1,
     modifiedTime: new Date(now()).toISOString(),
     content: JSON.stringify({ v: 1, clientId: 'c2', rev: 2, updatedAt: 4000, hash: computeSnapshotHash(snap2), snapshot: snap2 })
-  });
-
-  const local = new InMemoryStorageArea();
-  const service = createBackgroundService({ local, drive: server.createClient(local, now), now, debounceMs: 10 });
-  activeCleanups.push(() => service.dispose());
-
-  assert.equal((await service.handleMessage({ type: 'connectGoogleDrive' })).ok, true);
-
-  // Re-insert dup-file-2 with higher sort timestamps right before restoreBackup to simulate duplicate Drive files present during restore
-  server.files.set('dup-file-2', {
-    id: 'dup-file-2',
-    version: 2,
-    modifiedTime: new Date(now()).toISOString(),
-    content: JSON.stringify({ v: 1, clientId: 'c2', rev: 3, updatedAt: 4000, hash: computeSnapshotHash(snap2), snapshot: snap2 })
   });
 
   const backupOrder: StoredState = {
@@ -738,10 +882,11 @@ test('restoreBackup raises sort timestamps above all duplicate Drive files and l
   });
   assert.equal(restoreRes.ok, true);
 
-  // Subsequent syncNow reconciles any remaining duplicate file -> restored order [p1, p2] must stay intact
+  // Subsequent syncNow heals dup-file-2 -> restored order [p1, p2] must stay intact (not reverted by dup-file-2's 9_999_999_999_500)
   assert.equal((await service.handleMessage({ type: 'syncNow' })).ok, true);
   const afterRestoreSync = (await service.handleMessage({ type: 'getState' })).state!;
   assert.deepEqual(sortedProjects(afterRestoreSync.projects).map((p) => p.id), ['p1', 'p2']);
+  assert.ok(afterRestoreSync.projects.every((p) => (p.pinnedSortUpdatedAt ?? 0) > 9_999_999_999_500));
 
   // Now reorder pinned group on new client (p2 before p1) and sync to Drive
   assert.equal(
