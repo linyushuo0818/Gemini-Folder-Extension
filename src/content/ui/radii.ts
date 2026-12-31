@@ -30,7 +30,7 @@ export const RADIUS_TOKENS_CSS = `
     --gp-radius-prompt-modal: calc(var(--gp-radius-control) + var(--gp-prompt-footer-inset) * var(--gp-corner-offset-k) + .5px);
     --gp-radius-prompt-textarea: var(--gp-radius-control);
 
-    --gp-library-inset: 12px;
+    --gp-library-inset: 8px;
     --gp-radius-library-item: var(--gp-radius-control);
     --gp-radius-library: calc(var(--gp-radius-library-item) + var(--gp-library-inset) * var(--gp-corner-offset-k) + .5px);
 

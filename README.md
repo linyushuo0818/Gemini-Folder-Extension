@@ -26,17 +26,17 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 ## Key Features
 
 - Choose **New Project** for your first folder. After that, use **+** next to **Projects**, even when the list is collapsed. Hover over **+** or focus it with the keyboard to see **New Project**.
-- Enter a name and press Enter to create a project, or choose a color, style, and icon directly in the same dialog before saving.
+- Enter a name and optionally choose a color, style, and icon. Press Enter or use the checkmark at the bottom right to save. **Cancel** is at the bottom left.
 - Collapsed projects show their chat counts. Expand a project to load its chats, newest first. The current chat is highlighted in the project color.
 - Move existing chats into projects (via menu or drag-and-drop)
 - Remove chats from a project while keeping them in Gemini
 - Pick a project icon and choose a multicolor palette or a preset color
-- Choose a folder preview next to the color palette to switch between Outline, Solid, and Duotone. Hover over a preview to see its name.
+- Open the color selector to choose a swatch. Press Esc to dismiss the palette without closing the dialog. Select a folder preview to switch between Outline, Solid, and Duotone. Hover over a preview to see its name.
 - Pin, edit, or delete projects from the project menu. Pinned projects appear first with a filled pin icon in both the sidebar and the **Move to Project** menus. Unpin a project to return it to its original position.
 - Drag and drop projects to reorder them within the pinned or unpinned list; unpinning a project still returns it to its original unpinned position.
 - Optionally connect **Google Drive** from the Projects header menu to sync projects, project chat assignments, and prompts across devices and browsers (Chrome, Edge, Brave, Aside, Arc, etc.) via your private Google Drive app data folder (`appDataFolder`). Off by default — leave disconnected to keep everything strictly local on your device.
 - Back up and restore projects and prompts as a local JSON file
-- Open the Prompt Library from the message box. It opens below the composer when space permits and above it near the bottom of the page. Start typing or select the magnifying glass to search. Select **+** to create a prompt or the pencil on a row to edit it. Use **↑/↓** to navigate, **Enter** to insert, and **Esc** to close. **Ctrl+Enter** (**⌘+Enter** on Mac) inserts a prompt and keeps the picker open.
+- Open the Prompt Library from the message box. It opens below the composer when space permits and above it near the bottom of the page. Start typing or select the magnifying glass to search. Use **×** to clear and collapse the search field. Select **+** to create a prompt or the pencil on a row to edit it. Use **↑/↓** to navigate, **Enter** to insert, and **Esc** to close. **Ctrl+Enter** (**⌘+Enter** on Mac) inserts a prompt and keeps the picker open.
 - Automatic per-Google-account isolation: projects, chat assignments, prompts, response fold states, and optional Google Drive sync are scoped per signed-in Google account
 - Local-first storage: all data is stored in your browser's local storage by default
 

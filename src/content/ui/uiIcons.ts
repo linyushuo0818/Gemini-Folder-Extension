@@ -38,6 +38,8 @@ export const UI_ICONS = {
   plus: "<path d=\"M12 4L12 20M4 12L20 12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
   // Kubai: x
   x: "<path d=\"M6 6L18 18M18 6L6 18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+  // Kubai: check
+  check: '<path d="M4 11.785L9.617 17.402L20 5.998" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>',
   // Kubai: pin
   pin: pinShape('none'),
   pinFilled: pinShape('currentColor'),

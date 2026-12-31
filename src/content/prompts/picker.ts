@@ -448,7 +448,7 @@ export class PromptPicker {
     }, 0);
     const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
     const borders = picker.offsetHeight - picker.clientHeight;
-    const height = Math.ceil(header.offsetHeight + listHeight + borders);
+    const height = header.offsetHeight + listHeight + borders;
     if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
       this.lockedHeight = height;
     }
@@ -472,8 +472,19 @@ export class PromptPicker {
       .picker {
         width: 400px; max-height: calc(100dvh - 24px); position: relative;
         display: flex; flex-direction: column; overflow: hidden;
-        background: color-mix(in srgb, var(--gp-surface) 93%, transparent); color: var(--gp-fg);
-        backdrop-filter: blur(24px) saturate(125%);
+        --gp-surface: light-dark(#fff, #202124);
+        --gp-fg: light-dark(#181a1e, #f6f7f9);
+        --gp-fg-secondary: light-dark(#42464d, #d4d7dc);
+        --gp-fg-tertiary: light-dark(#636973, #b1b5bd);
+        --gp-border: light-dark(rgb(32 42 56 / .12), rgb(255 255 255 / .17));
+        --gp-control-border: light-dark(rgb(24 32 48 / .09), rgb(255 255 255 / .12));
+        --gp-surface-sunken: light-dark(rgb(255 255 255 / .64), rgb(255 255 255 / .09));
+        --gp-bg-active: light-dark(rgb(44 63 90 / .075), rgb(225 235 255 / .105));
+        --gp-bg-hover: var(--gp-bg-active);
+        --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .21));
+        --gp-shadow-menu: inset 0 1px 0 var(--glass-edge), 0 12px 32px rgb(10 18 32 / .14), 0 2px 8px rgb(10 18 32 / .06);
+        background: color-mix(in srgb, var(--gp-surface) 78%, transparent); color: var(--gp-fg);
+        backdrop-filter: blur(28px) saturate(115%);
         border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
@@ -482,35 +493,48 @@ export class PromptPicker {
       .picker[data-gp-motion-state="open"]:has(+ .modal-overlay[data-gp-motion-state="open"]) {
         opacity: 0; pointer-events: none; transform: scale(.97);
       }
-      .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 10px 12px 0; }
+      .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 10px 10px 0; }
       .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
       .library-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .btn-new, .search-box {
         position: relative; display: flex; align-items: center; justify-content: center;
         flex: 0 0 32px; height: 32px; min-width: 0; padding: 0; border: none;
         background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
-        box-shadow: inset 0 0 0 1px var(--gp-control-border), 0 1px 3px rgb(0 0 0 / .05);
-        transition: background-color var(--gp-transition), flex-basis var(--gp-transition);
+        box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 2px 5px rgb(12 24 42 / .07);
+        transition: background-color var(--gp-transition), flex-grow 200ms cubic-bezier(.4, 0, .2, 1);
       }
-      .btn-new:hover:not(:disabled), .search-box:has(.search-input:enabled):hover { background: var(--gp-bg-hover); }
-      .search-box:has(.search-clear:not([hidden])) { flex-basis: calc(100% - 40px); }
-      .search-box:has(.search-input:focus-visible) { box-shadow: inset 0 0 0 1px var(--gp-focus); }
-      .search-icon { display: flex; position: absolute; left: 7px; pointer-events: none; }
-      .search-input { width: 100%; min-width: 0; height: 100%; border: 0; background: transparent; padding: 0 32px; font-size: 14px; border-radius: inherit; }
+      .btn-new:hover:not(:disabled), .search-box:has(.search-clear[hidden]):hover { background-color: var(--gp-bg-hover); }
+      .search-box:has(.search-clear:not([hidden])) {
+        flex-grow: 1;
+        transition: flex-grow 280ms cubic-bezier(.22, .8, .25, 1), background-color var(--gp-transition);
+      }
+      .search-box:has(.search-input:focus-visible) { outline: 1px solid var(--gp-control-border); outline-offset: 1px; }
+      .search-icon { display: flex; position: absolute; left: 7px; pointer-events: none; transition: transform 240ms ease; }
+      .search-box:has(.search-clear:not([hidden])) .search-icon { transform: translateX(3px) scale(.92); }
+      .search-input {
+        position: absolute; inset: 0; width: 100%; min-width: 0; border: 0; background: transparent;
+        padding: 0 34px; font-size: 14px; border-radius: inherit; transition: opacity 130ms ease 65ms;
+      }
       .search-input:focus-visible { outline: none; }
-      .search-box:has(.search-clear[hidden]) .search-input { opacity: 0; cursor: pointer; padding: 0; }
-      .search-clear { position: absolute; right: 2px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
-      .search-clear[hidden] { display: none; }
-      .search-clear:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
-      .search-clear svg { width: 14px; height: 14px; }
+      .search-box:has(.search-clear[hidden]) .search-input { opacity: 0; cursor: pointer; padding: 0; transition: opacity 70ms; }
+      .search-clear {
+        position: absolute; right: 2px; display: grid; place-items: center; width: 28px; height: 28px;
+        padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--gp-surface);
+        transition: opacity 120ms ease 90ms, transform 180ms ease 75ms, display 200ms allow-discrete;
+      }
+      .search-clear[hidden] { display: none; opacity: 0; transform: scale(.6); pointer-events: none; transition-delay: 0ms; transition-duration: 80ms; }
+      @starting-style { .search-clear:not([hidden]) { opacity: 0; transform: scale(.6); } }
+      .search-clear svg { width: 17px; height: 17px; padding: 1px; border-radius: 50%; background: var(--gp-fg-tertiary); }
+      .search-clear:hover svg { background: var(--gp-fg-secondary); }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
-      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px var(--gp-library-inset) var(--gp-library-inset); scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
       .empty-action-btn { height: 30px; padding: 0 12px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); background: transparent; color: var(--gp-fg); font-size: 13px; font-weight: 500; transition: background var(--gp-transition); }
       .empty-action-btn:hover { background: var(--gp-bg-hover); }
-      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); margin-bottom: 2px; transition: background var(--gp-transition); }
+      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); transition: background var(--gp-transition); }
+      .item:not(:last-child) { margin-bottom: 2px; }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }

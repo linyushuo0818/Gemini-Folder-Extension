@@ -163,6 +163,7 @@ test('projectModal switches duotone/outline/solid icon styles and multicolor/ada
 
   // Select adaptive color
   const adaptiveDot = modal.element.querySelector<FixtureButtonElement>(`[data-gp-color="${ADAPTIVE_PROJECT_COLOR}"]`)!;
+  modal.element.querySelector('.gp-color-picker')!.click();
   adaptiveDot.click();
   assert.equal(modal.element.hasAttribute('data-gp-icon-palette'), false);
   assert.equal(adaptiveDot.getAttribute('aria-pressed'), 'true');
@@ -223,7 +224,7 @@ test('projectModal locks controls while saving and retains full draft + assignCo
   confirm.click();
   assert.equal(modal.isSaving(), true);
   assert.equal(dialog.getAttribute('aria-busy'), 'true');
-  assert.equal(confirm.textContent, 'Saving…');
+  assert.equal(confirm.getAttribute('aria-label'), 'Saving…');
   assert.equal(input.disabled, true);
   assert.equal(confirm.disabled, true);
 
@@ -239,7 +240,7 @@ test('projectModal locks controls while saving and retains full draft + assignCo
   assert.equal(modal.isSaving(), false);
   assert.equal(modal.isOpen(), true);
   assert.equal(dialog.getAttribute('aria-busy'), 'false');
-  assert.equal(confirm.textContent, 'Done');
+  assert.equal(confirm.getAttribute('aria-label'), 'Done');
   assert.equal(input.disabled, false);
   assert.equal(confirm.disabled, false);
   assert.equal(input.value, 'Q4 Budget');

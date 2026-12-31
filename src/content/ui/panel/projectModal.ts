@@ -63,7 +63,12 @@ export function createProjectModal(
       <p class="gp-form-status" role="alert" data-gp-form-status></p>
       <div class="gp-template-row" data-gp-template-row role="group" aria-label="Project icon">
         <div class="gp-icon-toolbar">
-          <div class="gp-color-row" role="group" aria-label="Project color">
+          <button class="gp-color-picker" type="button" aria-expanded="false" aria-controls="gp-color-options">
+            <span class="gp-color-sample" aria-hidden="true"></span>
+            <span class="gp-color-name"></span>
+            ${renderUiIcon('chevronDown', 16)}
+          </button>
+          <div id="gp-color-options" class="gp-color-row" role="group" aria-label="Project color" hidden>
             <button class="gp-color-dot gp-color-multicolor" type="button" data-gp-color="${MULTICOLOR}"
               title="Multicolor" aria-label="Multicolor" aria-pressed="false"></button>
             ${COLOR_OPTIONS.map(({ color, label }) => `
@@ -95,9 +100,11 @@ export function createProjectModal(
         </div>
       </div>
       </div>
-      <div class="gp-modal-actions">
+      <div class="gp-modal-actions gp-project-actions">
         <button class="gp-tool-button" type="button" data-gp-action="cancel" data-gp-press>Cancel</button>
-        <button class="gp-primary" data-gp-action="confirm" data-gp-press disabled>Done</button>
+        <button class="gp-primary" type="button" data-gp-action="confirm" data-gp-press disabled>
+          ${renderUiIcon('check', 22)}
+        </button>
       </div>
     </div>
   `;
@@ -115,6 +122,10 @@ export function createProjectModal(
   const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher');
   const iconStyleInputs = backdrop.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
   const iconOptions = backdrop.querySelectorAll<HTMLButtonElement>('[data-gp-template]');
+  const colorPicker = backdrop.querySelector<HTMLButtonElement>('.gp-color-picker')!;
+  const colorRow = backdrop.querySelector<HTMLElement>('.gp-color-row')!;
+  const colorSample = colorPicker.querySelector<HTMLElement>('.gp-color-sample')!;
+  const colorName = colorPicker.querySelector<HTMLElement>('.gp-color-name')!;
   const colorOptions = backdrop.querySelectorAll<HTMLButtonElement>('[data-gp-color]');
 
   const iconMotion = bindProjectIconMotion(
@@ -178,11 +189,22 @@ export function createProjectModal(
     });
   }
 
+  function setPaletteOpen(open: boolean) {
+    colorRow.hidden = !open;
+    colorPicker.setAttribute('aria-expanded', String(open));
+  }
+
   function syncColorSelection() {
     backdrop.toggleAttribute('data-gp-icon-palette', selectedColor === MULTICOLOR);
     const color = resolveProjectIconColor(selectedColor);
     backdrop.style.setProperty('--gp-grid-icon-color', color ?? '');
     const selection = selectedColor.toLowerCase();
+    const label = selectedColor === MULTICOLOR ? 'Multicolor'
+      : COLOR_OPTIONS.find(option => option.color.toLowerCase() === selection)?.label ?? selectedColor;
+    colorName.textContent = label;
+    colorPicker.setAttribute('aria-label', `Project color: ${label}`);
+    colorSample.classList.toggle('gp-color-multicolor', selectedColor === MULTICOLOR);
+    colorSample.style.setProperty('--gp-choice-color', selectedColor === MULTICOLOR ? '' : color ?? 'var(--gp-fg)');
     colorOptions.forEach((option) => {
       const isSelected = option.dataset.gpColor!.toLowerCase() === selection;
       option.classList.toggle('selected', isSelected);
@@ -194,6 +216,11 @@ export function createProjectModal(
     statusEl.textContent = message;
   }
 
+  function setConfirmLabel(label: string) {
+    confirmButton.setAttribute('aria-label', label);
+    confirmButton.title = label;
+  }
+
   function setSaving(next: boolean) {
     if (saving === next) return;
     saving = next;
@@ -203,14 +230,14 @@ export function createProjectModal(
         disabledBeforeSave.set(control, control.disabled);
         control.disabled = true;
       });
-      confirmButton.textContent = 'Saving…';
+      setConfirmLabel('Saving…');
       dialog.focus({ preventScroll: true });
     } else {
       disabledBeforeSave.forEach((disabled, control) => {
         control.disabled = disabled;
       });
       disabledBeforeSave.clear();
-      confirmButton.textContent = confirmLabel;
+      setConfirmLabel(confirmLabel);
     }
   }
 
@@ -221,9 +248,10 @@ export function createProjectModal(
     confirmLabel = config.confirmLabel;
     inputDirty = false;
     titleEl.textContent = config.title;
-    confirmButton.textContent = config.confirmLabel;
+    setConfirmLabel(confirmLabel);
     input.value = config.name;
     templateRow.style.display = 'flex';
+    setPaletteOpen(false);
     setError('');
     showSurface(backdrop, 'modal', 'flex');
     input.focus();
@@ -312,11 +340,24 @@ export function createProjectModal(
     await callbacks.onSaved?.(projectData, isEdit, assignChatId);
   }
 
+  colorPicker.addEventListener('click', () => {
+    setPaletteOpen(colorRow.hidden);
+  }, { signal });
+
+  function dismissPalette(event: Event) {
+    if (colorRow.hidden || event.composedPath().includes(colorPicker) || event.composedPath().includes(colorRow)) return;
+    setPaletteOpen(false);
+  }
+  backdrop.addEventListener('focusin', dismissPalette, { signal });
+  backdrop.addEventListener('click', dismissPalette, { signal });
+
   colorOptions.forEach((option) => {
     option.addEventListener('click', () => {
       selectedColor = option.dataset.gpColor!;
       syncColorSelection();
       updateIconButton();
+      setPaletteOpen(false);
+      colorPicker.focus({ preventScroll: true });
     }, { signal });
   });
 
@@ -366,6 +407,11 @@ export function createProjectModal(
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (!colorRow.hidden) {
+        setPaletteOpen(false);
+        colorPicker.focus({ preventScroll: true });
+        return;
+      }
       close();
     } else if (event.key === 'Tab') {
       const controls = Array.from(backdrop.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'))
