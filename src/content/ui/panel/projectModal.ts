@@ -15,8 +15,18 @@ import {
   renderIconSvg,
   resolveProjectIconColor
 } from '../icons';
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  DISABLED_ACTION_GLASS_OPTICS,
+  mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
+  type GlassLayerHandle
+} from '../liquidGlass';
 import { hideSurface, showSurface } from '../motion';
 import { bindProjectIconMotion } from '../projectIconMotion';
+import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../theme';
 import { renderUiIcon } from '../uiIcons';
 
 type ModalMode = 'create' | 'edit';
@@ -26,7 +36,7 @@ function renderProjectNameInputWithIcon(): string {
   return `
     <div class="gp-namebox" data-gp-namebox>
       <span class="gp-icon-button" data-gp-current-icon aria-hidden="true"></span>
-      <input class="gp-name-input" data-gp-name-input type="text" placeholder="Project name" aria-label="Project name" />
+      <input class="gp-name-input" data-gp-name-input type="text" placeholder="Create" aria-label="Project name" />
     </div>
   `;
 }
@@ -54,16 +64,18 @@ export function createProjectModal(
     <div class="gp-modal" data-gp-motion-surface role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="gp-project-dialog-title">
       <div class="gp-modal-header">
         <h2 id="gp-project-dialog-title" data-gp-modal-title>Create Project</h2>
-        <button class="gp-modal-close" data-gp-action="close" aria-label="Close">
-          ${renderUiIcon('x', 18)}
-        </button>
       </div>
       <div class="gp-modal-body">
       ${renderProjectNameInputWithIcon()}
       <p class="gp-form-status" role="alert" data-gp-form-status></p>
       <div class="gp-template-row" data-gp-template-row role="group" aria-label="Project icon">
         <div class="gp-icon-toolbar">
-          <div class="gp-color-row" role="group" aria-label="Project color">
+          <button class="gp-color-picker" type="button" aria-expanded="false" aria-controls="gp-color-options">
+            <span class="gp-color-sample" aria-hidden="true"></span>
+            <span class="gp-color-name"></span>
+            ${renderUiIcon('chevronDown', 16)}
+          </button>
+          <div id="gp-color-options" class="gp-color-row" role="group" aria-label="Project color" hidden>
             <button class="gp-color-dot gp-color-multicolor" type="button" data-gp-color="${MULTICOLOR}"
               title="Multicolor" aria-label="Multicolor" aria-pressed="false"></button>
             ${COLOR_OPTIONS.map(({ color, label }) => `
@@ -72,14 +84,22 @@ export function createProjectModal(
                 ${color === ADAPTIVE_PROJECT_COLOR ? '' : `style="--gp-choice-color:${color}"`}></button>
             `).join('')}
           </div>
-          <div class="gp-icon-style-switcher" role="radiogroup" aria-label="Project icon style">
-            ${PROJECT_ICON_STYLES.map((style) => `
-              <label class="gp-icon-style-option">
-                <input type="radio" name="gp-project-icon-style" value="${style}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
-                <span>${style[0].toUpperCase() + style.slice(1)}</span>
-              </label>
-            `).join('')}
-            <span class="gp-icon-style-thumb" aria-hidden="true"></span>
+          <div class="gp-style-picker-wrap">
+            <button class="gp-style-picker" type="button" aria-expanded="false" aria-controls="gp-style-options">
+              <span class="gp-style-name"></span>
+              ${renderUiIcon('chevronDown', 16)}
+            </button>
+            <div id="gp-style-options" class="gp-icon-style-switcher" role="radiogroup" aria-label="Project icon style" hidden>
+              ${PROJECT_ICON_STYLES.map((style) => {
+                const label = style[0].toUpperCase() + style.slice(1);
+                return `
+                  <label class="gp-icon-style-option" title="${label}">
+                    <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
+                    <span>${label}</span>
+                  </label>
+                `;
+              }).join('')}
+            </div>
           </div>
         </div>
         <div class="gp-template-grid">
@@ -92,9 +112,11 @@ export function createProjectModal(
         </div>
       </div>
       </div>
-      <div class="gp-modal-actions">
+      <div class="gp-modal-actions gp-project-actions">
         <button class="gp-tool-button" type="button" data-gp-action="cancel" data-gp-press>Cancel</button>
-        <button class="gp-primary" data-gp-action="confirm" data-gp-press disabled>Done</button>
+        <button class="gp-primary" type="button" data-gp-action="confirm" data-gp-press disabled>
+          ${renderUiIcon('check', 22)}
+        </button>
       </div>
     </div>
   `;
@@ -108,10 +130,15 @@ export function createProjectModal(
   const templateRow = backdrop.querySelector<HTMLElement>('[data-gp-template-row]')!;
   const confirmButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="confirm"]')!;
   const cancelButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="cancel"]')!;
-  const closeButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="close"]')!;
-  const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher');
+  const iconStylePicker = backdrop.querySelector<HTMLButtonElement>('.gp-style-picker')!;
+  const iconStyleName = iconStylePicker.querySelector<HTMLElement>('.gp-style-name')!;
+  const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher')!;
   const iconStyleInputs = backdrop.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
   const iconOptions = backdrop.querySelectorAll<HTMLButtonElement>('[data-gp-template]');
+  const colorPicker = backdrop.querySelector<HTMLButtonElement>('.gp-color-picker')!;
+  const colorRow = backdrop.querySelector<HTMLElement>('.gp-color-row')!;
+  const colorSample = colorPicker.querySelector<HTMLElement>('.gp-color-sample')!;
+  const colorName = colorPicker.querySelector<HTMLElement>('.gp-color-name')!;
   const colorOptions = backdrop.querySelectorAll<HTMLButtonElement>('[data-gp-color]');
 
   const iconMotion = bindProjectIconMotion(
@@ -133,7 +160,112 @@ export function createProjectModal(
   let inputDirty = false;
   let saving = false;
   let confirmLabel = 'Done';
+  let currentTheme: GeminiTheme = resolveGeminiTheme();
+  let confirmGlass: GlassLayerHandle | null = null;
+  let cancelGlass: GlassLayerHandle | null = null;
+  let colorGlass: GlassLayerHandle | null = null;
+  let styleGlass: GlassLayerHandle | null = null;
   const disabledBeforeSave = new Map<HTMLInputElement | HTMLButtonElement, boolean>();
+
+  function getConfirmGlassPatch(disabled: boolean) {
+    return {
+      theme: currentTheme,
+      tint: disabled ? 0.86 : 0.84,
+      swell: !disabled,
+      pull: !disabled,
+      button: !disabled,
+      optics: disabled ? DISABLED_ACTION_GLASS_OPTICS : PRIMARY_ACTION_GLASS_OPTICS
+    };
+  }
+
+  function syncConfirmGlass() {
+    confirmGlass?.update(getConfirmGlassPatch(confirmButton.disabled || saving));
+  }
+
+  function mountGlass() {
+    unmountGlass();
+    currentTheme = resolveGeminiTheme();
+    const disabled = confirmButton.disabled || saving;
+    confirmGlass = mountGlassLayer(confirmButton, {
+      surface: 'liquid',
+      blur: 1.6,
+      restHeight: 40,
+      backdropRoot: () => dialog,
+      ...getConfirmGlassPatch(disabled)
+    });
+    cancelGlass = mountGlassLayer(cancelButton, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 40,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+    colorGlass = mountGlassLayer(colorPicker, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 36,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+    styleGlass = mountGlassLayer(iconStylePicker, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 36,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+  }
+
+  function unmountGlass() {
+    confirmGlass?.destroy();
+    confirmGlass = null;
+    cancelGlass?.destroy();
+    cancelGlass = null;
+    colorGlass?.destroy();
+    colorGlass = null;
+    styleGlass?.destroy();
+    styleGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  function measureGlass() {
+    confirmGlass?.measure();
+    cancelGlass?.measure();
+    colorGlass?.measure();
+    styleGlass?.measure();
+  }
+
+  const stopThemeObserver = observeGeminiTheme((theme) => {
+    currentTheme = theme;
+    syncConfirmGlass();
+    cancelGlass?.update({ theme });
+    colorGlass?.update({ theme });
+    styleGlass?.update({ theme });
+  });
+  signal.addEventListener('abort', () => {
+    stopThemeObserver();
+    unmountGlass();
+  }, { once: true });
+
+  dialog.addEventListener('transitionend', (event) => {
+    if (event.target === dialog && isOpen()) measureGlass();
+  }, { signal });
 
   function isOpen(): boolean {
     return backdrop.dataset.gpMotionState === 'open';
@@ -143,8 +275,21 @@ export function createProjectModal(
     return selectedColor === MULTICOLOR ? getPaletteIconColor(selectedIcon) : selectedColor;
   }
 
+  function formatStyleLabel(style: ProjectIconStyle): string {
+    return style[0].toUpperCase() + style.slice(1);
+  }
+
   function updateIconButton() {
     iconPreview.innerHTML = renderIconSvg(selectedIcon, iconStyle, getIconColor());
+    const styleLabel = formatStyleLabel(iconStyle);
+    iconStyleName.textContent = styleLabel;
+    iconStylePicker.setAttribute('aria-label', `Project icon style: ${styleLabel}`);
+  }
+
+  function setStyleMenuOpen(open: boolean) {
+    if (open) setPaletteOpen(false);
+    iconStyleSwitcher.hidden = !open;
+    iconStylePicker.setAttribute('aria-expanded', String(open));
   }
 
   function renderIcons(instant = false) {
@@ -175,11 +320,26 @@ export function createProjectModal(
     });
   }
 
+  function setPaletteOpen(open: boolean) {
+    if (open) {
+      iconStyleSwitcher.hidden = true;
+      iconStylePicker.setAttribute('aria-expanded', 'false');
+    }
+    colorRow.hidden = !open;
+    colorPicker.setAttribute('aria-expanded', String(open));
+  }
+
   function syncColorSelection() {
     backdrop.toggleAttribute('data-gp-icon-palette', selectedColor === MULTICOLOR);
     const color = resolveProjectIconColor(selectedColor);
     backdrop.style.setProperty('--gp-grid-icon-color', color ?? '');
     const selection = selectedColor.toLowerCase();
+    const label = selectedColor === MULTICOLOR ? 'Multicolor'
+      : COLOR_OPTIONS.find(option => option.color.toLowerCase() === selection)?.label ?? selectedColor;
+    colorName.textContent = label;
+    colorPicker.setAttribute('aria-label', `Project color: ${label}`);
+    colorSample.classList.toggle('gp-color-multicolor', selectedColor === MULTICOLOR);
+    colorSample.style.setProperty('--gp-choice-color', selectedColor === MULTICOLOR ? '' : color ?? 'var(--gp-fg)');
     colorOptions.forEach((option) => {
       const isSelected = option.dataset.gpColor!.toLowerCase() === selection;
       option.classList.toggle('selected', isSelected);
@@ -191,6 +351,11 @@ export function createProjectModal(
     statusEl.textContent = message;
   }
 
+  function setConfirmLabel(label: string) {
+    confirmButton.setAttribute('aria-label', label);
+    confirmButton.title = label;
+  }
+
   function setSaving(next: boolean) {
     if (saving === next) return;
     saving = next;
@@ -200,27 +365,31 @@ export function createProjectModal(
         disabledBeforeSave.set(control, control.disabled);
         control.disabled = true;
       });
-      confirmButton.textContent = 'Saving…';
+      setConfirmLabel('Saving…');
       dialog.focus({ preventScroll: true });
     } else {
       disabledBeforeSave.forEach((disabled, control) => {
         control.disabled = disabled;
       });
       disabledBeforeSave.clear();
-      confirmButton.textContent = confirmLabel;
+      setConfirmLabel(confirmLabel);
     }
+    syncConfirmGlass();
   }
 
-  function openDialog(config: { title: string; confirmLabel: string; name: string }) {
+  function openDialog(config: { title: string; confirmLabel: string; name: string; placeholder: string }) {
     if (saving) return;
     callbacks.onBeforeOpen?.();
     draftId = editingProjectId || crypto.randomUUID();
     confirmLabel = config.confirmLabel;
     inputDirty = false;
     titleEl.textContent = config.title;
-    confirmButton.textContent = config.confirmLabel;
+    setConfirmLabel(confirmLabel);
+    input.placeholder = config.placeholder;
     input.value = config.name;
     templateRow.style.display = 'flex';
+    setPaletteOpen(false);
+    setStyleMenuOpen(false);
     setError('');
     showSurface(backdrop, 'modal', 'flex');
     input.focus();
@@ -228,6 +397,7 @@ export function createProjectModal(
     renderIcons(true);
     syncIconSelection();
     syncColorSelection();
+    mountGlass();
   }
 
   function openCreate(options?: ProjectModalCreateOptions) {
@@ -242,7 +412,8 @@ export function createProjectModal(
     openDialog({
       title: 'Create Project',
       confirmLabel: 'Done',
-      name: ''
+      name: '',
+      placeholder: 'Create'
     });
   }
 
@@ -258,13 +429,15 @@ export function createProjectModal(
     openDialog({
       title: 'Edit Project',
       confirmLabel: 'Save',
-      name: project.name
+      name: project.name,
+      placeholder: 'Name'
     });
   }
 
   function close() {
     if (saving || !isOpen()) return;
     const returnId = editingProjectId;
+    unmountGlass();
     hideSurface(backdrop);
     pendingAssignConversationId = null;
     const target = callbacks.resolveReturnFocus?.(returnId) ?? null;
@@ -309,11 +482,33 @@ export function createProjectModal(
     await callbacks.onSaved?.(projectData, isEdit, assignChatId);
   }
 
+  colorPicker.addEventListener('click', () => {
+    setPaletteOpen(colorRow.hidden);
+  }, { signal });
+
+  iconStylePicker.addEventListener('click', () => {
+    setStyleMenuOpen(iconStyleSwitcher.hidden);
+  }, { signal });
+
+  function dismissPopovers(event: Event) {
+    const path = event.composedPath();
+    if (!colorRow.hidden && !path.includes(colorPicker) && !path.includes(colorRow)) {
+      setPaletteOpen(false);
+    }
+    if (!iconStyleSwitcher.hidden && !path.includes(iconStylePicker) && !path.includes(iconStyleSwitcher)) {
+      setStyleMenuOpen(false);
+    }
+  }
+  backdrop.addEventListener('focusin', dismissPopovers, { signal });
+  backdrop.addEventListener('click', dismissPopovers, { signal });
+
   colorOptions.forEach((option) => {
     option.addEventListener('click', () => {
       selectedColor = option.dataset.gpColor!;
       syncColorSelection();
       updateIconButton();
+      setPaletteOpen(false);
+      colorPicker.focus({ preventScroll: true });
     }, { signal });
   });
 
@@ -322,6 +517,7 @@ export function createProjectModal(
     if (!(target instanceof HTMLInputElement) || target.name !== 'gp-project-icon-style' || !isProjectIconStyle(target.value)) return;
     iconStyle = target.value;
     renderIcons();
+    setStyleMenuOpen(false);
   }, { signal });
 
   iconOptions.forEach((chip) => {
@@ -340,12 +536,14 @@ export function createProjectModal(
         }
       }
       confirmButton.disabled = input.value.trim().length === 0;
+      syncConfirmGlass();
     }, { signal });
   });
 
   input.addEventListener('input', () => {
     inputDirty = true;
     confirmButton.disabled = input.value.trim().length === 0;
+    syncConfirmGlass();
   }, { signal });
 
   confirmButton.addEventListener('click', () => {
@@ -353,7 +551,6 @@ export function createProjectModal(
   }, { signal });
 
   cancelButton.addEventListener('click', close, { signal });
-  closeButton.addEventListener('click', close, { signal });
   backdrop.addEventListener('click', (event) => {
     if (event.target === backdrop) close();
   }, { signal });
@@ -363,6 +560,16 @@ export function createProjectModal(
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (!colorRow.hidden) {
+        setPaletteOpen(false);
+        colorPicker.focus({ preventScroll: true });
+        return;
+      }
+      if (!iconStyleSwitcher.hidden) {
+        setStyleMenuOpen(false);
+        iconStylePicker.focus({ preventScroll: true });
+        return;
+      }
       close();
     } else if (event.key === 'Tab') {
       const controls = Array.from(backdrop.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'))

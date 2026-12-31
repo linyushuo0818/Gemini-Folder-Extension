@@ -461,12 +461,28 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
 
   const pickerHost = dom.document.getElementById('gp-prompt-picker-root')!;
   const shadow = pickerHost.shadowRoot!;
-  shadow.getElementById('btn-primary-action')!.click();
+  const newPrompt = shadow.querySelector('.header .btn-new')!;
+  assert.equal(newPrompt.getAttribute('aria-label'), 'New Prompt');
+  assert.equal(shadow.querySelector('.library-title'), null);
+  assert.equal(shadow.querySelector('.footer-action'), null);
+  const search = shadow.querySelector<FixtureInputElement>('.search-input')!;
+  assert.equal(search.getAttribute('placeholder'), 'Search');
+  assert.equal(shadow.querySelector('.search-clear'), null);
+  search.value = 'nonexistent-picker-result';
+  search.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
+  assert.equal(shadow.querySelector('.empty-box')!.textContent, 'No matching prompts');
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(picker.isVisible(), true);
+  assert.equal(search.value, '');
+  newPrompt.click();
   assert.equal(picker.isEditing(), true);
 
   const titleInput = shadow.getElementById('prompt-title') as FixtureInputElement;
   const contentInput = shadow.getElementById('prompt-content') as FixtureTextAreaElement;
   const statusEl = shadow.getElementById('form-status')!;
+  assert.equal(shadow.getElementById('modal-close'), null);
+  assert.equal(titleInput.getAttribute('placeholder'), 'Name');
+  assert.equal(contentInput.getAttribute('placeholder'), 'Prompt');
 
   titleInput.value = 'Draft Title';
   titleInput.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
@@ -1471,9 +1487,7 @@ test('PromptPicker clears PendingNewChatPill vertically when space allows and pi
   activeCleanups.push(() => picker.dispose());
   const pickerHost = dom.document.getElementById('gp-prompt-picker-root')!;
   const pickerCard = pickerHost.shadowRoot!.querySelector<FixtureElement>('.picker')!;
-  // Give header/list/footer measurable heights so measureDesiredHeight returns ~356px
-  pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 96 });
-  pickerCard.querySelector<FixtureElement>('.footer-action')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 52 });
+  pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 42 });
 
   picker.toggle(surface.composer as unknown as HTMLElement, null);
   await flushTicks();

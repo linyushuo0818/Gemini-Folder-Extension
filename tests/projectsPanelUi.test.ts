@@ -371,8 +371,12 @@ test('create and edit project modal locks template auto-fill, style/color switch
   const input = backdrop.querySelector<FixtureInputElement>('[data-gp-name-input]')!;
   const confirm = backdrop.querySelector<FixtureButtonElement>('[data-gp-action="confirm"]')!;
   assert.equal(input.value, '');
+  assert.equal(input.placeholder, 'Create');
+  assert.equal(backdrop.querySelector('[data-gp-action="close"]'), null);
   assert.equal(confirm.disabled, true);
-  assert.equal(confirm.textContent, 'Done');
+  assert.equal(confirm.getAttribute('aria-label'), 'Done');
+  assert.ok(confirm.querySelector('svg'));
+  assert.equal(confirm.textContent.trim(), '');
 
   // Mouse click (detail > 0) on template chip fills template name while input is clean
   const codingChip = backdrop.querySelector<FixtureButtonElement>('[data-gp-template="coding"]')!;
@@ -391,14 +395,60 @@ test('create and edit project modal locks template auto-fill, style/color switch
   assert.equal(travelChip.getAttribute('aria-pressed'), 'true');
   assert.equal(codingChip.getAttribute('aria-pressed'), 'false');
 
+  const options = backdrop.querySelectorAll('.gp-icon-style-option');
+  assert.equal(options.length, 3);
+  for (const option of options) {
+    const radio = option.querySelector('input')!;
+    assert.equal(radio.getAttribute('aria-label'), option.getAttribute('title'));
+    assert.equal(option.querySelector('svg'), null);
+    assert.equal(option.textContent.trim(), option.getAttribute('title'));
+  }
+
+  const stylePicker = backdrop.querySelector<FixtureButtonElement>('.gp-style-picker')!;
+  const styleMenu = backdrop.querySelector('.gp-icon-style-switcher')!;
+  assert.equal(stylePicker.querySelector('.gp-style-sample'), null);
+  assert.equal(styleMenu.hidden, true);
+  stylePicker.click();
+  assert.equal(stylePicker.getAttribute('aria-expanded'), 'true');
+  assert.equal(styleMenu.hidden, false);
+  stylePicker.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(styleMenu.hidden, true);
+  assert.equal(backdrop.dataset.gpMotionState, 'open');
+
   // Switch icon style radio to outline and pick custom hex color
+  stylePicker.click();
   const outlineRadio = backdrop.querySelector<FixtureInputElement>('input[name="gp-project-icon-style"][value="outline"]')!;
   outlineRadio.click();
   assert.equal(outlineRadio.checked, true);
+  assert.equal(styleMenu.hidden, true);
+  assert.equal(stylePicker.getAttribute('aria-label'), 'Project icon style: Outline');
   assert.match(travelChip.innerHTML, /data-gp-icon-style="outline"/);
 
+  const picker = backdrop.querySelector<FixtureButtonElement>('.gp-color-picker')!;
+  const colors = backdrop.querySelector('.gp-color-row')!;
+  assert.equal(colors.hidden, true);
+  picker.click();
+  assert.equal(picker.getAttribute('aria-expanded'), 'true');
+  picker.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(colors.hidden, true);
+  assert.equal(backdrop.dataset.gpMotionState, 'open');
   const customColorDot = backdrop.querySelectorAll<FixtureButtonElement>('[data-gp-color]')[2]!;
   const chosenColor = customColorDot.dataset.gpColor;
+  const palette = backdrop.querySelectorAll<FixtureButtonElement>('[data-gp-color]')[0]!;
+  assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), true);
+  picker.click();
+  customColorDot.click();
+  assert.equal(palette.getAttribute('aria-pressed'), 'false');
+  assert.equal(backdrop.style.getPropertyValue('--gp-grid-icon-color'), chosenColor);
+  assert.equal(colors.hidden, true);
+  assert.equal(picker.getAttribute('aria-label'), 'Project color: Red');
+  picker.click();
+  palette.click();
+  assert.equal(picker.getAttribute('aria-label'), 'Project color: Multicolor');
+  assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), true);
+  assert.equal(customColorDot.getAttribute('aria-pressed'), 'false');
+  assert.equal(travelChip.getAttribute('aria-pressed'), 'true');
+  picker.click();
   customColorDot.click();
   assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), false);
   assert.equal(customColorDot.getAttribute('aria-pressed'), 'true');
@@ -435,7 +485,8 @@ test('create and edit project modal locks template auto-fill, style/color switch
 
   assert.equal(backdrop.dataset.gpMotionState, 'open');
   assert.equal(backdrop.querySelector('[data-gp-modal-title]')!.textContent, 'Edit Project');
-  assert.equal(confirm.textContent, 'Save');
+  assert.equal(input.placeholder, 'Name');
+  assert.equal(confirm.getAttribute('aria-label'), 'Save');
   assert.equal(input.value, 'Research Core');
   assert.equal(outlineRadio.checked, true);
   assert.equal(customColorDot.dataset.gpColor, chosenColor);
@@ -472,17 +523,20 @@ test('project menu enforces two-step confirm delete and optimistic pin toggle', 
   const panelRoot = h.panelShadow.getElementById('gp-panel-root')!;
   const overlayLayer = h.overlayShadow.getElementById('gp-overlay-layer')!;
 
+  assert.equal(panelRoot.querySelector('.gp-project-pin'), null);
   // Pin project via project menu
   panelRoot.querySelector('.gp-project [data-gp-action="project-menu"]')!.click();
   const projectMenu = overlayLayer.querySelector('.gp-project-menu')!;
   assert.equal(projectMenu.dataset.gpMotionState, 'open');
   assert.ok(projectMenu.querySelector('[data-gp-menu="pin"]')!.textContent.includes('Pin'));
 
+  assert.equal(projectMenu.querySelector('[data-gp-menu="pin"] path[fill="currentColor"]'), null);
   projectMenu.querySelector('[data-gp-menu="pin"]')!.click();
   await flushMicrotasks();
   assert.equal(projectMenu.dataset.gpMotionState, 'closed');
   assert.equal(overlayLayer.querySelector('.gp-toast')!.textContent, 'Project pinned');
 
+  assert.ok(panelRoot.querySelector('.gp-project-pin path[fill="currentColor"]'));
   const afterPin = await h.service.handleMessage({ type: 'getState' });
   assert.equal(afterPin.ok && afterPin.state?.projects[0]?.isPinned, true);
 
@@ -548,6 +602,8 @@ test('section menu renders Drive sync state transitions, help disclosure, and pr
 
   assert.equal(iconMotionToggle.getAttribute('aria-checked'), 'false');
   assert.equal(foldingToggle.getAttribute('aria-checked'), 'false');
+  assert.equal(foldingToggle.querySelector('.gp-menu-switch')!.classList.contains('checked'), false);
+  assert.equal(iconMotionToggle.querySelector('.gp-menu-switch')!.classList.contains('checked'), false);
   assert.equal(h.getResponseFoldingEnabled(), false);
 
   // Connect Google Drive -> closes menu and shows toast

@@ -5,7 +5,7 @@ export const PANEL_TITLE_TYPOGRAPHY = `
   font-family: var(--gp-font-sans, ${UI_FONT_STACK});
   font-size: 22px;
   line-height: 28px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: normal;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;

@@ -292,7 +292,8 @@ function selectTextAt(composer: HTMLElement, start: number, text: string) {
 
 export const PROMPT_PICKER_MARGIN = 12;
 export const PROMPT_PICKER_GAP = 10;
-export const MIN_PROMPT_PICKER_SIDE_HEIGHT = 250;
+// 紧凑工具栏、列表留白和一条完整提示词所需的空间。
+export const MIN_PROMPT_PICKER_SIDE_HEIGHT = 132;
 
 export function computePromptPickerPlacement(input: {
   anchorTop: number;
@@ -306,7 +307,7 @@ export function computePromptPickerPlacement(input: {
   const gap = input.gap ?? PROMPT_PICKER_GAP;
   const above = Math.max(0, Math.floor(input.anchorTop - gap - margin));
   const below = Math.max(0, Math.floor(input.viewportHeight - input.anchorBottom - gap - margin));
-  const placeAbove = input.desiredHeight <= above || above >= below;
+  const placeAbove = below < input.desiredHeight && above > below;
   const sideSpace = placeAbove ? above : below;
 
   // 单侧空间足以容纳完整卡片或至少一条候选项时收紧高度并启用列表滚动，避免列表区被压近 0px。

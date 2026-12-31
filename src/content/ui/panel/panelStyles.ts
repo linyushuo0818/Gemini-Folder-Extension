@@ -20,7 +20,7 @@ export const PANEL_STYLES_CSS = `
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
         --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #3186ff);
-        --gp-drop-line: #73726c;
+        --gp-drop-line: #1a73e8;
 
         --gp-spacing-row: 0px;
 
@@ -45,7 +45,7 @@ export const PANEL_STYLES_CSS = `
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
         --gp-unread: var(--lumi-sys-color-acc-color--accent-fixed, #a8c7fa);
-        --gp-drop-line: #9c9a92;
+        --gp-drop-line: #a8c7fa;
       }
 
       * {
@@ -509,7 +509,7 @@ export const PANEL_STYLES_CSS = `
         position: relative;
         margin-left: 26px;
         padding-left: 6px;
-        border-left: 1px solid color-mix(in srgb, var(--gp-project-color) 45%, transparent);
+        border-left: 1px solid color-mix(in srgb, var(--gp-project-color) 25%, transparent);
       }
 
       .gp-chat-row {
@@ -557,7 +557,7 @@ export const PANEL_STYLES_CSS = `
       }
 
       .gp-chat-row.active {
-        background: var(--gp-bg-active);
+        background: color-mix(in srgb, var(--gp-project-color) 9%, var(--gp-bg-active));
         color: var(--gp-fg);
         font-weight: 500;
       }
@@ -571,7 +571,7 @@ export const PANEL_STYLES_CSS = `
         font-weight: 500;
       }
 
-      .gp-chat-row.gp-force-hover {
+      .gp-chat-row.gp-force-hover:not(.active) {
         background: var(--gp-bg-hover);
       }
 
@@ -602,7 +602,12 @@ export const PANEL_STYLES_CSS = `
         border-radius: var(--gp-radius-circle);
         background: var(--gp-project-color);
         flex: 0 0 6px;
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--gp-project-color) 18%, transparent);
+        opacity: .65;
+      }
+
+      .gp-chat-row.active .gp-chat-color {
+        opacity: 1;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--gp-project-color) 16%, transparent);
       }
 
       .gp-chat-title {

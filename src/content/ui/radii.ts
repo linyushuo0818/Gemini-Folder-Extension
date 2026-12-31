@@ -5,8 +5,9 @@ export const CONTINUOUS_CORNER_SHAPE = 'superellipse(1.4)';
 // 超椭圆 45° 斜角等距修正系数：alpha(K) = (1 - 1/sqrt(2)) / (1 - 2^(-1/2^K))；K=1.4 时为 1.268，保证直边与 45° 角间距严格相等。
 export const CONTINUOUS_OFFSET_FACTOR = '1.268';
 
-// 默认回退值直接对齐 Gemini 原生圆角（round: 菜单 20px / 12px / inset 8px）；
-// 支持 corner-shape 时按 1.25× 做光学补偿（superellipse(1.4) 视觉与原圆度等大），外圆角用 R_inner + inset * k + border 保证 45° 等距。
+// 弹窗与面板外圆角遵循严格同心圆公式 R_outer = R_inner + inset（corner-shape: round）：
+// - Modal：40px 输入框/底部按钮（半径 20px）+ 16px 内边距 = 36px 外圆角；
+// - Prompt Library：34px 顶部液态玻璃控件（半径 17px）+ 10px 内边距 = 27px 外圆角，列表项同步取 17px。
 export const RADIUS_TOKENS_CSS = `
   :host {
     --gp-corner-shape: round;
@@ -15,24 +16,24 @@ export const RADIUS_TOKENS_CSS = `
     --gp-radius-pill: ${PILL_RADIUS};
     --gp-radius-circle: ${CIRCLE_RADIUS};
     --gp-radius-control: 12px;
-    --gp-radius-chip: 10px;
+    --gp-radius-chip: 14px;
 
     --gp-segmented-inset: 3px;
     --gp-radius-segmented-item: 8px;
     --gp-radius-segmented: calc(var(--gp-radius-segmented-item) + var(--gp-segmented-inset) * var(--gp-corner-offset-k) + .5px);
 
     --gp-project-action-height: 40px;
-    --gp-project-footer-inset: 14px;
-    --gp-radius-project-modal: calc(var(--gp-radius-control) + var(--gp-project-footer-inset) * var(--gp-corner-offset-k) + .5px);
+    --gp-project-footer-inset: 16px;
+    --gp-radius-project-modal: 36px;
 
-    --gp-prompt-action-height: 36px;
-    --gp-prompt-footer-inset: 14px;
-    --gp-radius-prompt-modal: calc(var(--gp-radius-control) + var(--gp-prompt-footer-inset) * var(--gp-corner-offset-k) + .5px);
-    --gp-radius-prompt-textarea: var(--gp-radius-control);
+    --gp-prompt-action-height: 40px;
+    --gp-prompt-footer-inset: 16px;
+    --gp-radius-prompt-modal: 36px;
+    --gp-radius-prompt-textarea: 20px;
 
-    --gp-library-inset: 12px;
-    --gp-radius-library-item: var(--gp-radius-control);
-    --gp-radius-library: calc(var(--gp-radius-library-item) + var(--gp-library-inset) * var(--gp-corner-offset-k) + .5px);
+    --gp-library-inset: 10px;
+    --gp-radius-library-item: 17px;
+    --gp-radius-library: 27px;
 
     --gp-menu-inset: 8px;
     --gp-menu-item-height: 36px;
@@ -45,7 +46,7 @@ export const RADIUS_TOKENS_CSS = `
       --gp-corner-shape: ${CONTINUOUS_CORNER_SHAPE};
       --gp-corner-offset-k: ${CONTINUOUS_OFFSET_FACTOR};
       --gp-radius-control: 16px;
-      --gp-radius-chip: 12px;
+      --gp-radius-chip: 14px;
       --gp-radius-segmented-item: 10px;
       --gp-radius-menu-item: 15px;
     }

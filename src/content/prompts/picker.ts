@@ -13,18 +13,26 @@ import {
 } from './composer';
 import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  SHADOW_GLASS_CSS,
+  type GlassLayerHandle
+} from '../ui/liquidGlass';
 import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
-import { observeGeminiTheme, resolveGeminiTheme } from '../ui/theme';
+import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const PICKER_ID = 'gp-prompt-picker-root';
+const FLOATING_CONTROL_SIZE = 34;
 
 const ICONS = {
   search: renderUiIcon('search', 18),
-  plus: renderUiIcon('plus', 16),
-  close: renderUiIcon('x', 20),
+  plus: renderUiIcon('plus', 20),
   edit: renderUiIcon('pencilLine', 18)
 };
 
@@ -59,6 +67,9 @@ export class PromptPicker {
   private lastPointerY = 0;
   private hasPointerSample = false;
   private refreshAttemptSeq = 0;
+  private searchGlass: GlassLayerHandle | null = null;
+  private createGlass: GlassLayerHandle | null = null;
+  private currentTheme: GeminiTheme = 'light';
 
   constructor(store: PromptStore = promptStore) {
     this.store = store;
@@ -77,7 +88,10 @@ export class PromptPicker {
       store: this.store
     });
     this.stopThemeObserver = observeGeminiTheme((theme) => {
+      this.currentTheme = theme;
       this.host.dataset.gpTheme = theme;
+      this.syncGlassTheme(theme);
+      this.editorModal.syncTheme(theme);
     });
 
     this.unsubscribeStore = this.store.subscribe(() => {
@@ -115,8 +129,13 @@ export class PromptPicker {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (editing) this.editorModal.requestClose('escape');
-        else this.close(true);
+        if (editing) {
+          this.editorModal.requestClose('escape');
+        } else if (this.searchQuery) {
+          this.clearSearch(true);
+        } else {
+          this.close(true);
+        }
         return;
       }
       if (!event.composedPath().includes(this.host)) return;
@@ -172,6 +191,7 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.unmountGlass();
     this.stopPositionTracking();
     this.editorModal.dispose();
     this.lifecycleController.abort();
@@ -199,7 +219,8 @@ export class PromptPicker {
 
   public open(session: ComposerSession, opener: HTMLElement | null) {
     if (this.disposed || this.isOpen) return;
-    this.host.dataset.gpTheme = resolveGeminiTheme();
+    this.currentTheme = resolveGeminiTheme();
+    this.host.dataset.gpTheme = this.currentTheme;
     this.isOpen = true;
     this.session = session;
     this.opener = opener;
@@ -219,12 +240,12 @@ export class PromptPicker {
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
     input.value = '';
-    this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     if (account.status === 'resolved') {
       input.focus({ preventScroll: true });
     }
     this.startPositionTracking();
+    this.mountGlass();
     if (account.status === 'resolved') {
       void this.triggerRefresh();
     }
@@ -251,6 +272,7 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.unmountGlass();
     this.stopPositionTracking();
     if (this.isEditing()) this.editorModal.close(false, true);
     this.host.style.pointerEvents = 'none';
@@ -428,7 +450,78 @@ export class PromptPicker {
     this.host.style.top = `${top}px`;
     setSurfaceOrigin(picker, rect, left, top);
     this.syncListScrollFade(picker.querySelector<HTMLElement>('.list'));
+    this.measureGlass();
     this.notifyLayoutChanged();
+  }
+
+  private mountGlass() {
+    this.unmountGlass();
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
+    const createBtn = this.shadow.querySelector<HTMLElement>('.btn-new');
+    if (!picker) return;
+    // 面板主体保持纯净中性实底，仅对顶部常驻液态玻璃搜索栏与新建按钮启用 WebGL2 光学折射。
+    if (searchBox) {
+      this.searchGlass = mountGlassLayer(searchBox, {
+        surface: 'liquid',
+        theme: this.currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: FLOATING_CONTROL_SIZE,
+        swell: false,
+        pull: false,
+        button: false,
+        backdropRoot: () => picker,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+    if (createBtn) {
+      this.createGlass = mountGlassLayer(createBtn, {
+        surface: 'liquid',
+        theme: this.currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: FLOATING_CONTROL_SIZE,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => picker,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+  }
+
+  private unmountGlass() {
+    this.createGlass?.destroy();
+    this.createGlass = null;
+    this.searchGlass?.destroy();
+    this.searchGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  private syncGlassTheme(theme: GeminiTheme) {
+    this.searchGlass?.update({ theme });
+    this.createGlass?.update({ theme });
+  }
+
+  private clearSearch(keepFocus = true) {
+    const input = this.shadow.querySelector<HTMLInputElement>('.search-input');
+    if (!input) return;
+    input.value = '';
+    this.searchQuery = '';
+    this.updateList();
+    if (keepFocus) input.focus({ preventScroll: true });
+  }
+
+  private measureGlass() {
+    this.searchGlass?.measure();
+    this.createGlass?.measure();
+  }
+
+  private repaintControlGlass() {
+    this.searchGlass?.repaint();
+    this.createGlass?.repaint();
   }
 
   private measureDesiredHeight(picker: HTMLElement): number {
@@ -437,8 +530,9 @@ export class PromptPicker {
     }
     const header = picker.querySelector<HTMLElement>('.header')!;
     const list = picker.querySelector<HTMLElement>('.list')!;
-    const footer = picker.querySelector<HTMLElement>('.footer-action')!;
-    const listPadding = parseFloat(getComputedStyle(list).paddingBottom) || 0;
+    const listStyle = getComputedStyle(list);
+    const listPaddingTop = parseFloat(listStyle.paddingTop) || 0;
+    const listPaddingBottom = parseFloat(listStyle.paddingBottom) || 0;
     const rows = Array.from(list.children).slice(0, 4);
     const rowsHeight = rows.reduce((height, row) => {
       const styles = getComputedStyle(row);
@@ -446,9 +540,11 @@ export class PromptPicker {
       const marginBottom = parseFloat(styles.marginBottom) || 0;
       return height + rowHeight + marginBottom;
     }, 0);
-    const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
+    // 顶部控件绝对浮动在列表上方，列表顶内边距已包含控件高度；测试桩无样式计算时回退到 header 高度。
+    const topClearance = Math.max(header.offsetHeight, listPaddingTop);
+    const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + topClearance + listPaddingBottom;
     const borders = picker.offsetHeight - picker.clientHeight;
-    const height = Math.ceil(header.offsetHeight + listHeight + footer.offsetHeight + borders);
+    const height = listHeight + borders;
     if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
       this.lockedHeight = height;
     }
@@ -458,6 +554,7 @@ export class PromptPicker {
   private getStyles(): string {
     return `
       ${SURFACE_THEME_CSS}
+      ${SHADOW_GLASS_CSS}
       :host {
         font-family: var(--gp-font-sans);
         color: var(--gp-fg);
@@ -472,98 +569,115 @@ export class PromptPicker {
       .picker {
         width: 400px; max-height: calc(100dvh - 24px); position: relative;
         display: flex; flex-direction: column; overflow: hidden;
+        --gp-surface: light-dark(#ffffff, #202124);
+        --gp-fg: light-dark(#141416, #f5f5f7);
+        --gp-fg-secondary: light-dark(#48484c, #c4c5ca);
+        --gp-fg-tertiary: light-dark(#76767c, #94969d);
+        --gp-border: light-dark(rgb(0 0 0 / .09), rgb(255 255 255 / .12));
+        --gp-control-border: light-dark(rgb(0 0 0 / .08), rgb(255 255 255 / .12));
+        --gp-surface-sunken: light-dark(rgb(255 255 255 / .88), rgb(41 42 45 / .88));
+        --gp-bg-active: light-dark(rgb(0 0 0 / .055), rgb(255 255 255 / .09));
+        --gp-bg-hover: var(--gp-bg-active);
+        --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .18));
+        --gp-shadow-menu: 0 14px 36px light-dark(rgb(0 0 0 / .12), rgb(0 0 0 / .48)), 0 2px 8px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .24));
         background: var(--gp-surface); color: var(--gp-fg);
-        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
-        box-shadow: var(--gp-shadow);
+        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: round;
+        box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
       }
       .picker[data-gp-motion-state="open"]:has(+ .modal-overlay[data-gp-motion-state="open"]) {
         opacity: 0; pointer-events: none; transform: scale(.97);
       }
-      .header { padding: 18px var(--gp-library-inset) 12px; flex-shrink: 0; }
-      .library-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-inline: 8px; gap: 8px; }
-      .library-title, .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
-      .library-count { font-size: 12px; color: var(--gp-fg-secondary); font-variant-numeric: tabular-nums; }
-      .search-row { border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); background: var(--gp-surface-sunken); transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .search-row:focus-within { background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
-      .search-box { display: flex; align-items: center; height: 38px; padding: 0 8px 0 14px; gap: 8px; }
-      .search-icon { display: flex; color: var(--gp-fg-secondary); }
-      .search-input { min-width: 0; width: 100%; flex: 1; border: 0; background: transparent; padding: 0; outline: none; font-size: 14px; }
+      .header { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 10px 0; pointer-events: none; }
+      .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
+      .sr-only, .library-count { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+      .btn-new, .search-box {
+        position: relative; display: flex; align-items: center; justify-content: center; pointer-events: auto;
+        height: ${FLOATING_CONTROL_SIZE}px; min-width: 0; padding: 0; border: none;
+        background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill); corner-shape: round;
+        box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 1px 3px rgb(0 0 0 / .05);
+        transition: background-color var(--gp-transition);
+      }
+      .btn-new { flex: 0 0 ${FLOATING_CONTROL_SIZE}px; }
+      .search-box { flex: 1 1 auto; cursor: text; }
+      .btn-new:hover:not(:disabled) { background-color: var(--gp-bg-hover); }
+      .search-box:has(.search-input:focus-visible) { outline: 1px solid var(--gp-control-border); outline-offset: 1px; }
+      .search-icon { display: flex; position: absolute; left: 11px; pointer-events: none; color: var(--gp-fg-secondary); }
+      .search-input {
+        position: relative; width: 100%; height: 100%; min-width: 0; border: 0; background: transparent;
+        padding: 0 14px 0 36px; font-size: 14px; border-radius: inherit;
+      }
       .search-input:focus-visible { outline: none; }
-      .search-clear { display: grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
-      .search-clear[hidden] { display: none; }
-      .search-clear:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
-      .search-clear svg { width: 14px; height: 14px; }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
-      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--gp-library-inset) 8px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 52px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
       .empty-action-btn { height: 30px; padding: 0 12px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); background: transparent; color: var(--gp-fg); font-size: 13px; font-weight: 500; transition: background var(--gp-transition); }
       .empty-action-btn:hover { background: var(--gp-bg-hover); }
-      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); margin-bottom: 4px; border: .5px solid transparent; transition: background var(--gp-transition); }
+      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: round; transition: background var(--gp-transition); }
+      .item:not(:last-child) { margin-bottom: 2px; }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
-      .item-insert { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 12px 14px; border-radius: inherit; corner-shape: inherit; }
-      .item-content { min-width: 0; }
-      .item-head { display: flex; align-items: center; min-height: 24px; padding-right: 36px; margin-bottom: 4px; }
+      .item-insert { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 0; background: transparent; text-align: start; padding: 8px 44px 8px 12px; border-radius: inherit; corner-shape: inherit; }
+      .item-content { flex: 1; min-width: 0; }
       .item-title { font-size: 14px; line-height: 19.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .item-preview { font-size: 14px; line-height: 19.6px; color: var(--gp-fg-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-      .item-var { display: inline-block; padding: 0 5px; border-radius: 5px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: .5px solid var(--gp-control-border); }
-      .item-actions { position: absolute; top: 10px; right: 10px; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
-      .item:hover .item-actions, .item.selected .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
-      .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: .5px solid var(--gp-border); border-radius: var(--gp-radius-circle); background: var(--gp-surface); color: var(--gp-fg-secondary); box-shadow: 0 1px 2px #0000000a; transition: background var(--gp-transition), color var(--gp-transition), box-shadow var(--gp-transition); }
-      .item-action-btn:hover { background: var(--gp-bg-hover); color: var(--gp-fg); box-shadow: 0 2px 5px #00000014; }
+      .item-preview { font-size: 13px; line-height: 19px; color: color-mix(in srgb, var(--gp-fg-secondary) 75%, var(--gp-fg-tertiary)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .item-var { padding: 0 5px; border-radius: 5px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: .5px solid var(--gp-control-border); }
+      .item-actions { position: absolute; top: 50%; transform: translateY(-50%); right: 8px; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
+      .item:hover .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
+      .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
+      .item-action-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
-      .footer-action, .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-border); background: var(--gp-surface-footer); }
-      .footer-action { padding: var(--gp-library-inset); }
-      .footer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .footer-hint { padding-left: 8px; font-size: 12px; line-height: 16.8px; color: var(--gp-fg-secondary); }
-      .btn-orb { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: var(--gp-prompt-action-height); padding: 0 16px; border: .5px solid var(--gp-accent); border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); background: var(--gp-accent); color: var(--gp-accent-fg); font-size: 14px; font-weight: 600; transition: opacity var(--gp-transition); }
-      .btn-orb:hover { opacity: .85; }
-      .btn-orb svg { width: 16px; height: 16px; }
+      .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-control-border); background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
-      .modal { --gp-panel-inset: 24px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: var(--gp-corner-shape); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
-      .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 16px 0 var(--gp-panel-inset); }
-      .modal-close { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
-      .modal-close:hover { background: var(--gp-bg-hover); }
-      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px var(--gp-panel-inset) 22px; display: flex; flex-direction: column; gap: 20px; }
+      .modal { --gp-panel-inset: 16px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
+      .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 20px 0; }
+      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 16px; display: flex; flex-direction: column; gap: 14px; }
       .modal-body > * { flex-shrink: 0; }
       .form-group { display: flex; flex-direction: column; gap: 8px; }
-      .form-label { font-size: 14px; line-height: 19.6px; font-weight: 600; }
       .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .form-input { height: 40px; padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); }
+      .form-input { height: 40px; padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; }
       .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
-      .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 16px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); }
-      .content-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+      .form-textarea { display: block; height: clamp(132px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: round; }
+      .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 4px; }
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
-      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 4px; border-radius: 4px; border: .5px solid var(--gp-control-border); }
+      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
       .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }
-      @media (max-width: 400px) { .modal-footer .btn { padding-inline: 10px; } }
-      .btn { height: var(--gp-prompt-action-height); padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: transparent; transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
-      .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); }
-      .btn-save { border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
+      @media (max-width: 400px) { .modal-footer .btn { padding-inline: 12px; } }
+      .btn { display: inline-flex; align-items: center; justify-content: center; height: var(--gp-prompt-action-height); padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; border: 1px solid var(--gp-control-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
+      .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); border-color: var(--gp-border); }
+      .btn-save { width: var(--gp-prompt-action-height); padding: 0; border-radius: var(--gp-radius-circle); border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
+      .btn-save svg { display: block; }
       .btn-save:hover:not(:disabled) { background: var(--gp-accent); color: var(--gp-accent-fg); opacity: .88; }
-      .btn-save:disabled { background: var(--gp-bg-hover); border-color: var(--gp-border); color: var(--gp-fg-tertiary); opacity: 1; cursor: not-allowed; }
-      .btn-delete { color: var(--gp-danger); border-color: transparent; }
-      .btn-delete:hover:not(:disabled) { color: var(--gp-danger); }
-      .btn-delete.confirming { border-color: var(--gp-danger); }
+      .btn-save:disabled { background: var(--gp-surface-elevated); border-color: transparent; color: var(--gp-fg-tertiary); opacity: 1; cursor: not-allowed; }
+      .modal[aria-busy="true"] .btn-save svg { display: none; }
+      .modal[aria-busy="true"] .btn-save::after {
+        content: '';
+        width: 16px;
+        height: 16px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: gp-prompt-save-spin .8s linear infinite;
+      }
+      @keyframes gp-prompt-save-spin { to { transform: rotate(1turn); } }
+      .btn-delete { color: var(--gp-danger); border-color: transparent; background: transparent; }
+      .btn-delete:hover:not(:disabled) { color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); border-color: transparent; }
+      .btn-delete.confirming { border-color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); }
       .form-status { margin: 0; padding: 0 var(--gp-panel-inset) 12px; font-size: 12px; color: var(--gp-danger); }
       .form-status:empty { display: none; }
-      @media (max-width: 400px) {
-        .library-heading { flex-wrap: wrap; gap: 4px 12px; }
-        .footer-buttons { flex-wrap: wrap; }
-      }
       @media (hover: none) { .item-actions { opacity: 1; pointer-events: auto; } }
+      @media (prefers-reduced-transparency: reduce) { .picker { background: var(--gp-surface); backdrop-filter: none; } }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     `;
   }
@@ -573,43 +687,33 @@ export class PromptPicker {
       <style>${this.getStyles()}</style>
       <div class="picker" role="dialog" aria-label="Prompt Library">
         <div class="header">
-          <div class="library-heading"><h2 class="library-title">Prompt Library</h2><span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span></div>
-          <div class="search-row">
-            <div class="search-box">
-              <span class="search-icon">${ICONS.search}</span>
-              <input class="search-input" type="text" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
-              <button class="search-clear" type="button" aria-label="Clear search" hidden>${ICONS.close}</button>
-            </div>
+          <span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span>
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">${ICONS.search}</span>
+            <input class="search-input" type="text" title="Search" placeholder="Search" aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
           </div>
+          <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="New Prompt" aria-label="New Prompt">${ICONS.plus}</button>
         </div>
         <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
-        <div class="footer-action">
-          <div class="footer-buttons">
-            <span class="footer-hint">${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? 'Type / or ⌥/ · ⌘↵ keep open' : 'Type / or Alt+/ · Ctrl+↵ keep open'}</span>
-            <div class="primary-cluster">
-              <button class="btn-orb btn-new" data-gp-press id="btn-primary-action" title="New Prompt">
-                ${ICONS.plus}<span>New Prompt</span>
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
       <div class="modal-overlay" id="modal-overlay" style="display:none;"></div>
     `;
 
     const input = this.shadow.querySelector('.search-input') as HTMLInputElement;
-    const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear')!;
-    input?.addEventListener('input', (e) => {
-      this.searchQuery = (e.target as HTMLInputElement).value.toLowerCase();
-      clearSearch.hidden = !input.value;
-      this.updateList();
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    picker?.addEventListener('transitionend', (event) => {
+      if (event.target === picker && this.isOpen) this.measureGlass();
     });
-    clearSearch.addEventListener('click', () => {
-      input.value = '';
-      this.searchQuery = '';
-      clearSearch.hidden = true;
+    searchBox?.addEventListener('mousedown', (event) => {
+      if (event.target !== input) {
+        event.preventDefault();
+        input.focus({ preventScroll: true });
+      }
+    });
+    input.addEventListener('input', () => {
+      this.searchQuery = input.value.toLowerCase();
       this.updateList();
-      input.focus();
     });
     const header = this.shadow.querySelector('.header');
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -619,7 +723,10 @@ export class PromptPicker {
       this.editorModal.open();
     });
     const list = this.shadow.getElementById('list-container');
-    list?.addEventListener('scroll', () => this.syncListScrollFade(list), { passive: true });
+    list?.addEventListener('scroll', () => {
+      this.syncListScrollFade(list);
+      this.repaintControlGlass();
+    }, { passive: true });
     list?.addEventListener('pointermove', (event) => {
       if (!this.hasPointerSample) {
         this.lastPointerX = event.clientX;
@@ -803,12 +910,9 @@ export class PromptPicker {
 
       const content = document.createElement('div');
       content.className = 'item-content';
-      const head = document.createElement('div');
-      head.className = 'item-head';
       const title = document.createElement('div');
       title.className = 'item-title';
       title.textContent = prompt.title;
-      head.appendChild(title);
 
       const preview = document.createElement('div');
       preview.className = 'item-preview';
@@ -822,7 +926,7 @@ export class PromptPicker {
           preview.appendChild(document.createTextNode(part.text));
         }
       }
-      content.appendChild(head);
+      content.appendChild(title);
       content.appendChild(preview);
 
       const insertButton = document.createElement('button');
@@ -880,6 +984,7 @@ export class PromptPicker {
     } else {
       this.syncListScrollFade(list);
     }
+    this.repaintControlGlass();
   }
 
   private onSelect(prompt: Prompt, keepOpen: boolean) {
@@ -892,12 +997,7 @@ export class PromptPicker {
       console.warn('[Gemini Projects] Could not record prompt usage', error));
     if (keepOpen) {
       this.session = captureComposer(this.session.composer);
-      this.searchQuery = '';
-      const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
-      input.value = '';
-      this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
-      input.focus();
-      this.updateList();
+      this.clearSearch(true);
     } else {
       this.close();
     }

@@ -1,8 +1,18 @@
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  DISABLED_ACTION_GLASS_OPTICS,
+  mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
+  type GlassLayerHandle
+} from '../ui/liquidGlass';
 import { hideSurface, showSurface } from '../ui/motion';
+import { resolveGeminiTheme, type GeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 import type { Prompt, PromptStore } from './store';
 
-const CLOSE_ICON = renderUiIcon('x', 20);
+const SAVE_ICON = renderUiIcon('check', 22);
 
 // 兼顾中英文混排的粗略 token 估算（中日韩字符约 1 token，其余字符约 0.25 token）。
 export function estimateTokens(text: string): number {
@@ -42,6 +52,7 @@ export interface PromptEditorModal {
   open(prompt?: Prompt, opener?: HTMLElement | null): void;
   close(restoreFocus?: boolean, force?: boolean): void;
   requestClose(source: 'escape' | 'backdrop' | 'button'): void;
+  syncTheme(theme: GeminiTheme): void;
   isOpen(): boolean;
   dispose(): void;
 }
@@ -59,6 +70,99 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   let discardTimer: number | null = null;
   let saving = false;
   let sessionId = 0;
+  let currentTheme: GeminiTheme = resolveGeminiTheme();
+  let saveGlass: GlassLayerHandle | null = null;
+  let cancelGlass: GlassLayerHandle | null = null;
+  let deleteGlass: GlassLayerHandle | null = null;
+
+  function getSaveGlassPatch(disabled: boolean) {
+    return {
+      theme: currentTheme,
+      tint: disabled ? 0.86 : 0.84,
+      swell: !disabled,
+      pull: !disabled,
+      button: !disabled,
+      optics: disabled ? DISABLED_ACTION_GLASS_OPTICS : PRIMARY_ACTION_GLASS_OPTICS
+    };
+  }
+
+  function syncSaveGlass() {
+    const saveBtn = shadow.getElementById('modal-save') as HTMLButtonElement | null;
+    saveGlass?.update(getSaveGlassPatch(Boolean(saveBtn?.disabled || saving)));
+  }
+
+  function unmountGlass() {
+    saveGlass?.destroy();
+    saveGlass = null;
+    cancelGlass?.destroy();
+    cancelGlass = null;
+    deleteGlass?.destroy();
+    deleteGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  function mountGlass(overlay: HTMLElement) {
+    unmountGlass();
+    currentTheme = resolveGeminiTheme();
+    const dialog = overlay.querySelector<HTMLElement>('.modal');
+    const saveBtn = overlay.querySelector<HTMLButtonElement>('#modal-save');
+    const cancelBtn = overlay.querySelector<HTMLButtonElement>('#modal-cancel');
+    const deleteBtn = overlay.querySelector<HTMLButtonElement>('#modal-delete');
+    if (!dialog) return;
+
+    if (saveBtn) {
+      saveGlass = mountGlassLayer(saveBtn, {
+        surface: 'liquid',
+        blur: 1.6,
+        restHeight: 40,
+        backdropRoot: () => dialog,
+        ...getSaveGlassPatch(Boolean(saveBtn.disabled || saving))
+      });
+    }
+    if (cancelBtn) {
+      cancelGlass = mountGlassLayer(cancelBtn, {
+        surface: 'liquid',
+        theme: currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: 40,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => dialog,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+    if (deleteBtn) {
+      deleteGlass = mountGlassLayer(deleteBtn, {
+        surface: 'liquid',
+        theme: currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: 40,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => dialog,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+    dialog.addEventListener('transitionend', (event) => {
+      if (event.target === dialog && isOpen()) {
+        saveGlass?.measure();
+        cancelGlass?.measure();
+        deleteGlass?.measure();
+      }
+    });
+  }
+
+  function syncTheme(theme: GeminiTheme) {
+    currentTheme = theme;
+    syncSaveGlass();
+    cancelGlass?.update({ theme });
+    deleteGlass?.update({ theme });
+  }
 
   function getOverlay(): HTMLElement | null {
     return shadow.getElementById('modal-overlay');
@@ -106,12 +210,14 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     ).forEach((control) => {
       control.disabled = busy;
     });
+    syncSaveGlass();
   }
 
   function close(restoreFocus = true, force = false) {
     if (saving && !force) return;
     sessionId += 1;
     saving = false;
+    unmountGlass();
     resetDiscardConfirm();
     clearDeleteTimer();
     const overlay = getOverlay();
@@ -169,7 +275,10 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     const saveButton = shadow.getElementById('modal-save') as HTMLButtonElement | null;
     const currentSession = sessionId;
     setBusy(true);
-    if (saveButton) saveButton.textContent = 'Saving…';
+    if (saveButton) {
+      saveButton.setAttribute('aria-label', 'Saving…');
+      saveButton.title = 'Saving…';
+    }
     if (status) status.textContent = '';
     try {
       await store.save({
@@ -184,9 +293,11 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       if (sessionId !== currentSession) return;
       setBusy(false);
       if (saveButton) {
-        saveButton.textContent = 'Save';
+        saveButton.setAttribute('aria-label', 'Save');
+        saveButton.title = 'Save';
         saveButton.disabled = !(title.length > 0 && content.length > 0);
       }
+      syncSaveGlass();
       if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
     }
   }
@@ -211,30 +322,27 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       <div class="modal" data-gp-motion-surface role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
         <div class="modal-header">
           <h2 class="modal-title" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
-          <button class="modal-close" id="modal-close" aria-label="Close editor">${CLOSE_ICON}</button>
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label class="form-label" for="prompt-title">Name</label>
-            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="e.g. Code Review" value="${safeTitle}" />
+            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="Name" value="${safeTitle}" />
           </div>
           <div class="form-group content-group">
-            <div class="content-label">
-              <label class="form-label" for="prompt-content">Prompt Content</label>
+            <textarea class="form-textarea" id="prompt-content" aria-label="Prompt" placeholder="Prompt">${safeContent}</textarea>
+            <div class="content-meta">
+              <div class="form-hint"><code>{{variable}}</code></div>
               <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
             </div>
-            <textarea class="form-textarea" id="prompt-content" placeholder="Enter your prompt template...">${safeContent}</textarea>
-            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders to auto-select them on insert.</div>
           </div>
         </div>
         <p class="form-status" id="form-status" role="alert"></p>
         <div class="modal-footer">
           <div class="modal-footer-left">
-            ${prompt ? '<button class="btn btn-delete" data-gp-press id="modal-delete">Delete</button>' : ''}
+            <button class="btn btn-cancel" type="button" data-gp-press id="modal-cancel">Cancel</button>
+            ${prompt ? '<button class="btn btn-delete" type="button" data-gp-press id="modal-delete">Delete</button>' : ''}
           </div>
           <div class="modal-footer-right">
-            <button class="btn btn-cancel" data-gp-press id="modal-cancel">Cancel</button>
-            <button class="btn btn-save" data-gp-press id="modal-save">Save</button>
+            <button class="btn btn-save" type="button" data-gp-press id="modal-save" aria-label="Save" title="Save">${SAVE_ICON}</button>
           </div>
         </div>
       </div>
@@ -257,6 +365,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       if (saveBtn) {
         saveBtn.disabled = saving || !(currentTitle.length > 0 && currentContent.length > 0);
       }
+      syncSaveGlass();
     };
 
     titleInput?.addEventListener('input', () => {
@@ -286,8 +395,8 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     });
     updateContentMeta();
     updateSaveEnabled();
+    mountGlass(overlay);
 
-    overlay.querySelector('#modal-close')?.addEventListener('click', () => requestClose('button'));
     overlay.querySelector('#modal-cancel')?.addEventListener('click', () => requestClose('button'));
     overlay.querySelector('#modal-save')?.addEventListener('click', () => { void savePrompt(); });
     overlay.querySelector('#modal-delete')?.addEventListener('click', async () => {
@@ -350,6 +459,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     open,
     close,
     requestClose,
+    syncTheme,
     isOpen,
     dispose
   };

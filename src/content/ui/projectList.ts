@@ -10,7 +10,7 @@ export function sortedProjects(projects: readonly Project[]): Project[] {
 
 export function renderProjectPin(project: Project): string {
   if (!project.isPinned) return '';
-  return `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderUiIcon('pin', 14)}</span>`;
+  return `<span class="gp-project-pin" role="img" aria-label="Pinned project" title="Pinned project">${renderUiIcon('pinFilled', 14)}</span>`;
 }
 
 export const MOVE_PIN_CSS = `
