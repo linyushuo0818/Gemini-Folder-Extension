@@ -491,17 +491,20 @@ test('project menu enforces two-step confirm delete and optimistic pin toggle', 
   const panelRoot = h.panelShadow.getElementById('gp-panel-root')!;
   const overlayLayer = h.overlayShadow.getElementById('gp-overlay-layer')!;
 
+  assert.equal(panelRoot.querySelector('.gp-project-pin'), null);
   // Pin project via project menu
   panelRoot.querySelector('.gp-project [data-gp-action="project-menu"]')!.click();
   const projectMenu = overlayLayer.querySelector('.gp-project-menu')!;
   assert.equal(projectMenu.dataset.gpMotionState, 'open');
   assert.ok(projectMenu.querySelector('[data-gp-menu="pin"]')!.textContent.includes('Pin'));
 
+  assert.equal(projectMenu.querySelector('[data-gp-menu="pin"] path[fill="currentColor"]'), null);
   projectMenu.querySelector('[data-gp-menu="pin"]')!.click();
   await flushMicrotasks();
   assert.equal(projectMenu.dataset.gpMotionState, 'closed');
   assert.equal(overlayLayer.querySelector('.gp-toast')!.textContent, 'Project pinned');
 
+  assert.ok(panelRoot.querySelector('.gp-project-pin path[fill="currentColor"]'));
   const afterPin = await h.service.handleMessage({ type: 'getState' });
   assert.equal(afterPin.ok && afterPin.state?.projects[0]?.isPinned, true);
 
