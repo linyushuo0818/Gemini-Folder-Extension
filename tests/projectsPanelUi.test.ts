@@ -371,6 +371,8 @@ test('create and edit project modal locks template auto-fill, style/color switch
   const input = backdrop.querySelector<FixtureInputElement>('[data-gp-name-input]')!;
   const confirm = backdrop.querySelector<FixtureButtonElement>('[data-gp-action="confirm"]')!;
   assert.equal(input.value, '');
+  assert.equal(input.placeholder, 'Create');
+  assert.equal(backdrop.querySelector('[data-gp-action="close"]'), null);
   assert.equal(confirm.disabled, true);
   assert.equal(confirm.getAttribute('aria-label'), 'Done');
   assert.ok(confirm.querySelector('svg'));
@@ -397,14 +399,14 @@ test('create and edit project modal locks template auto-fill, style/color switch
   assert.equal(options.length, 3);
   for (const option of options) {
     const radio = option.querySelector('input')!;
-    const preview = option.querySelector('svg')!;
     assert.equal(radio.getAttribute('aria-label'), option.getAttribute('title'));
-    assert.equal(preview.getAttribute('data-gp-icon-id'), 'world');
-    assert.equal(preview.getAttribute('data-gp-icon-style'), radio.getAttribute('value'));
+    assert.equal(option.querySelector('svg'), null);
+    assert.equal(option.textContent.trim(), option.getAttribute('title'));
   }
 
   const stylePicker = backdrop.querySelector<FixtureButtonElement>('.gp-style-picker')!;
   const styleMenu = backdrop.querySelector('.gp-icon-style-switcher')!;
+  assert.equal(stylePicker.querySelector('.gp-style-sample'), null);
   assert.equal(styleMenu.hidden, true);
   stylePicker.click();
   assert.equal(stylePicker.getAttribute('aria-expanded'), 'true');
@@ -483,6 +485,7 @@ test('create and edit project modal locks template auto-fill, style/color switch
 
   assert.equal(backdrop.dataset.gpMotionState, 'open');
   assert.equal(backdrop.querySelector('[data-gp-modal-title]')!.textContent, 'Edit Project');
+  assert.equal(input.placeholder, 'Name');
   assert.equal(confirm.getAttribute('aria-label'), 'Save');
   assert.equal(input.value, 'Research Core');
   assert.equal(outlineRadio.checked, true);

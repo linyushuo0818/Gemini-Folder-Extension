@@ -119,15 +119,29 @@ export const OVERLAY_STYLES_CSS = `
     color: var(--gp-fg);
     position: relative;
   }
+  .gp-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
   .gp-modal-body {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    padding: 18px var(--gp-panel-inset) 20px;
+    padding: 22px var(--gp-panel-inset) 20px;
     display: flex;
     flex-direction: column;
     gap: 18px;
+  }
+  .gp-modal-header + .gp-modal-body {
+    padding-top: 18px;
   }
   .gp-modal-body > * { flex-shrink: 0; }
   .gp-modal-header, .gp-modal-actions { flex-shrink: 0; }
@@ -247,8 +261,8 @@ export const OVERLAY_STYLES_CSS = `
   }
   .gp-template-chip:hover { background: var(--gp-chip-hover-bg); }
   .gp-template-chip.selected {
-    background: color-mix(in srgb, currentColor 11%, transparent);
-    box-shadow: inset 0 0 0 1.25px color-mix(in srgb, currentColor 42%, var(--gp-border));
+    background: color-mix(in srgb, currentColor 14%, transparent);
+    box-shadow: none;
   }
   .gp-template-chip svg {
     width: 24px;

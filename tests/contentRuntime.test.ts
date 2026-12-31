@@ -466,6 +466,7 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   assert.equal(shadow.querySelector('.library-title'), null);
   assert.equal(shadow.querySelector('.footer-action'), null);
   const search = shadow.querySelector<FixtureInputElement>('.search-input')!;
+  assert.equal(search.getAttribute('placeholder'), 'Search');
   assert.equal(shadow.querySelector('.search-clear'), null);
   search.value = 'nonexistent-picker-result';
   search.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
@@ -479,6 +480,9 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   const titleInput = shadow.getElementById('prompt-title') as FixtureInputElement;
   const contentInput = shadow.getElementById('prompt-content') as FixtureTextAreaElement;
   const statusEl = shadow.getElementById('form-status')!;
+  assert.equal(shadow.getElementById('modal-close'), null);
+  assert.equal(titleInput.getAttribute('placeholder'), 'Name');
+  assert.equal(contentInput.getAttribute('placeholder'), 'Prompt');
 
   titleInput.value = 'Draft Title';
   titleInput.dispatchEvent(new FixtureEvent('input', { bubbles: true }));

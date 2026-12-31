@@ -23,8 +23,8 @@ export const PROJECT_ICON_STYLE_CSS = `
     align-items: center;
     gap: 8px;
     height: 36px;
-    min-width: 132px;
-    padding: 0 12px;
+    min-width: 112px;
+    padding: 0 12px 0 15px;
     border: 1px solid var(--gp-control-border);
     border-radius: var(--gp-radius-pill);
     background: var(--gp-icon-switcher-track);
@@ -50,20 +50,6 @@ export const PROJECT_ICON_STYLE_CSS = `
   .gp-style-picker[aria-expanded="true"] > svg {
     transform: rotate(180deg);
   }
-  .gp-style-sample {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    color: var(--gp-grid-icon-color, var(--gp-fg));
-  }
-  .gp-style-sample svg {
-    width: 18px;
-    height: 18px;
-    display: block;
-  }
   .gp-icon-style-switcher {
     position: absolute;
     z-index: 3;
@@ -72,10 +58,10 @@ export const PROJECT_ICON_STYLE_CSS = `
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 152px;
+    min-width: 124px;
     padding: 6px;
     border: .5px solid var(--gp-border);
-    border-radius: 20px;
+    border-radius: 23px;
     corner-shape: round;
     background: light-dark(rgb(255 255 255 / .94), rgb(36 37 41 / .94));
     backdrop-filter: blur(24px) saturate(120%);
@@ -128,25 +114,15 @@ export const PROJECT_ICON_STYLE_CSS = `
   .gp-icon-style-option span {
     display: flex;
     align-items: center;
-    gap: 10px;
     width: 100%;
     height: 34px;
-    padding: 0 12px;
+    padding: 0 14px;
     border-radius: var(--gp-radius-pill);
     color: var(--gp-fg-secondary);
     background: transparent;
     font: 500 13.5px var(--gp-font);
     pointer-events: none;
     transition: background-color 140ms ease, color 140ms ease;
-  }
-  .gp-icon-style-option em {
-    font-style: normal;
-  }
-  .gp-icon-style-option svg {
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    color: var(--gp-grid-icon-color, currentColor);
   }
   @media (hover: hover) and (pointer: fine) {
     .gp-icon-style-option:hover input:not(:disabled) + span {
@@ -177,12 +153,7 @@ export const PROJECT_ICON_STYLE_CSS = `
     .gp-style-picker {
       min-width: 0;
       gap: 6px;
-      padding: 0 10px;
-    }
-  }
-  @media (max-width: 369px) {
-    .gp-style-name {
-      display: none;
+      padding: 0 10px 0 12px;
     }
   }
   @media (prefers-reduced-transparency: reduce) {

@@ -2,7 +2,6 @@ import { hideSurface, showSurface } from '../ui/motion';
 import { renderUiIcon } from '../ui/uiIcons';
 import type { Prompt, PromptStore } from './store';
 
-const CLOSE_ICON = renderUiIcon('x', 20);
 const SAVE_ICON = renderUiIcon('check', 22);
 
 // 兼顾中英文混排的粗略 token 估算（中日韩字符约 1 token，其余字符约 0.25 token）。
@@ -214,22 +213,17 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     shadow.querySelector('.picker')?.setAttribute('inert', '');
     overlay.innerHTML = `
       <div class="modal" data-gp-motion-surface role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
-        <div class="modal-header">
-          <h2 class="modal-title" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
-          <button class="modal-close" id="modal-close" aria-label="Close editor">${CLOSE_ICON}</button>
-        </div>
+        <h2 class="sr-only" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
         <div class="modal-body">
           <div class="form-group">
-            <label class="form-label" for="prompt-title">Name</label>
-            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="e.g. Code Review" value="${safeTitle}" />
+            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="Name" value="${safeTitle}" />
           </div>
           <div class="form-group content-group">
-            <div class="content-label">
-              <label class="form-label" for="prompt-content">Prompt Content</label>
+            <textarea class="form-textarea" id="prompt-content" aria-label="Prompt" placeholder="Prompt">${safeContent}</textarea>
+            <div class="content-meta">
+              <div class="form-hint"><code>{{variable}}</code></div>
               <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
             </div>
-            <textarea class="form-textarea" id="prompt-content" placeholder="Enter your prompt template...">${safeContent}</textarea>
-            <div class="form-hint">Tip: Use <code>{{variable}}</code> placeholders to auto-select them on insert.</div>
           </div>
         </div>
         <p class="form-status" id="form-status" role="alert"></p>
@@ -292,7 +286,6 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     updateContentMeta();
     updateSaveEnabled();
 
-    overlay.querySelector('#modal-close')?.addEventListener('click', () => requestClose('button'));
     overlay.querySelector('#modal-cancel')?.addEventListener('click', () => requestClose('button'));
     overlay.querySelector('#modal-save')?.addEventListener('click', () => { void savePrompt(); });
     overlay.querySelector('#modal-delete')?.addEventListener('click', async () => {

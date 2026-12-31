@@ -21,13 +21,12 @@ import { renderUiIcon } from '../uiIcons';
 
 type ModalMode = 'create' | 'edit';
 const MULTICOLOR = 'multicolor';
-const STYLE_PREVIEW_ICON: ProjectIcon = 'world';
 
 function renderProjectNameInputWithIcon(): string {
   return `
     <div class="gp-namebox" data-gp-namebox>
       <span class="gp-icon-button" data-gp-current-icon aria-hidden="true"></span>
-      <input class="gp-name-input" data-gp-name-input type="text" placeholder="Project name" aria-label="Project name" />
+      <input class="gp-name-input" data-gp-name-input type="text" placeholder="Create" aria-label="Project name" />
     </div>
   `;
 }
@@ -53,12 +52,7 @@ export function createProjectModal(
   backdrop.className = 'gp-modal-backdrop';
   backdrop.innerHTML = `
     <div class="gp-modal" data-gp-motion-surface role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="gp-project-dialog-title">
-      <div class="gp-modal-header">
-        <h2 id="gp-project-dialog-title" data-gp-modal-title>Create Project</h2>
-        <button class="gp-modal-close" data-gp-action="close" aria-label="Close">
-          ${renderUiIcon('x', 18)}
-        </button>
-      </div>
+      <h2 id="gp-project-dialog-title" class="gp-sr-only" data-gp-modal-title>Create Project</h2>
       <div class="gp-modal-body">
       ${renderProjectNameInputWithIcon()}
       <p class="gp-form-status" role="alert" data-gp-form-status></p>
@@ -80,7 +74,6 @@ export function createProjectModal(
           </div>
           <div class="gp-style-picker-wrap">
             <button class="gp-style-picker" type="button" aria-expanded="false" aria-controls="gp-style-options">
-              <span class="gp-style-sample" aria-hidden="true">${renderIconSvg(STYLE_PREVIEW_ICON, DEFAULT_PROJECT_ICON_STYLE)}</span>
               <span class="gp-style-name"></span>
               ${renderUiIcon('chevronDown', 16)}
             </button>
@@ -90,7 +83,7 @@ export function createProjectModal(
                 return `
                   <label class="gp-icon-style-option" title="${label}">
                     <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
-                    <span>${renderIconSvg(STYLE_PREVIEW_ICON, style)}<em>${label}</em></span>
+                    <span>${label}</span>
                   </label>
                 `;
               }).join('')}
@@ -125,9 +118,7 @@ export function createProjectModal(
   const templateRow = backdrop.querySelector<HTMLElement>('[data-gp-template-row]')!;
   const confirmButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="confirm"]')!;
   const cancelButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="cancel"]')!;
-  const closeButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="close"]')!;
   const iconStylePicker = backdrop.querySelector<HTMLButtonElement>('.gp-style-picker')!;
-  const iconStyleSample = iconStylePicker.querySelector<HTMLElement>('.gp-style-sample')!;
   const iconStyleName = iconStylePicker.querySelector<HTMLElement>('.gp-style-name')!;
   const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher')!;
   const iconStyleInputs = backdrop.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
@@ -176,7 +167,6 @@ export function createProjectModal(
     const styleLabel = formatStyleLabel(iconStyle);
     iconStyleName.textContent = styleLabel;
     iconStylePicker.setAttribute('aria-label', `Project icon style: ${styleLabel}`);
-    iconStyleSample.innerHTML = renderIconSvg(STYLE_PREVIEW_ICON, iconStyle, selectedColor === MULTICOLOR ? undefined : getIconColor());
   }
 
   function setStyleMenuOpen(open: boolean) {
@@ -269,7 +259,7 @@ export function createProjectModal(
     }
   }
 
-  function openDialog(config: { title: string; confirmLabel: string; name: string }) {
+  function openDialog(config: { title: string; confirmLabel: string; name: string; placeholder: string }) {
     if (saving) return;
     callbacks.onBeforeOpen?.();
     draftId = editingProjectId || crypto.randomUUID();
@@ -277,6 +267,7 @@ export function createProjectModal(
     inputDirty = false;
     titleEl.textContent = config.title;
     setConfirmLabel(confirmLabel);
+    input.placeholder = config.placeholder;
     input.value = config.name;
     templateRow.style.display = 'flex';
     setPaletteOpen(false);
@@ -302,7 +293,8 @@ export function createProjectModal(
     openDialog({
       title: 'Create Project',
       confirmLabel: 'Done',
-      name: ''
+      name: '',
+      placeholder: 'Create'
     });
   }
 
@@ -318,7 +310,8 @@ export function createProjectModal(
     openDialog({
       title: 'Edit Project',
       confirmLabel: 'Save',
-      name: project.name
+      name: project.name,
+      placeholder: 'Name'
     });
   }
 
@@ -436,7 +429,6 @@ export function createProjectModal(
   }, { signal });
 
   cancelButton.addEventListener('click', close, { signal });
-  closeButton.addEventListener('click', close, { signal });
   backdrop.addEventListener('click', (event) => {
     if (event.target === backdrop) close();
   }, { signal });
