@@ -22,45 +22,45 @@ export const NEUTRAL_CONTROL_GLASS_OPTICS: GlassOptics = {
   shadowOffset: 0.75,
   shadowFlush: true,
   dark: {
-    tintColor: '#292a2d',
-    tint: 0.62,
+    tintColor: '#2a2b2f',
+    tint: 0.66,
     borderColor: '#ffffff',
-    borderAlpha: 0.24,
+    borderAlpha: 0.14,
     outlineColor: '#000000',
-    outlineAlpha: 0.18
+    outlineAlpha: 0.22
   }
 };
 
-// 主确认圆形按钮（✓）启用态液态玻璃参数：浅色为深墨色玻璃、深色为高亮浅灰玻璃，具备完整按压挤压与边缘高光。
+// 主确认圆形按钮（✓）启用态液态玻璃参数：与开关统一采用清爽液态蓝，深浅色均配纯白图标。
 export const PRIMARY_ACTION_GLASS_OPTICS: GlassOptics = {
-  tintColor: '#141416',
+  tintColor: '#3187f8',
   borderColor: '#ffffff',
-  borderAlpha: 0.26,
-  outlineColor: '#000000',
-  outlineAlpha: 0.16,
+  borderAlpha: 0.38,
+  outlineColor: '#1a5cc8',
+  outlineAlpha: 0.18,
   outlineWidth: 0.85,
-  frostMix: 0.7,
-  inner: 0.18,
-  reflection: 0.32,
+  frostMix: 0.62,
+  inner: 0.2,
+  reflection: 0.36,
   caustic: 0,
-  rim: 0.9,
-  mirror: 0.2,
-  refraction: 1.15,
+  rim: 0.94,
+  mirror: 0.22,
+  refraction: 1.18,
   magnify: 0.08,
-  dispersion: 0.1,
-  saturation: 1.15,
+  dispersion: 0.12,
+  saturation: 1.18,
   cursorLight: true,
-  shadow: 0.48,
+  shadow: 0.45,
   shadowSoftness: 1.5,
   shadowOffset: 0.8,
   shadowFlush: true,
   dark: {
-    tintColor: '#f5f5f7',
-    tint: 0.9,
+    tintColor: '#3b8eff',
+    tint: 0.82,
     borderColor: '#ffffff',
-    borderAlpha: 0.42,
+    borderAlpha: 0.28,
     outlineColor: '#000000',
-    outlineAlpha: 0.2
+    outlineAlpha: 0.22
   }
 };
 

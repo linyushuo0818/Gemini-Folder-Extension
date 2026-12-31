@@ -78,7 +78,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   function getSaveGlassPatch(disabled: boolean) {
     return {
       theme: currentTheme,
-      tint: disabled ? 0.86 : 0.88,
+      tint: disabled ? 0.86 : 0.84,
       swell: !disabled,
       pull: !disabled,
       button: !disabled,

@@ -19,7 +19,7 @@ export const SURFACE_THEME_CSS = `
     --gp-button-border: rgb(0 0 0 / .2);
     --gp-bg-hover: var(--gp-surface-elevated);
     --gp-bg-active: var(--gp-surface-elevated);
-    --gp-accent: #141416;
+    --gp-accent: #3187f8;
     --gp-accent-fg: #ffffff;
     --gp-focus: rgb(0 0 0 / .36);
     --gp-input-focus-bg: #ffffff;
@@ -47,8 +47,8 @@ export const SURFACE_THEME_CSS = `
     --gp-border: rgb(255 255 255 / .14);
     --gp-control-border: rgb(255 255 255 / .1);
     --gp-button-border: rgb(255 255 255 / .24);
-    --gp-accent: #f5f5f7;
-    --gp-accent-fg: #141416;
+    --gp-accent: #3b8eff;
+    --gp-accent-fg: #ffffff;
     --gp-focus: rgb(255 255 255 / .42);
     --gp-input-focus-bg: #2e3034;
     --gp-input-focus-border: rgb(255 255 255 / .2);
