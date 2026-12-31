@@ -2,6 +2,12 @@
 
 All notable changes to **Projects & Folders for Gemini™** are documented here. See [GitHub Releases](https://github.com/linyushuo0818/Gemini-Folder-Extension/releases) for downloadable packages.
 
+## v3.3.1
+
+- **WebGL2 liquid-glass floating controls**: Added a local-only WebGL2 refraction and spring-squish layer (adapted from MIT-licensed `bilalgursen/liquid-glass` with zero remote fetches, automatic CSS fallback, `prefers-reduced-transparency` / `prefers-reduced-motion` support, and zero idle GPU work when closed) to the Prompt Library floating search bar and `+` button as well as action controls in the Create/Edit Project and New/Edit Prompt dialogs.
+- **Neutral UI & concentric corner geometry**: Replaced warm-tinted modal surfaces with pure neutral light and dark themes across dialogs and menus, aligned outer panel and modal radii strictly with nested controls (`27px` concentric Prompt Library corners and `36px` concentric modal corners), removed modal footer divider lines for floating controls, and unified enabled circular confirm buttons on liquid blue (`#3187f8` / `#3b8eff`) matching the settings toggle switches.
+- **Prompt Library & Project modal refinements**: Kept the Prompt Library search bar always open (with `Esc` clearing the query before closing) and preferred opening below the composer when space permits; simplified input placeholders and removed redundant close `×` buttons; switched the Project icon style selector to a compact text-only dropdown (`Outline` / `Solid` / `Duotone`); removed the outer hairline around selected icon tiles; centered toggle switch knobs in the Projects menu; and upgraded pinned project indicators to a filled pin icon with project-tinted active chat highlights.
+
 ## v3.3.0
 
 - **Automatic per-account isolation** (#2, #3): Projects, chat assignments, prompts, response fold states, and Google Drive sync now isolate automatically per signed-in Google account with zero extra mode switches or UI clutter. Local data uses device-local HMAC-scoped keys, Google Drive sync uses a dedicated per-account `gemini-projects-sync-account-v1.json` file with fail-closed account verification, and existing users' local data (including pending deletion tombstones) is claimed automatically on first account confirmation with a one-time Shadow DOM migration prompt if legacy Google Drive sync data is found.
