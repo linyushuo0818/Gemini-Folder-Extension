@@ -103,19 +103,13 @@ ${THUMB_POSITION_CSS}
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 26px;
+    min-height: 28px;
     padding: 0 11px;
     border-radius: var(--gp-radius-segmented-item);
     corner-shape: var(--gp-corner-shape);
-    font-family: var(--gp-font-sans);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 16px;
-    letter-spacing: 0;
     color: var(--gp-fg-tertiary);
     background: transparent;
-    white-space: nowrap;
-    user-select: none;
+    pointer-events: none;
     transition: color 180ms ease;
   }
   @media (hover: hover) and (pointer: fine) {
@@ -156,7 +150,6 @@ ${THUMB_POSITION_CSS}
     }
     .gp-icon-style-option span {
       padding: 0 9px;
-      font-size: 11.5px;
     }
   }
   @media (prefers-reduced-motion: reduce) {

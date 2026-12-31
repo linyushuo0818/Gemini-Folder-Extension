@@ -391,6 +391,16 @@ test('create and edit project modal locks template auto-fill, style/color switch
   assert.equal(travelChip.getAttribute('aria-pressed'), 'true');
   assert.equal(codingChip.getAttribute('aria-pressed'), 'false');
 
+  const options = backdrop.querySelectorAll('.gp-icon-style-option');
+  assert.equal(options.length, 3);
+  for (const option of options) {
+    const radio = option.querySelector('input')!;
+    const preview = option.querySelector('svg')!;
+    assert.equal(radio.getAttribute('aria-label'), option.getAttribute('title'));
+    assert.equal(preview.getAttribute('data-gp-icon-id'), 'default');
+    assert.equal(preview.getAttribute('data-gp-icon-style'), radio.getAttribute('value'));
+  }
+
   // Switch icon style radio to outline and pick custom hex color
   const outlineRadio = backdrop.querySelector<FixtureInputElement>('input[name="gp-project-icon-style"][value="outline"]')!;
   outlineRadio.click();

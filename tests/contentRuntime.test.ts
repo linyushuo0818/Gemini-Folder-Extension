@@ -461,7 +461,11 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
 
   const pickerHost = dom.document.getElementById('gp-prompt-picker-root')!;
   const shadow = pickerHost.shadowRoot!;
-  shadow.getElementById('btn-primary-action')!.click();
+  const newPrompt = shadow.querySelector('.header .btn-new')!;
+  assert.equal(newPrompt.getAttribute('aria-label'), 'New Prompt');
+  assert.equal(shadow.querySelector('.library-title'), null);
+  assert.equal(shadow.querySelectorAll('.footer-action kbd').length, 4);
+  newPrompt.click();
   assert.equal(picker.isEditing(), true);
 
   const titleInput = shadow.getElementById('prompt-title') as FixtureInputElement;

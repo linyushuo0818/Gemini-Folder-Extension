@@ -73,12 +73,15 @@ export function createProjectModal(
             `).join('')}
           </div>
           <div class="gp-icon-style-switcher" role="radiogroup" aria-label="Project icon style">
-            ${PROJECT_ICON_STYLES.map((style) => `
-              <label class="gp-icon-style-option">
-                <input type="radio" name="gp-project-icon-style" value="${style}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
-                <span>${style[0].toUpperCase() + style.slice(1)}</span>
-              </label>
-            `).join('')}
+            ${PROJECT_ICON_STYLES.map((style) => {
+              const label = style[0].toUpperCase() + style.slice(1);
+              return `
+                <label class="gp-icon-style-option" title="${label}">
+                  <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
+                  <span>${renderIconSvg('default', style)}</span>
+                </label>
+              `;
+            }).join('')}
             <span class="gp-icon-style-thumb" aria-hidden="true"></span>
           </div>
         </div>
