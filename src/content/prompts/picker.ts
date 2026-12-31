@@ -633,11 +633,11 @@ export class PromptPicker {
       .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .item-action-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
-      .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-control-border); background: var(--gp-surface); }
+      .modal-footer { flex-shrink: 0; background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
       .modal { --gp-panel-inset: 16px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
       .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 20px 0; }
-      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 16px; display: flex; flex-direction: column; gap: 14px; }
+      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 10px; display: flex; flex-direction: column; gap: 14px; }
       .modal-body > * { flex-shrink: 0; }
       .form-group { display: flex; flex-direction: column; gap: 8px; }
       .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
@@ -649,7 +649,7 @@ export class PromptPicker {
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
       .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
-      .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .modal-footer { padding: 8px var(--gp-prompt-footer-inset) var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }

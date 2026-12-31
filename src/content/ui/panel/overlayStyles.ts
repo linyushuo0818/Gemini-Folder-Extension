@@ -137,7 +137,7 @@ export const OVERLAY_STYLES_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    padding: var(--gp-panel-inset) var(--gp-panel-inset) 18px;
+    padding: var(--gp-panel-inset) var(--gp-panel-inset) 10px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -371,8 +371,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: var(--gp-project-footer-inset);
-    border-top: 1px solid var(--gp-control-border);
+    padding: 10px var(--gp-project-footer-inset) var(--gp-project-footer-inset);
     background: var(--gp-surface);
   }
   .gp-project-actions { justify-content: space-between; }
