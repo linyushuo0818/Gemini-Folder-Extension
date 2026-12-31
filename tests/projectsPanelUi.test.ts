@@ -399,6 +399,15 @@ test('create and edit project modal locks template auto-fill, style/color switch
 
   const customColorDot = backdrop.querySelectorAll<FixtureButtonElement>('[data-gp-color]')[2]!;
   const chosenColor = customColorDot.dataset.gpColor;
+  const palette = backdrop.querySelectorAll<FixtureButtonElement>('[data-gp-color]')[0]!;
+  assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), true);
+  customColorDot.click();
+  assert.equal(palette.getAttribute('aria-pressed'), 'false');
+  assert.equal(backdrop.style.getPropertyValue('--gp-grid-icon-color'), chosenColor);
+  palette.click();
+  assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), true);
+  assert.equal(customColorDot.getAttribute('aria-pressed'), 'false');
+  assert.equal(travelChip.getAttribute('aria-pressed'), 'true');
   customColorDot.click();
   assert.equal(backdrop.hasAttribute('data-gp-icon-palette'), false);
   assert.equal(customColorDot.getAttribute('aria-pressed'), 'true');

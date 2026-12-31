@@ -70,10 +70,10 @@ export const PROJECT_ICON_STYLE_CSS = `
     transition: none;
   }
 ${THUMB_POSITION_CSS}
-  .gp-template-grid svg {
-    color: var(--gp-grid-icon-color, inherit);
+  .gp-template-grid .gp-template-chip {
+    color: var(--gp-grid-icon-color, var(--gp-fg));
   }
-  [data-gp-icon-palette] .gp-template-grid svg {
+  [data-gp-icon-palette] .gp-template-grid .gp-template-chip {
     color: var(--gp-icon-palette-color);
   }
   .gp-icon-style-option {

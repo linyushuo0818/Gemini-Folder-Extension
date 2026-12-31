@@ -27,7 +27,7 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 - Choose **New Project** for your first folder. After that, use **+** next to **Projects**, even when the list is collapsed. Hover over **+** or focus it with the keyboard to see **New Project**.
 - Enter a name and press Enter to create a project, or choose a color, style, and icon directly in the same dialog before saving.
-- Collapsed projects show their chat counts. Expand a project to load its chats, newest first.
+- Collapsed projects show their chat counts. Expand a project to load its chats, newest first. The current chat is highlighted in the project color.
 - Move existing chats into projects (via menu or drag-and-drop)
 - Remove chats from a project while keeping them in Gemini
 - Pick a project icon and choose a multicolor palette or a preset color
