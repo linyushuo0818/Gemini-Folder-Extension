@@ -13,13 +13,69 @@ import {
 } from './composer';
 import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  followGlass,
+  mountGlassLayer,
+  SHADOW_GLASS_CSS,
+  type GlassLayerHandle,
+  type GlassOptics
+} from '../ui/liquidGlass';
 import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
-import { observeGeminiTheme, resolveGeminiTheme } from '../ui/theme';
+import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const PICKER_ID = 'gp-prompt-picker-root';
+
+const PICKER_GLASS_OPTICS: GlassOptics = {
+  tintColor: '#ffffff',
+  caustic: 0,
+  rim: 0.95,
+  mirror: 0.75,
+  saturation: 1.35,
+  cursorLight: true,
+  dark: {
+    tintColor: '#202124',
+    tint: 0.58,
+    borderColor: '#ffffff',
+    borderAlpha: 0.28,
+    outlineColor: '#000000',
+    outlineAlpha: 0.22
+  }
+};
+
+const CONTROL_GLASS_OPTICS: GlassOptics = {
+  tintColor: '#ffffff',
+  outlineColor: '#000000',
+  outlineAlpha: 0.12,
+  outlineWidth: 0.8,
+  frostMix: 0.45,
+  inner: 0.24,
+  reflection: 0.26,
+  caustic: 0,
+  rim: 0.95,
+  mirror: 0.45,
+  refraction: 1.3,
+  magnify: 0.1,
+  dispersion: 0.26,
+  saturation: 1.5,
+  cursorLight: true,
+  shadow: 1.4,
+  shadowSoftness: 3.4,
+  shadowOffset: 1.4,
+  shadowFlush: true,
+  dark: {
+    tintColor: '#202124',
+    tint: 0.42,
+    borderColor: '#ffffff',
+    borderAlpha: 0.32,
+    outlineColor: '#000000',
+    outlineAlpha: 0.22
+  }
+};
 
 const ICONS = {
   search: renderUiIcon('search', 18),
@@ -59,6 +115,10 @@ export class PromptPicker {
   private lastPointerY = 0;
   private hasPointerSample = false;
   private refreshAttemptSeq = 0;
+  private pickerGlass: GlassLayerHandle | null = null;
+  private searchGlass: GlassLayerHandle | null = null;
+  private createGlass: GlassLayerHandle | null = null;
+  private currentTheme: GeminiTheme = 'light';
 
   constructor(store: PromptStore = promptStore) {
     this.store = store;
@@ -77,7 +137,9 @@ export class PromptPicker {
       store: this.store
     });
     this.stopThemeObserver = observeGeminiTheme((theme) => {
+      this.currentTheme = theme;
       this.host.dataset.gpTheme = theme;
+      this.syncGlassTheme(theme);
     });
 
     this.unsubscribeStore = this.store.subscribe(() => {
@@ -172,6 +234,7 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.unmountGlass();
     this.stopPositionTracking();
     this.editorModal.dispose();
     this.lifecycleController.abort();
@@ -199,7 +262,8 @@ export class PromptPicker {
 
   public open(session: ComposerSession, opener: HTMLElement | null) {
     if (this.disposed || this.isOpen) return;
-    this.host.dataset.gpTheme = resolveGeminiTheme();
+    this.currentTheme = resolveGeminiTheme();
+    this.host.dataset.gpTheme = this.currentTheme;
     this.isOpen = true;
     this.session = session;
     this.opener = opener;
@@ -225,6 +289,7 @@ export class PromptPicker {
       input.focus({ preventScroll: true });
     }
     this.startPositionTracking();
+    this.mountGlass();
     if (account.status === 'resolved') {
       void this.triggerRefresh();
     }
@@ -251,6 +316,7 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.unmountGlass();
     this.stopPositionTracking();
     if (this.isEditing()) this.editorModal.close(false, true);
     this.host.style.pointerEvents = 'none';
@@ -428,7 +494,99 @@ export class PromptPicker {
     this.host.style.top = `${top}px`;
     setSurfaceOrigin(picker, rect, left, top);
     this.syncListScrollFade(picker.querySelector<HTMLElement>('.list'));
+    this.measureGlass();
     this.notifyLayoutChanged();
+  }
+
+  private mountGlass() {
+    this.unmountGlass();
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
+    const createBtn = this.shadow.querySelector<HTMLElement>('.btn-new');
+    if (!picker) return;
+    // 先挂载面板卡片，再挂载浮动控件，使控件能采样卡片已落盘的折射画布与滚动列表。
+    this.pickerGlass = mountGlassLayer(picker, {
+      surface: 'hybrid',
+      darkSurface: 'hybrid',
+      floating: true,
+      theme: this.currentTheme,
+      tint: 0.56,
+      blur: 5.5,
+      look: { amount: 0.42, adaptive: true, frost: 5.5, split: 0.24, bezel: 22, pull: 1.05 },
+      swell: false,
+      pull: false,
+      button: false,
+      choices: true,
+      skip: (el) => el === this.host || el.id === PICKER_ID,
+      optics: PICKER_GLASS_OPTICS
+    });
+    const searchExpanded = !this.shadow.querySelector<HTMLButtonElement>('.search-clear')?.hidden;
+    if (searchBox) {
+      this.searchGlass = mountGlassLayer(searchBox, {
+        surface: 'liquid',
+        theme: this.currentTheme,
+        tint: 0.36,
+        blur: 1.2,
+        restHeight: 32,
+        swell: !searchExpanded,
+        pull: false,
+        button: !searchExpanded,
+        backdropRoot: () => picker,
+        optics: CONTROL_GLASS_OPTICS
+      });
+    }
+    if (createBtn) {
+      this.createGlass = mountGlassLayer(createBtn, {
+        surface: 'liquid',
+        theme: this.currentTheme,
+        tint: 0.34,
+        blur: 1.1,
+        restHeight: 32,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => picker,
+        optics: CONTROL_GLASS_OPTICS
+      });
+    }
+  }
+
+  private unmountGlass() {
+    this.createGlass?.destroy();
+    this.createGlass = null;
+    this.searchGlass?.destroy();
+    this.searchGlass = null;
+    this.pickerGlass?.destroy();
+    this.pickerGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  private syncGlassTheme(theme: GeminiTheme) {
+    this.pickerGlass?.update({ theme });
+    this.searchGlass?.update({ theme });
+    this.createGlass?.update({ theme });
+  }
+
+  private syncSearchGlassState(expanded: boolean) {
+    this.searchGlass?.update({
+      swell: !expanded,
+      pull: false,
+      button: !expanded
+    });
+    const header = this.shadow.querySelector<HTMLElement>('.header');
+    if (header) followGlass(header);
+  }
+
+  private measureGlass() {
+    this.pickerGlass?.measure();
+    this.searchGlass?.measure();
+    this.createGlass?.measure();
+  }
+
+  private repaintControlGlass() {
+    this.searchGlass?.repaint();
+    this.createGlass?.repaint();
   }
 
   private measureDesiredHeight(picker: HTMLElement): number {
@@ -438,7 +596,8 @@ export class PromptPicker {
     const header = picker.querySelector<HTMLElement>('.header')!;
     const list = picker.querySelector<HTMLElement>('.list')!;
     const listStyle = getComputedStyle(list);
-    const listPadding = (parseFloat(listStyle.paddingTop) || 0) + (parseFloat(listStyle.paddingBottom) || 0);
+    const listPaddingTop = parseFloat(listStyle.paddingTop) || 0;
+    const listPaddingBottom = parseFloat(listStyle.paddingBottom) || 0;
     const rows = Array.from(list.children).slice(0, 4);
     const rowsHeight = rows.reduce((height, row) => {
       const styles = getComputedStyle(row);
@@ -446,9 +605,11 @@ export class PromptPicker {
       const marginBottom = parseFloat(styles.marginBottom) || 0;
       return height + rowHeight + marginBottom;
     }, 0);
-    const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
+    // 顶部控件绝对浮动在列表上方，列表顶内边距已包含控件高度；测试桩无样式计算时回退到 header 高度。
+    const topClearance = Math.max(header.offsetHeight, listPaddingTop);
+    const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + topClearance + listPaddingBottom;
     const borders = picker.offsetHeight - picker.clientHeight;
-    const height = header.offsetHeight + listHeight + borders;
+    const height = listHeight + borders;
     if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
       this.lockedHeight = height;
     }
@@ -458,6 +619,7 @@ export class PromptPicker {
   private getStyles(): string {
     return `
       ${SURFACE_THEME_CSS}
+      ${SHADOW_GLASS_CSS}
       :host {
         font-family: var(--gp-font-sans);
         color: var(--gp-fg);
@@ -490,14 +652,17 @@ export class PromptPicker {
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
       }
+      .picker[data-glass-ready] {
+        overflow: visible;
+      }
       .picker[data-gp-motion-state="open"]:has(+ .modal-overlay[data-gp-motion-state="open"]) {
         opacity: 0; pointer-events: none; transform: scale(.97);
       }
-      .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 10px 10px 0; }
+      .header { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 10px 0; pointer-events: none; }
       .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
       .library-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .btn-new, .search-box {
-        position: relative; display: flex; align-items: center; justify-content: center;
+        position: relative; display: flex; align-items: center; justify-content: center; pointer-events: auto;
         flex: 0 0 32px; height: 32px; min-width: 0; padding: 0; border: none;
         background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
         box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 2px 5px rgb(12 24 42 / .07);
@@ -527,7 +692,7 @@ export class PromptPicker {
       .search-clear svg { width: 17px; height: 17px; padding: 1px; border-radius: 50%; background: var(--gp-fg-tertiary); }
       .search-clear:hover svg { background: var(--gp-fg-secondary); }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
-      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px var(--gp-library-inset) var(--gp-library-inset); scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 48px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
@@ -610,8 +775,16 @@ export class PromptPicker {
 
     const input = this.shadow.querySelector('.search-input') as HTMLInputElement;
     const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear')!;
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    picker?.addEventListener('transitionend', (event) => {
+      if (event.target === picker && this.isOpen) this.measureGlass();
+    });
     // 保持原生输入框聚焦，直接键入和中文输入法都无需转发按键。
-    const expandSearch = () => { clearSearch.hidden = false; };
+    const expandSearch = () => {
+      if (!clearSearch.hidden) return;
+      clearSearch.hidden = false;
+      this.syncSearchGlassState(true);
+    };
     input.addEventListener('click', expandSearch);
     input.addEventListener('compositionstart', expandSearch);
     input.addEventListener('input', () => {
@@ -623,6 +796,7 @@ export class PromptPicker {
       input.value = '';
       this.searchQuery = '';
       clearSearch.hidden = true;
+      this.syncSearchGlassState(false);
       this.updateList();
       input.focus();
     });
@@ -634,7 +808,10 @@ export class PromptPicker {
       this.editorModal.open();
     });
     const list = this.shadow.getElementById('list-container');
-    list?.addEventListener('scroll', () => this.syncListScrollFade(list), { passive: true });
+    list?.addEventListener('scroll', () => {
+      this.syncListScrollFade(list);
+      this.repaintControlGlass();
+    }, { passive: true });
     list?.addEventListener('pointermove', (event) => {
       if (!this.hasPointerSample) {
         this.lastPointerX = event.clientX;
@@ -892,6 +1069,7 @@ export class PromptPicker {
     } else {
       this.syncListScrollFade(list);
     }
+    this.repaintControlGlass();
   }
 
   private onSelect(prompt: Prompt, keepOpen: boolean) {
@@ -908,6 +1086,7 @@ export class PromptPicker {
       const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
       input.value = '';
       this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
+      this.syncSearchGlassState(false);
       input.focus();
       this.updateList();
     } else {

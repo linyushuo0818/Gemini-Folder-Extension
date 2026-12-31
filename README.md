@@ -102,4 +102,6 @@ Gemini Projects is an independent, unofficial extension.
 
 ## Credits
 
-Kubai (@kubai087) provides the Outline, Solid, Duotone, and UI control icons through Kubai Icons under the MIT License. [Website](https://icons.kubai.design/) · [GitHub](https://github.com/kubai087/kubai-icons) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+- Kubai (@kubai087) provides the Outline, Solid, Duotone, and UI control icons through Kubai Icons under the MIT License. [Website](https://icons.kubai.design/) · [GitHub](https://github.com/kubai087/kubai-icons)
+- Bilal Abdullah Gürşen (@bilalgursen) provides the WebGL2 liquid-glass refraction engine and shaders adapted for the Prompt Library under the MIT License. [Docs](https://liquidglass.onemorethink.dev/docs) · [GitHub](https://github.com/bilalgursen/liquid-glass)
+- See [Third-party notices](THIRD_PARTY_NOTICES.md) for full license texts.
