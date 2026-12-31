@@ -10,15 +10,15 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 ## Screenshots
 
-![Prompt Library with search, example prompts, and an add button](docs/screenshots/prompt-library.png)
+![Prompt Library with search, example prompts, and an add button](docs/screenshots/prompt-library-v3.3.1.png)
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/create-project.png" alt="Create Project modal with icon styles and color palette" />
+      <img src="docs/screenshots/create-project-v3.3.1.png" alt="Create Project modal with icon styles and color palette" />
     </td>
     <td width="50%">
-      <img src="docs/screenshots/google-drive-sync.png" alt="Projects menu with optional Google Drive sync and local backup" />
+      <img src="docs/screenshots/google-drive-sync-v3.3.1.png" alt="Projects menu with optional Google Drive sync and local backup" />
     </td>
   </tr>
 </table>
