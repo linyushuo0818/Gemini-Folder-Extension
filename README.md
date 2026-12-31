@@ -10,7 +10,7 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 ## Screenshots
 
-![Projects sidebar and Prompt Library in Gemini](docs/screenshots/prompt-library.png)
+![Prompt Library with search, example prompts, and an add button](docs/screenshots/prompt-library.png)
 
 <table>
   <tr>
