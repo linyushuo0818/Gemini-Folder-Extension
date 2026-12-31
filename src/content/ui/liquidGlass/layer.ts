@@ -15,6 +15,7 @@ import {
   rgbCss,
   stepSpring,
   surfaceColorOf,
+  type GlassLens,
   type GlassPart,
   type GlassView,
   type Rgb,
@@ -102,6 +103,10 @@ export type GlassLayerOptions = {
   choices?: boolean;
   restHeight?: number;
   optics?: GlassOptics;
+  /** Optional gooey blob merged with the main body (used for liquid bubble detach/re-merge transitions). */
+  blob?: GlassLens['blob'];
+  /** Optional horizontal shift of the main body in CSS px. */
+  bodyX?: number;
 };
 
 export type GlassLayerHandle = {
@@ -477,7 +482,8 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
         hy: hy * py,
         radius,
         corners: each,
-        bodyX: 0,
+        bodyX: opts.bodyX ?? 0,
+        blob: opts.blob,
         bevel: (corner === null ? bevel : Math.min(bevel, (radius / unit) * 1.2)) * Math.max(0.05, o?.bevel ?? 1),
         band: corner === null ? undefined : bevel * 0.35 * Math.max(0.05, o?.bendDepth ?? 1),
         face,
@@ -749,20 +755,25 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
     if (faced && darkGlass) parts.push('lit');
     if (!faced && opts.optics?.bendMode && opts.optics.bendMode !== 'edge') parts.push('bend');
     if (opts.optics?.frame || opts.optics?.bendMode || opts.restHeight !== undefined || faced) parts.push('pass');
+    if (opts.blob) parts.push('blob');
   }
   view.parts = parts;
   engine.add(view);
+  if (clear && !parts.includes('blob')) engine.prepare([...parts, 'blob'], true);
 
   return {
     active: true,
     update: (patch) => {
       if (destroyed) return;
+      const geometryOnly =
+        Object.keys(patch).length > 0 &&
+        Object.keys(patch).every((key) => key === 'blob' || key === 'bodyX');
       opts = { ...opts, ...patch };
       view.button = opts.button ?? isSwellEnabled();
       view.pull = Boolean(opts.pull && isSwellEnabled());
       view.flash = opts.flash ?? 0;
       view.choices = opts.choices;
-      page.stale = true;
+      if (!geometryOnly) page.stale = true;
       dirty();
     },
     measure: dirty,

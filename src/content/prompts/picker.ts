@@ -14,13 +14,19 @@ import {
 import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import {
+  clamp,
   clearAdaptReader,
   clearDomSnapshotScratch,
   followGlass,
+  getGlassEngine,
+  lerp,
   mountGlassLayer,
   SHADOW_GLASS_CSS,
+  stepSpring,
   type GlassLayerHandle,
-  type GlassOptics
+  type GlassLens,
+  type GlassOptics,
+  type Spring
 } from '../ui/liquidGlass';
 import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
@@ -29,51 +35,36 @@ import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../ui/
 import { renderUiIcon } from '../ui/uiIcons';
 
 const PICKER_ID = 'gp-prompt-picker-root';
+const FLOATING_CONTROL_SIZE = 34;
 
-const PICKER_GLASS_OPTICS: GlassOptics = {
-  tintColor: '#ffffff',
-  caustic: 0,
-  rim: 0.95,
-  mirror: 0.75,
-  saturation: 1.35,
-  cursorLight: true,
-  dark: {
-    tintColor: '#202124',
-    tint: 0.58,
-    borderColor: '#ffffff',
-    borderAlpha: 0.28,
-    outlineColor: '#000000',
-    outlineAlpha: 0.22
-  }
-};
-
+// 对标上游 GlassSearch 的纯净中性液态玻璃参数（caustic=0，零暖黄偏色）。
 const CONTROL_GLASS_OPTICS: GlassOptics = {
   tintColor: '#ffffff',
   outlineColor: '#000000',
   outlineAlpha: 0.12,
-  outlineWidth: 0.8,
-  frostMix: 0.45,
-  inner: 0.24,
-  reflection: 0.26,
+  outlineWidth: 0.85,
+  frostMix: 0.55,
+  inner: 0.22,
+  reflection: 0.24,
   caustic: 0,
-  rim: 0.95,
-  mirror: 0.45,
-  refraction: 1.3,
-  magnify: 0.1,
-  dispersion: 0.26,
-  saturation: 1.5,
+  rim: 0.82,
+  mirror: 0.25,
+  refraction: 1.25,
+  magnify: 0.08,
+  dispersion: 0.14,
+  saturation: 1.25,
   cursorLight: true,
-  shadow: 1.4,
-  shadowSoftness: 3.4,
-  shadowOffset: 1.4,
+  shadow: 1.5,
+  shadowSoftness: 3.8,
+  shadowOffset: 1.6,
   shadowFlush: true,
   dark: {
-    tintColor: '#202124',
-    tint: 0.42,
+    tintColor: '#292a2d',
+    tint: 0.62,
     borderColor: '#ffffff',
-    borderAlpha: 0.32,
+    borderAlpha: 0.26,
     outlineColor: '#000000',
-    outlineAlpha: 0.22
+    outlineAlpha: 0.24
   }
 };
 
@@ -115,9 +106,10 @@ export class PromptPicker {
   private lastPointerY = 0;
   private hasPointerSample = false;
   private refreshAttemptSeq = 0;
-  private pickerGlass: GlassLayerHandle | null = null;
   private searchGlass: GlassLayerHandle | null = null;
   private createGlass: GlassLayerHandle | null = null;
+  private searchMorph: Spring = { x: 0, v: 0 };
+  private stopSearchMorph: (() => void) | null = null;
   private currentTheme: GeminiTheme = 'light';
 
   constructor(store: PromptStore = promptStore) {
@@ -177,8 +169,16 @@ export class PromptPicker {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (editing) this.editorModal.requestClose('escape');
-        else this.close(true);
+        if (editing) {
+          this.editorModal.requestClose('escape');
+        } else {
+          const clearBtn = this.shadow.querySelector<HTMLButtonElement>('.search-clear');
+          if (clearBtn && !clearBtn.hidden) {
+            this.collapseSearch(true);
+          } else {
+            this.close(true);
+          }
+        }
         return;
       }
       if (!event.composedPath().includes(this.host)) return;
@@ -282,8 +282,16 @@ export class PromptPicker {
     this.host.style.pointerEvents = 'auto';
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
     input.value = '';
     this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
+    this.searchMorph = { x: 0, v: 0 };
+    if (searchBox) {
+      searchBox.style.width = '';
+      searchBox.style.flexBasis = '';
+      searchBox.style.flexGrow = '';
+      searchBox.removeAttribute('data-gp-morphing');
+    }
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     if (account.status === 'resolved') {
       input.focus({ preventScroll: true });
@@ -504,30 +512,15 @@ export class PromptPicker {
     const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
     const createBtn = this.shadow.querySelector<HTMLElement>('.btn-new');
     if (!picker) return;
-    // 先挂载面板卡片，再挂载浮动控件，使控件能采样卡片已落盘的折射画布与滚动列表。
-    this.pickerGlass = mountGlassLayer(picker, {
-      surface: 'hybrid',
-      darkSurface: 'hybrid',
-      floating: true,
-      theme: this.currentTheme,
-      tint: 0.56,
-      blur: 5.5,
-      look: { amount: 0.42, adaptive: true, frost: 5.5, split: 0.24, bezel: 22, pull: 1.05 },
-      swell: false,
-      pull: false,
-      button: false,
-      choices: true,
-      skip: (el) => el === this.host || el.id === PICKER_ID,
-      optics: PICKER_GLASS_OPTICS
-    });
+    // 面板主体保持纯净中性实底，仅对顶部浮动搜索与新建控件启用真实 WebGL2 液态玻璃折射。
     const searchExpanded = !this.shadow.querySelector<HTMLButtonElement>('.search-clear')?.hidden;
     if (searchBox) {
       this.searchGlass = mountGlassLayer(searchBox, {
         surface: 'liquid',
         theme: this.currentTheme,
-        tint: 0.36,
-        blur: 1.2,
-        restHeight: 32,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: FLOATING_CONTROL_SIZE,
         swell: !searchExpanded,
         pull: false,
         button: !searchExpanded,
@@ -539,9 +532,9 @@ export class PromptPicker {
       this.createGlass = mountGlassLayer(createBtn, {
         surface: 'liquid',
         theme: this.currentTheme,
-        tint: 0.34,
-        blur: 1.1,
-        restHeight: 32,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: FLOATING_CONTROL_SIZE,
         swell: true,
         pull: true,
         button: true,
@@ -552,34 +545,123 @@ export class PromptPicker {
   }
 
   private unmountGlass() {
+    this.stopSearchMorph?.();
+    this.stopSearchMorph = null;
     this.createGlass?.destroy();
     this.createGlass = null;
     this.searchGlass?.destroy();
     this.searchGlass = null;
-    this.pickerGlass?.destroy();
-    this.pickerGlass = null;
     clearDomSnapshotScratch();
     clearAdaptReader();
   }
 
   private syncGlassTheme(theme: GeminiTheme) {
-    this.pickerGlass?.update({ theme });
     this.searchGlass?.update({ theme });
     this.createGlass?.update({ theme });
   }
 
-  private syncSearchGlassState(expanded: boolean) {
+  private collapseSearch(keepFocus = true) {
+    const input = this.shadow.querySelector<HTMLInputElement>('.search-input');
+    const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear');
+    if (!input || !clearSearch) return;
+    input.value = '';
+    this.searchQuery = '';
+    clearSearch.hidden = true;
+    this.animateSearchMorph(false);
+    this.updateList();
+    if (keepFocus) input.focus({ preventScroll: true });
+  }
+
+  private animateSearchMorph(expanded: boolean) {
+    this.stopSearchMorph?.();
+    this.stopSearchMorph = null;
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
+    const header = this.shadow.querySelector<HTMLElement>('.header');
     this.searchGlass?.update({
       swell: !expanded,
       pull: false,
-      button: !expanded
+      button: !expanded,
+      blob: undefined,
+      bodyX: 0
     });
-    const header = this.shadow.querySelector<HTMLElement>('.header');
-    if (header) followGlass(header);
+    if (!searchBox || !header) return;
+
+    const engine = getGlassEngine();
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (!engine || !this.searchGlass?.active || reduced) {
+      this.searchMorph = { x: expanded ? 1 : 0, v: 0 };
+      searchBox.style.width = '';
+      searchBox.style.flexBasis = '';
+      searchBox.style.flexGrow = '';
+      searchBox.removeAttribute('data-gp-morphing');
+      if (engine) followGlass(header);
+      return;
+    }
+
+    const headerStyle = getComputedStyle(header);
+    const padX = (parseFloat(headerStyle.paddingLeft) || 10) + (parseFloat(headerStyle.paddingRight) || 10);
+    const gap = parseFloat(headerStyle.columnGap || headerStyle.gap) || 8;
+    const collapsedW = FLOATING_CONTROL_SIZE;
+    const targetW = Math.max(collapsedW + 40, header.clientWidth - padX - FLOATING_CONTROL_SIZE - gap);
+    const goal = expanded ? 1 : 0;
+    searchBox.setAttribute('data-gp-morphing', '');
+
+    const applyFrame = (t: number, settled: boolean) => {
+      const clamped = clamp(t, -0.06, 1.06);
+      const curW = Math.max(collapsedW, lerp(collapsedW, targetW, clamped));
+      if (settled) {
+        searchBox.style.width = '';
+        searchBox.style.flexBasis = '';
+        searchBox.style.flexGrow = '';
+        searchBox.removeAttribute('data-gp-morphing');
+        this.searchGlass?.update({ blob: undefined, bodyX: 0 });
+        this.searchGlass?.measure();
+        return;
+      }
+      searchBox.style.flexGrow = '0';
+      searchBox.style.flexBasis = `${curW.toFixed(1)}px`;
+      searchBox.style.width = `${curW.toFixed(1)}px`;
+      // 液态水泡挣脱/融合桥：展开时左侧圆泡与伸展胶囊通过 GLSL SDF melt() 产生拉丝张力，收起时吸回融合。
+      const phase = clamp(t, 0, 1);
+      const neckWave = Math.sin(phase * Math.PI);
+      const r = FLOATING_CONTROL_SIZE / 2;
+      let blob: GlassLens['blob'];
+      if (neckWave > 0.05 && curW > collapsedW + 8) {
+        const anchorX = -curW / 2 + r;
+        const neckK = 18 * neckWave;
+        blob = {
+          x: anchorX,
+          y: 0,
+          hx: r,
+          hy: r,
+          r,
+          k: neckK,
+          neck: { x: anchorX + r * 0.9, w: 16 }
+        };
+      }
+      this.searchGlass?.update({ blob, bodyX: 0 });
+      this.searchGlass?.measure();
+    };
+
+    const springParams = expanded ? { omega: 16, zeta: 0.74 } : { omega: 19, zeta: 0.68 };
+    this.stopSearchMorph = engine.drive((dt) => {
+      if (!this.isOpen || !searchBox.isConnected) {
+        this.stopSearchMorph = null;
+        return false;
+      }
+      const moving = stepSpring(this.searchMorph, goal, springParams, Math.min(dt, 1 / 30));
+      const done = !moving || (Math.abs(this.searchMorph.x - goal) < 0.004 && Math.abs(this.searchMorph.v) < 0.03);
+      if (done) {
+        this.searchMorph.x = goal;
+        this.searchMorph.v = 0;
+      }
+      applyFrame(this.searchMorph.x, done);
+      if (done) this.stopSearchMorph = null;
+      return !done;
+    });
   }
 
   private measureGlass() {
-    this.pickerGlass?.measure();
     this.searchGlass?.measure();
     this.createGlass?.measure();
   }
@@ -634,26 +716,22 @@ export class PromptPicker {
       .picker {
         width: 400px; max-height: calc(100dvh - 24px); position: relative;
         display: flex; flex-direction: column; overflow: hidden;
-        --gp-surface: light-dark(#fff, #202124);
-        --gp-fg: light-dark(#181a1e, #f6f7f9);
-        --gp-fg-secondary: light-dark(#42464d, #d4d7dc);
-        --gp-fg-tertiary: light-dark(#636973, #b1b5bd);
-        --gp-border: light-dark(rgb(32 42 56 / .12), rgb(255 255 255 / .17));
-        --gp-control-border: light-dark(rgb(24 32 48 / .09), rgb(255 255 255 / .12));
-        --gp-surface-sunken: light-dark(rgb(255 255 255 / .64), rgb(255 255 255 / .09));
-        --gp-bg-active: light-dark(rgb(44 63 90 / .075), rgb(225 235 255 / .105));
+        --gp-surface: light-dark(#ffffff, #202124);
+        --gp-fg: light-dark(#141416, #f5f5f7);
+        --gp-fg-secondary: light-dark(#48484c, #c4c5ca);
+        --gp-fg-tertiary: light-dark(#76767c, #94969d);
+        --gp-border: light-dark(rgb(0 0 0 / .09), rgb(255 255 255 / .12));
+        --gp-control-border: light-dark(rgb(0 0 0 / .08), rgb(255 255 255 / .12));
+        --gp-surface-sunken: light-dark(rgb(255 255 255 / .88), rgb(41 42 45 / .88));
+        --gp-bg-active: light-dark(rgb(0 0 0 / .055), rgb(255 255 255 / .09));
         --gp-bg-hover: var(--gp-bg-active);
-        --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .21));
-        --gp-shadow-menu: inset 0 1px 0 var(--glass-edge), 0 12px 32px rgb(10 18 32 / .14), 0 2px 8px rgb(10 18 32 / .06);
-        background: color-mix(in srgb, var(--gp-surface) 78%, transparent); color: var(--gp-fg);
-        backdrop-filter: blur(28px) saturate(115%);
-        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
+        --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .18));
+        --gp-shadow-menu: 0 14px 36px light-dark(rgb(0 0 0 / .12), rgb(0 0 0 / .48)), 0 2px 8px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .24));
+        background: var(--gp-surface); color: var(--gp-fg);
+        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
-      }
-      .picker[data-glass-ready] {
-        overflow: visible;
       }
       .picker[data-gp-motion-state="open"]:has(+ .modal-overlay[data-gp-motion-state="open"]) {
         opacity: 0; pointer-events: none; transform: scale(.97);
@@ -663,10 +741,13 @@ export class PromptPicker {
       .library-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .btn-new, .search-box {
         position: relative; display: flex; align-items: center; justify-content: center; pointer-events: auto;
-        flex: 0 0 32px; height: 32px; min-width: 0; padding: 0; border: none;
+        flex: 0 0 ${FLOATING_CONTROL_SIZE}px; height: ${FLOATING_CONTROL_SIZE}px; min-width: 0; padding: 0; border: none;
         background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
-        box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 2px 5px rgb(12 24 42 / .07);
-        transition: background-color var(--gp-transition), flex-grow 200ms cubic-bezier(.4, 0, .2, 1);
+        box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 2px 6px rgb(0 0 0 / .08);
+        transition: background-color var(--gp-transition), flex-grow 220ms cubic-bezier(.4, 0, .2, 1);
+      }
+      .search-box[data-gp-morphing] {
+        transition: background-color var(--gp-transition);
       }
       .btn-new:hover:not(:disabled), .search-box:has(.search-clear[hidden]):hover { background-color: var(--gp-bg-hover); }
       .search-box:has(.search-clear:not([hidden])) {
@@ -674,16 +755,16 @@ export class PromptPicker {
         transition: flex-grow 280ms cubic-bezier(.22, .8, .25, 1), background-color var(--gp-transition);
       }
       .search-box:has(.search-input:focus-visible) { outline: 1px solid var(--gp-control-border); outline-offset: 1px; }
-      .search-icon { display: flex; position: absolute; left: 7px; pointer-events: none; transition: transform 240ms ease; }
+      .search-icon { display: flex; position: absolute; left: 8px; pointer-events: none; transition: transform 240ms ease; }
       .search-box:has(.search-clear:not([hidden])) .search-icon { transform: translateX(3px) scale(.92); }
       .search-input {
         position: absolute; inset: 0; width: 100%; min-width: 0; border: 0; background: transparent;
-        padding: 0 34px; font-size: 14px; border-radius: inherit; transition: opacity 130ms ease 65ms;
+        padding: 0 36px; font-size: 14px; border-radius: inherit; transition: opacity 130ms ease 65ms;
       }
       .search-input:focus-visible { outline: none; }
       .search-box:has(.search-clear[hidden]) .search-input { opacity: 0; cursor: pointer; padding: 0; transition: opacity 70ms; }
       .search-clear {
-        position: absolute; right: 2px; display: grid; place-items: center; width: 28px; height: 28px;
+        position: absolute; right: 3px; display: grid; place-items: center; width: 28px; height: 28px;
         padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--gp-surface);
         transition: opacity 120ms ease 90ms, transform 180ms ease 75ms, display 200ms allow-discrete;
       }
@@ -692,7 +773,7 @@ export class PromptPicker {
       .search-clear svg { width: 17px; height: 17px; padding: 1px; border-radius: 50%; background: var(--gp-fg-tertiary); }
       .search-clear:hover svg { background: var(--gp-fg-secondary); }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
-      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 48px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 50px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
@@ -715,38 +796,38 @@ export class PromptPicker {
       .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .item-action-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
-      .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-border); background: var(--gp-surface-footer); }
+      .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-control-border); background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
-      .modal { --gp-panel-inset: 24px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: var(--gp-corner-shape); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
-      .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 16px 0 var(--gp-panel-inset); }
+      .modal { --gp-panel-inset: 22px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
+      .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 18px 0 var(--gp-panel-inset); }
       .modal-close { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .modal-close:hover { background: var(--gp-bg-hover); }
-      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px var(--gp-panel-inset) 22px; display: flex; flex-direction: column; gap: 20px; }
+      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px var(--gp-panel-inset) 20px; display: flex; flex-direction: column; gap: 18px; }
       .modal-body > * { flex-shrink: 0; }
       .form-group { display: flex; flex-direction: column; gap: 8px; }
       .form-label { font-size: 14px; line-height: 19.6px; font-weight: 600; }
       .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .form-input { height: 40px; padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); }
+      .form-input { height: 42px; padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; }
       .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
-      .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 16px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); }
+      .form-textarea { display: block; height: clamp(120px, 28vh, 260px); resize: none; padding: 14px 16px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: round; }
       .content-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
-      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 4px; border-radius: 4px; border: .5px solid var(--gp-control-border); }
-      .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 6px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
+      .modal-footer { padding: var(--gp-prompt-footer-inset) 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }
-      @media (max-width: 400px) { .modal-footer .btn { padding-inline: 10px; } }
-      .btn { height: var(--gp-prompt-action-height); padding: 0 16px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: transparent; transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
-      .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); }
+      @media (max-width: 400px) { .modal-footer .btn { padding-inline: 12px; } }
+      .btn { height: var(--gp-prompt-action-height); padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; border: 1px solid var(--gp-control-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
+      .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); border-color: var(--gp-border); }
       .btn-save { border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
       .btn-save:hover:not(:disabled) { background: var(--gp-accent); color: var(--gp-accent-fg); opacity: .88; }
-      .btn-save:disabled { background: var(--gp-bg-hover); border-color: var(--gp-border); color: var(--gp-fg-tertiary); opacity: 1; cursor: not-allowed; }
-      .btn-delete { color: var(--gp-danger); border-color: transparent; }
-      .btn-delete:hover:not(:disabled) { color: var(--gp-danger); }
-      .btn-delete.confirming { border-color: var(--gp-danger); }
+      .btn-save:disabled { background: var(--gp-surface-elevated); border-color: transparent; color: var(--gp-fg-tertiary); opacity: 1; cursor: not-allowed; }
+      .btn-delete { color: var(--gp-danger); border-color: transparent; background: transparent; }
+      .btn-delete:hover:not(:disabled) { color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); border-color: transparent; }
+      .btn-delete.confirming { border-color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); }
       .form-status { margin: 0; padding: 0 var(--gp-panel-inset) 12px; font-size: 12px; color: var(--gp-danger); }
       .form-status:empty { display: none; }
       @media (hover: none) { .item-actions { opacity: 1; pointer-events: auto; } }
@@ -783,7 +864,7 @@ export class PromptPicker {
     const expandSearch = () => {
       if (!clearSearch.hidden) return;
       clearSearch.hidden = false;
-      this.syncSearchGlassState(true);
+      this.animateSearchMorph(true);
     };
     input.addEventListener('click', expandSearch);
     input.addEventListener('compositionstart', expandSearch);
@@ -793,12 +874,7 @@ export class PromptPicker {
       this.updateList();
     });
     clearSearch.addEventListener('click', () => {
-      input.value = '';
-      this.searchQuery = '';
-      clearSearch.hidden = true;
-      this.syncSearchGlassState(false);
-      this.updateList();
-      input.focus();
+      this.collapseSearch(true);
     });
     const header = this.shadow.querySelector('.header');
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -1082,13 +1158,7 @@ export class PromptPicker {
       console.warn('[Gemini Projects] Could not record prompt usage', error));
     if (keepOpen) {
       this.session = captureComposer(this.session.composer);
-      this.searchQuery = '';
-      const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
-      input.value = '';
-      this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
-      this.syncSearchGlassState(false);
-      input.focus();
-      this.updateList();
+      this.collapseSearch(true);
     } else {
       this.close();
     }

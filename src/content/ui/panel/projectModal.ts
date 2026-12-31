@@ -77,17 +77,23 @@ export function createProjectModal(
                 ${color === ADAPTIVE_PROJECT_COLOR ? '' : `style="--gp-choice-color:${color}"`}></button>
             `).join('')}
           </div>
-          <div class="gp-icon-style-switcher" role="radiogroup" aria-label="Project icon style">
-            ${PROJECT_ICON_STYLES.map((style) => {
-              const label = style[0].toUpperCase() + style.slice(1);
-              return `
-                <label class="gp-icon-style-option" title="${label}">
-                  <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
-                  <span>${renderIconSvg('default', style)}</span>
-                </label>
-              `;
-            }).join('')}
-            <span class="gp-icon-style-thumb" aria-hidden="true"></span>
+          <div class="gp-style-picker-wrap">
+            <button class="gp-style-picker" type="button" aria-expanded="false" aria-controls="gp-style-options">
+              <span class="gp-style-sample" aria-hidden="true">${renderIconSvg('default', DEFAULT_PROJECT_ICON_STYLE)}</span>
+              <span class="gp-style-name"></span>
+              ${renderUiIcon('chevronDown', 16)}
+            </button>
+            <div id="gp-style-options" class="gp-icon-style-switcher" role="radiogroup" aria-label="Project icon style" hidden>
+              ${PROJECT_ICON_STYLES.map((style) => {
+                const label = style[0].toUpperCase() + style.slice(1);
+                return `
+                  <label class="gp-icon-style-option" title="${label}">
+                    <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
+                    <span>${renderIconSvg('default', style)}<em>${label}</em></span>
+                  </label>
+                `;
+              }).join('')}
+            </div>
           </div>
         </div>
         <div class="gp-template-grid">
@@ -119,7 +125,10 @@ export function createProjectModal(
   const confirmButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="confirm"]')!;
   const cancelButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="cancel"]')!;
   const closeButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="close"]')!;
-  const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher');
+  const iconStylePicker = backdrop.querySelector<HTMLButtonElement>('.gp-style-picker')!;
+  const iconStyleSample = iconStylePicker.querySelector<HTMLElement>('.gp-style-sample')!;
+  const iconStyleName = iconStylePicker.querySelector<HTMLElement>('.gp-style-name')!;
+  const iconStyleSwitcher = backdrop.querySelector<HTMLElement>('.gp-icon-style-switcher')!;
   const iconStyleInputs = backdrop.querySelectorAll<HTMLInputElement>('[name="gp-project-icon-style"]');
   const iconOptions = backdrop.querySelectorAll<HTMLButtonElement>('[data-gp-template]');
   const colorPicker = backdrop.querySelector<HTMLButtonElement>('.gp-color-picker')!;
@@ -157,8 +166,22 @@ export function createProjectModal(
     return selectedColor === MULTICOLOR ? getPaletteIconColor(selectedIcon) : selectedColor;
   }
 
+  function formatStyleLabel(style: ProjectIconStyle): string {
+    return style[0].toUpperCase() + style.slice(1);
+  }
+
   function updateIconButton() {
     iconPreview.innerHTML = renderIconSvg(selectedIcon, iconStyle, getIconColor());
+    const styleLabel = formatStyleLabel(iconStyle);
+    iconStyleName.textContent = styleLabel;
+    iconStylePicker.setAttribute('aria-label', `Project icon style: ${styleLabel}`);
+    iconStyleSample.innerHTML = renderIconSvg('default', iconStyle, selectedColor === MULTICOLOR ? undefined : getIconColor());
+  }
+
+  function setStyleMenuOpen(open: boolean) {
+    if (open) setPaletteOpen(false);
+    iconStyleSwitcher.hidden = !open;
+    iconStylePicker.setAttribute('aria-expanded', String(open));
   }
 
   function renderIcons(instant = false) {
@@ -190,6 +213,10 @@ export function createProjectModal(
   }
 
   function setPaletteOpen(open: boolean) {
+    if (open) {
+      iconStyleSwitcher.hidden = true;
+      iconStylePicker.setAttribute('aria-expanded', 'false');
+    }
     colorRow.hidden = !open;
     colorPicker.setAttribute('aria-expanded', String(open));
   }
@@ -252,6 +279,7 @@ export function createProjectModal(
     input.value = config.name;
     templateRow.style.display = 'flex';
     setPaletteOpen(false);
+    setStyleMenuOpen(false);
     setError('');
     showSurface(backdrop, 'modal', 'flex');
     input.focus();
@@ -344,12 +372,21 @@ export function createProjectModal(
     setPaletteOpen(colorRow.hidden);
   }, { signal });
 
-  function dismissPalette(event: Event) {
-    if (colorRow.hidden || event.composedPath().includes(colorPicker) || event.composedPath().includes(colorRow)) return;
-    setPaletteOpen(false);
+  iconStylePicker.addEventListener('click', () => {
+    setStyleMenuOpen(iconStyleSwitcher.hidden);
+  }, { signal });
+
+  function dismissPopovers(event: Event) {
+    const path = event.composedPath();
+    if (!colorRow.hidden && !path.includes(colorPicker) && !path.includes(colorRow)) {
+      setPaletteOpen(false);
+    }
+    if (!iconStyleSwitcher.hidden && !path.includes(iconStylePicker) && !path.includes(iconStyleSwitcher)) {
+      setStyleMenuOpen(false);
+    }
   }
-  backdrop.addEventListener('focusin', dismissPalette, { signal });
-  backdrop.addEventListener('click', dismissPalette, { signal });
+  backdrop.addEventListener('focusin', dismissPopovers, { signal });
+  backdrop.addEventListener('click', dismissPopovers, { signal });
 
   colorOptions.forEach((option) => {
     option.addEventListener('click', () => {
@@ -366,6 +403,7 @@ export function createProjectModal(
     if (!(target instanceof HTMLInputElement) || target.name !== 'gp-project-icon-style' || !isProjectIconStyle(target.value)) return;
     iconStyle = target.value;
     renderIcons();
+    setStyleMenuOpen(false);
   }, { signal });
 
   iconOptions.forEach((chip) => {
@@ -410,6 +448,11 @@ export function createProjectModal(
       if (!colorRow.hidden) {
         setPaletteOpen(false);
         colorPicker.focus({ preventScroll: true });
+        return;
+      }
+      if (!iconStyleSwitcher.hidden) {
+        setStyleMenuOpen(false);
+        iconStylePicker.focus({ preventScroll: true });
         return;
       }
       close();

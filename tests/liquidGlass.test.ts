@@ -256,12 +256,23 @@ test('PromptPicker preserves CSS fallback, floating search/create controls, shor
   assert.equal(clearBtn.hidden, false);
   assert.equal(shadow.querySelectorAll('.item').length, 1);
 
+  // First Escape while search is expanded collapses search back to icon without closing Prompt Library
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(picker.isVisible(), true);
+  assert.equal(clearBtn.hidden, true);
+  assert.equal(searchInput.value, '');
+  assert.equal(shadow.querySelectorAll('.item').length, totalPrompts);
+
+  // Re-expand and collapse via clear button
+  searchInput.value = 'optical';
+  searchInput.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
+  assert.equal(clearBtn.hidden, false);
   clearBtn.click();
   assert.equal(clearBtn.hidden, true);
   assert.equal(searchInput.value, '');
   assert.equal(shadow.querySelectorAll('.item').length, totalPrompts);
 
-  // Escape closes picker cleanly
+  // Escape while search is collapsed closes picker cleanly
   dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   assert.equal(picker.isVisible(), false);
 });

@@ -22,8 +22,8 @@ export const OVERLAY_STYLES_CSS = `
   }
   :host(.dark), :host([data-gp-theme="dark"]) {
     --gp-chip-idle-opacity: 1;
-    --gp-chip-hover-bg: #333330;
-    --gp-tooltip-text: #1f1f1f;
+    --gp-chip-hover-bg: #2e3034;
+    --gp-tooltip-text: #141416;
   }
 
   /* 宿主的行内 all: initial 会重置 color-scheme，在 Shadow DOM 内恢复主题。 */
@@ -102,7 +102,7 @@ export const OVERLAY_STYLES_CSS = `
     --gp-icon-columns: 10;
     --gp-action-width: 124px;
     --gp-action-height: var(--gp-project-action-height);
-    --gp-panel-inset: 24px;
+    --gp-panel-inset: 22px;
     background: var(--gp-surface);
     box-sizing: border-box;
     width: 600px;
@@ -111,7 +111,7 @@ export const OVERLAY_STYLES_CSS = `
     box-shadow: var(--gp-shadow);
     border: .5px solid var(--gp-border);
     border-radius: var(--gp-radius-project-modal);
-    corner-shape: var(--gp-corner-shape);
+    corner-shape: round;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -124,10 +124,10 @@ export const OVERLAY_STYLES_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    padding: 20px var(--gp-panel-inset) 22px;
+    padding: 18px var(--gp-panel-inset) 20px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
   .gp-modal-body > * { flex-shrink: 0; }
   .gp-modal-header, .gp-modal-actions { flex-shrink: 0; }
@@ -176,12 +176,14 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     gap: 10px;
     width: 100%;
+    height: 44px;
     border: 1px solid var(--gp-control-border);
-    border-radius: var(--gp-radius-control);
-    corner-shape: var(--gp-corner-shape);
-    padding: var(--gp-name-inset) 16px var(--gp-name-inset) var(--gp-name-inset);
+    border-radius: var(--gp-radius-pill);
+    corner-shape: round;
+    padding: 0 18px 0 8px;
     position: relative;
     background: var(--gp-surface-sunken);
+    box-shadow: inset 0 1px 0 var(--gp-glass-rim);
     transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition);
   }
   .gp-namebox:focus-within {
@@ -232,21 +234,21 @@ export const OVERLAY_STYLES_CSS = `
     min-height: 36px;
     padding: 0;
     border-radius: var(--gp-radius-chip);
-    corner-shape: var(--gp-corner-shape);
+    corner-shape: round;
     border: 0;
     cursor: pointer;
     background: transparent;
     transition: background-color var(--gp-transition), box-shadow var(--gp-transition);
     flex: 0 0 auto;
   }
-  .gp-icon-toolbar:has(.gp-color-picker[aria-expanded="true"]) + .gp-template-grid .gp-template-chip.selected {
+  .gp-icon-toolbar:has(.gp-color-picker[aria-expanded="true"], .gp-style-picker[aria-expanded="true"]) + .gp-template-grid .gp-template-chip.selected {
     background: transparent;
     box-shadow: none;
   }
   .gp-template-chip:hover { background: var(--gp-chip-hover-bg); }
   .gp-template-chip.selected {
-    background: color-mix(in srgb, currentColor 12%, transparent);
-    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, var(--gp-fg) 20%);
+    background: color-mix(in srgb, currentColor 11%, transparent);
+    box-shadow: inset 0 0 0 1.25px color-mix(in srgb, currentColor 42%, var(--gp-border));
   }
   .gp-template-chip svg {
     width: 24px;
@@ -270,16 +272,21 @@ export const OVERLAY_STYLES_CSS = `
     height: 36px;
     min-width: 146px;
     padding: 0 12px;
-    border: .5px solid var(--gp-border);
+    border: 1px solid var(--gp-control-border);
     border-radius: var(--gp-radius-pill);
     background: var(--gp-icon-switcher-track);
-    box-shadow: inset 0 1px 1px var(--gp-glass-rim), 0 2px 6px rgb(0 0 0 / .04);
+    box-shadow: inset 0 1px 0 var(--gp-glass-rim), 0 1px 3px rgb(0 0 0 / .04);
     font: 500 14px var(--gp-font);
     color: var(--gp-fg);
     cursor: pointer;
+    transition: background-color var(--gp-transition), border-color var(--gp-transition);
+  }
+  .gp-color-picker:hover {
+    background: var(--gp-bg-hover);
+    border-color: var(--gp-border);
   }
   .gp-color-picker:focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
-  .gp-color-picker svg { margin-left: auto; transition: transform 200ms ease; }
+  .gp-color-picker svg { margin-left: auto; color: var(--gp-fg-secondary); transition: transform 200ms ease; }
   .gp-color-picker[aria-expanded="true"] svg { transform: rotate(180deg); }
   .gp-color-sample { width: 17px; height: 17px; border-radius: 50%; background: var(--gp-choice-color); }
   .gp-color-row {
@@ -348,7 +355,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: var(--gp-project-footer-inset);
+    padding: var(--gp-project-footer-inset) 16px;
     border-top: 1px solid var(--gp-control-border);
     background: var(--gp-surface);
   }
@@ -391,10 +398,10 @@ export const OVERLAY_STYLES_CSS = `
     flex-wrap: wrap;
   }
   .gp-primary, .gp-tool-button {
-    min-width: 92px;
+    min-width: 88px;
     height: var(--gp-action-height);
-    border-radius: var(--gp-radius-control);
-    corner-shape: var(--gp-corner-shape);
+    border-radius: var(--gp-radius-pill);
+    corner-shape: round;
     font-family: var(--gp-font);
     letter-spacing: 0;
     display: inline-flex;
@@ -408,16 +415,15 @@ export const OVERLAY_STYLES_CSS = `
     paint-order: normal;
   }
   .gp-tool-button {
-    padding: 0 12px;
-    border: 1px solid var(--gp-border);
-    background: transparent;
+    padding: 0 18px;
+    border: 1px solid var(--gp-control-border);
+    background: var(--gp-surface-sunken);
     color: var(--gp-fg-secondary);
     font-size: 14px;
     font-weight: 500;
     gap: 9px;
     transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition);
   }
-  .gp-tool-button[data-gp-action="cancel"] { border-color: transparent; }
   .gp-tool-button:hover { background: var(--gp-hover); border-color: var(--gp-border); color: var(--gp-fg); }
   .gp-tool-button svg { width: 20px; height: 20px; fill: none; flex: 0 0 20px; display: block; }
   .gp-tool-button span {
@@ -441,8 +447,8 @@ export const OVERLAY_STYLES_CSS = `
   .gp-primary:hover { background: var(--gp-accent); border-color: var(--gp-accent); opacity: .88; transform: none; }
   :host(.dark) .gp-primary:hover { background: var(--gp-accent); border-color: var(--gp-accent); }
   .gp-primary:disabled {
-    background: var(--gp-hover);
-    border-color: var(--gp-border);
+    background: var(--gp-surface-elevated);
+    border-color: transparent;
     color: var(--gp-muted);
     cursor: not-allowed;
     box-shadow: none;

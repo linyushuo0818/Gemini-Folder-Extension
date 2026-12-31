@@ -403,10 +403,23 @@ test('create and edit project modal locks template auto-fill, style/color switch
     assert.equal(preview.getAttribute('data-gp-icon-style'), radio.getAttribute('value'));
   }
 
+  const stylePicker = backdrop.querySelector<FixtureButtonElement>('.gp-style-picker')!;
+  const styleMenu = backdrop.querySelector('.gp-icon-style-switcher')!;
+  assert.equal(styleMenu.hidden, true);
+  stylePicker.click();
+  assert.equal(stylePicker.getAttribute('aria-expanded'), 'true');
+  assert.equal(styleMenu.hidden, false);
+  stylePicker.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(styleMenu.hidden, true);
+  assert.equal(backdrop.dataset.gpMotionState, 'open');
+
   // Switch icon style radio to outline and pick custom hex color
+  stylePicker.click();
   const outlineRadio = backdrop.querySelector<FixtureInputElement>('input[name="gp-project-icon-style"][value="outline"]')!;
   outlineRadio.click();
   assert.equal(outlineRadio.checked, true);
+  assert.equal(styleMenu.hidden, true);
+  assert.equal(stylePicker.getAttribute('aria-label'), 'Project icon style: Outline');
   assert.match(travelChip.innerHTML, /data-gp-icon-style="outline"/);
 
   const picker = backdrop.querySelector<FixtureButtonElement>('.gp-color-picker')!;
