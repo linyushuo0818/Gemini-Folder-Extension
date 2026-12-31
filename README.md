@@ -10,18 +10,11 @@ The built-in Prompt Library lets you save prompts you use often, then search for
 
 ## Screenshots
 
-![Prompt Library with search, example prompts, and an add button](docs/screenshots/prompt-library-v3.3.1.png)
+![Gemini page with the Projects sidebar and Prompt Library open below the composer](docs/screenshots/prompt-library-v3.3.1-full.jpg)
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/create-project-v3.3.1.png" alt="Create Project modal with icon styles and color palette" />
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/google-drive-sync-v3.3.1.png" alt="Projects menu with optional Google Drive sync and local backup" />
-    </td>
-  </tr>
-</table>
+![Gemini page with the Create Project dialog open](docs/screenshots/create-project-v3.3.1-full.jpg)
+
+![Gemini page with the Google Drive sync and backup menu open in the Projects sidebar](docs/screenshots/google-drive-sync-v3.3.1-full.jpg)
 
 ## Key Features
 
