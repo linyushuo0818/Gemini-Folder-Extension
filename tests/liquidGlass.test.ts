@@ -4,10 +4,13 @@ import { PromptPicker } from '../src/content/prompts/picker';
 import { createPromptStore, type StorageChangedEventLike } from '../src/content/prompts/store';
 import {
   clearDomSnapshotScratch,
+  DISABLED_ACTION_GLASS_OPTICS,
   drawDom,
   faceOf,
   getGlassEngine,
   mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
   resetGlassEngineCache,
   SHADOW_GLASS_CSS,
   surfaceColorOf
@@ -195,6 +198,11 @@ test('faceOf computes distinct light and dark hybrid glass faces with bezel refr
   assert.equal(darkFace.kitLight, 0.6);
   assert.equal(darkFace.hairline, 0);
   assert.ok(SHADOW_GLASS_CSS.includes('[data-glass-host][data-glass-ready]'));
+  assert.ok(SHADOW_GLASS_CSS.includes('overflow: visible !important'));
+  assert.equal(NEUTRAL_CONTROL_GLASS_OPTICS.caustic, 0);
+  assert.equal(PRIMARY_ACTION_GLASS_OPTICS.tintColor, '#3187f8');
+  assert.equal(PRIMARY_ACTION_GLASS_OPTICS.dark?.tintColor, '#3b8eff');
+  assert.equal(DISABLED_ACTION_GLASS_OPTICS.cursorLight, false);
 });
 
 test('PromptPicker preserves CSS fallback, floating search/create controls, shortcuts, and clean teardown when WebGL2 is unavailable', async () => {
