@@ -437,7 +437,6 @@ export class PromptPicker {
     }
     const header = picker.querySelector<HTMLElement>('.header')!;
     const list = picker.querySelector<HTMLElement>('.list')!;
-    const footer = picker.querySelector<HTMLElement>('.footer-action')!;
     const listStyle = getComputedStyle(list);
     const listPadding = (parseFloat(listStyle.paddingTop) || 0) + (parseFloat(listStyle.paddingBottom) || 0);
     const rows = Array.from(list.children).slice(0, 4);
@@ -449,7 +448,7 @@ export class PromptPicker {
     }, 0);
     const listHeight = (list.querySelector('.empty-box') ? Math.max(rowsHeight, 112) : rowsHeight) + listPadding;
     const borders = picker.offsetHeight - picker.clientHeight;
-    const height = Math.ceil(header.offsetHeight + listHeight + footer.offsetHeight + borders);
+    const height = Math.ceil(header.offsetHeight + listHeight + borders);
     if (this.searchQuery === '' && this.visiblePromptIds.length > 0) {
       this.lockedHeight = height;
     }
@@ -473,7 +472,8 @@ export class PromptPicker {
       .picker {
         width: 400px; max-height: calc(100dvh - 24px); position: relative;
         display: flex; flex-direction: column; overflow: hidden;
-        background: var(--gp-surface); color: var(--gp-fg);
+        background: color-mix(in srgb, var(--gp-surface) 93%, transparent); color: var(--gp-fg);
+        backdrop-filter: blur(24px) saturate(125%);
         border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
@@ -482,17 +482,24 @@ export class PromptPicker {
       .picker[data-gp-motion-state="open"]:has(+ .modal-overlay[data-gp-motion-state="open"]) {
         opacity: 0; pointer-events: none; transform: scale(.97);
       }
-      .header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 8px var(--gp-library-inset); border-bottom: 1px solid var(--gp-control-border); }
+      .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 10px 12px 0; }
       .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
       .library-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-      .btn-new { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; padding: 0; border: none; background: transparent; border-radius: var(--gp-radius-chip); }
-      .btn-new:hover:not(:disabled) { background: var(--gp-bg-hover); }
-      .search-box { flex: 1; min-width: 0; display: flex; align-items: center; height: 34px; padding: 0 0 0 8px; gap: 8px; }
-      .search-icon { display: flex; color: var(--gp-fg-secondary); }
-      .search-input { min-width: 0; width: 100%; flex: 1; border: 0; background: transparent; padding: 0; outline: none; font-size: 14px; }
+      .btn-new, .search-box {
+        position: relative; display: flex; align-items: center; justify-content: center;
+        flex: 0 0 32px; height: 32px; min-width: 0; padding: 0; border: none;
+        background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
+        box-shadow: inset 0 0 0 1px var(--gp-control-border), 0 1px 3px rgb(0 0 0 / .05);
+        transition: background-color var(--gp-transition), flex-basis var(--gp-transition);
+      }
+      .btn-new:hover:not(:disabled), .search-box:has(.search-input:enabled):hover { background: var(--gp-bg-hover); }
+      .search-box:has(.search-clear:not([hidden])) { flex-basis: calc(100% - 40px); }
+      .search-box:has(.search-input:focus-visible) { box-shadow: inset 0 0 0 1px var(--gp-focus); }
+      .search-icon { display: flex; position: absolute; left: 7px; pointer-events: none; }
+      .search-input { width: 100%; min-width: 0; height: 100%; border: 0; background: transparent; padding: 0 32px; font-size: 14px; border-radius: inherit; }
       .search-input:focus-visible { outline: none; }
-      .search-box:focus-within .search-icon { color: var(--gp-fg); }
-      .search-clear { display: grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
+      .search-box:has(.search-clear[hidden]) .search-input { opacity: 0; cursor: pointer; padding: 0; }
+      .search-clear { position: absolute; right: 2px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .search-clear[hidden] { display: none; }
       .search-clear:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
       .search-clear svg { width: 14px; height: 14px; }
@@ -510,20 +517,16 @@ export class PromptPicker {
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
       .item-insert { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 0; background: transparent; text-align: start; padding: 8px 44px 8px 12px; border-radius: inherit; corner-shape: inherit; }
-      .item-insert > svg { flex: none; margin-top: 1px; color: var(--gp-fg-secondary); }
       .item-content { flex: 1; min-width: 0; }
       .item-title { font-size: 14px; line-height: 19.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .item-preview { font-size: 13px; line-height: 19px; color: color-mix(in srgb, var(--gp-fg-secondary) 75%, var(--gp-fg-tertiary)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .item-var { padding: 0 5px; border-radius: 5px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: .5px solid var(--gp-control-border); }
       .item-actions { position: absolute; top: 50%; transform: translateY(-50%); right: 8px; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
-      .item:hover .item-actions, .item.selected .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
+      .item:hover .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
       .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .item-action-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
       .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-border); background: var(--gp-surface-footer); }
-      .footer-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 18px; flex-shrink: 0; border-top: 1px solid var(--gp-control-border); font-size: 12px; color: var(--gp-fg-secondary); }
-      .footer-action span { display: inline-flex; align-items: center; gap: 5px; }
-      .footer-action kbd { font: 500 11px/17px var(--gp-font-sans); min-width: 18px; padding: 0 4px; border-radius: 5px; background: var(--gp-surface-sunken); border: 1px solid var(--gp-control-border); text-align: center; }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
       .modal { --gp-panel-inset: 24px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: var(--gp-corner-shape); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
       .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 16px 0 var(--gp-panel-inset); }
@@ -557,10 +560,8 @@ export class PromptPicker {
       .btn-delete.confirming { border-color: var(--gp-danger); }
       .form-status { margin: 0; padding: 0 var(--gp-panel-inset) 12px; font-size: 12px; color: var(--gp-danger); }
       .form-status:empty { display: none; }
-      @media (max-width: 410px) {
-        .footer-action .keep-open-hint { display: none; }
-      }
-      @media (hover: none) { .footer-action { display: none; } .item-actions { opacity: 1; pointer-events: auto; } }
+      @media (hover: none) { .item-actions { opacity: 1; pointer-events: auto; } }
+      @media (prefers-reduced-transparency: reduce) { .picker { background: var(--gp-surface); backdrop-filter: none; } }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     `;
   }
@@ -572,28 +573,26 @@ export class PromptPicker {
         <div class="header">
           <span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span>
           <div class="search-box">
-            <span class="search-icon">${ICONS.search}</span>
-            <input class="search-input" type="text" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
-            <button class="search-clear" type="button" aria-label="Clear search" hidden>${ICONS.close}</button>
+            <span class="search-icon" aria-hidden="true">${ICONS.search}</span>
+            <input class="search-input" type="text" title="Search prompts" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
+            <button class="search-clear" type="button" aria-label="Clear and close search" hidden>${ICONS.close}</button>
           </div>
           <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="New Prompt" aria-label="New Prompt">${ICONS.plus}</button>
         </div>
         <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
-        <div class="footer-action">
-          <span><kbd>↑↓</kbd> Navigate</span>
-          <span><kbd>↵</kbd> Insert</span>
-          <span class="keep-open-hint"><kbd>${/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl+'}↵</kbd> Keep open</span>
-          <span><kbd>Esc</kbd> Close</span>
-        </div>
       </div>
       <div class="modal-overlay" id="modal-overlay" style="display:none;"></div>
     `;
 
     const input = this.shadow.querySelector('.search-input') as HTMLInputElement;
     const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear')!;
-    input?.addEventListener('input', (e) => {
-      this.searchQuery = (e.target as HTMLInputElement).value.toLowerCase();
-      clearSearch.hidden = !input.value;
+    // 保持原生输入框聚焦，直接键入和中文输入法都无需转发按键。
+    const expandSearch = () => { clearSearch.hidden = false; };
+    input.addEventListener('click', expandSearch);
+    input.addEventListener('compositionstart', expandSearch);
+    input.addEventListener('input', () => {
+      expandSearch();
+      this.searchQuery = input.value.toLowerCase();
       this.updateList();
     });
     clearSearch.addEventListener('click', () => {
@@ -818,7 +817,6 @@ export class PromptPicker {
       insertButton.type = 'button';
       insertButton.className = 'item-insert';
       insertButton.setAttribute('aria-label', `Insert ${prompt.title}`);
-      insertButton.innerHTML = renderUiIcon('stickyNotes', 18);
       insertButton.appendChild(content);
       item.appendChild(insertButton);
 

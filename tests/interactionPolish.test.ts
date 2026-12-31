@@ -706,11 +706,17 @@ test('computePromptPickerPlacement clamps card height to side space so it never 
     desiredHeight: 356,
     viewportHeight: 746
   });
-  assert.equal(centered.placeAbove, true);
+  assert.equal(centered.placeAbove, false);
   assert.equal(centered.maxHeight, 319);
   assert.equal(centered.height, 319);
-  assert.equal(centered.top, 12);
-  assert.equal(centered.top + centered.height, 331); // 严格停在 anchorTop - 10
+  assert.equal(centered.top, 415);
+  assert.equal(centered.top + centered.height, 734);
+
+  const home = computePromptPickerPlacement({
+    anchorTop: 418, anchorBottom: 482, desiredHeight: 280, viewportHeight: 850
+  });
+  assert.equal(home.placeAbove, false);
+  assert.equal(home.top, 492);
 
   // 底部输入框上方空间充足时保持完整内容高度
   const bottomComposer = computePromptPickerPlacement({
@@ -723,39 +729,13 @@ test('computePromptPickerPlacement clamps card height to side space so it never 
   assert.equal(bottomComposer.height, 356);
   assert.equal(bottomComposer.top, 640 - 10 - 356);
 
-  // 视口极矮时回退到视口高度约束，468px/466px 下不再将卡片压至 180px 导致列表区归零
-  const short468 = computePromptPickerPlacement({
-    anchorTop: 202,
-    anchorBottom: 266,
-    desiredHeight: 356,
-    viewportHeight: 468
+  // 紧凑面板在较矮的视口中仍能保留一行完整内容。
+  const short = computePromptPickerPlacement({
+    anchorTop: 202, anchorBottom: 266, desiredHeight: 356, viewportHeight: 468
   });
-  assert.equal(short468.height, 356);
-  assert.equal(short468.maxHeight, 444);
-  assert.equal(short468.top, 12);
+  assert.equal(short.height, 180);
+  assert.equal(short.top, 276);
 
-  const short466 = computePromptPickerPlacement({
-    anchorTop: 201,
-    anchorBottom: 265,
-    desiredHeight: 356,
-    viewportHeight: 466
-  });
-  assert.equal(short466.height, 356);
-  assert.equal(short466.maxHeight, 442);
-  assert.equal(short466.top, 12);
-
-  // 单侧高度达到 250px 时才收紧，确保头部、底部和至少一条候选项可见
-  const clamp250 = computePromptPickerPlacement({
-    anchorTop: 272,
-    anchorBottom: 336,
-    desiredHeight: 356,
-    viewportHeight: 608
-  });
-  assert.equal(clamp250.height, 250);
-  assert.equal(clamp250.maxHeight, 250);
-  assert.equal(clamp250.top, 12);
-
-  // 卡片本身小于 250px 且单侧可完整容纳时仍贴合单侧
   const compact = computePromptPickerPlacement({
     anchorTop: 252,
     anchorBottom: 316,
@@ -764,7 +744,7 @@ test('computePromptPickerPlacement clamps card height to side space so it never 
   });
   assert.equal(compact.height, 220);
   assert.equal(compact.maxHeight, 230);
-  assert.equal(compact.top, 22);
+  assert.equal(compact.top, 326);
 
   const tiny = computePromptPickerPlacement({
     anchorTop: 150,

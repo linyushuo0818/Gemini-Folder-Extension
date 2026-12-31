@@ -464,7 +464,24 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   const newPrompt = shadow.querySelector('.header .btn-new')!;
   assert.equal(newPrompt.getAttribute('aria-label'), 'New Prompt');
   assert.equal(shadow.querySelector('.library-title'), null);
-  assert.equal(shadow.querySelectorAll('.footer-action kbd').length, 4);
+  assert.equal(shadow.querySelector('.footer-action'), null);
+  const search = shadow.querySelector<FixtureInputElement>('.search-input')!;
+  const clear = shadow.querySelector<FixtureButtonElement>('.search-clear')!;
+  assert.equal(clear.hidden, true);
+  search.click();
+  assert.equal(clear.hidden, false);
+  clear.click();
+  assert.equal(clear.hidden, true);
+  search.dispatchEvent(new FixtureEvent('compositionstart', { bubbles: true }));
+  assert.equal(clear.hidden, false);
+  clear.click();
+  search.value = 'nonexistent-picker-result';
+  search.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
+  assert.equal(clear.hidden, false);
+  assert.equal(shadow.querySelector('.empty-box')!.textContent, 'No matching prompts');
+  clear.click();
+  assert.equal(search.value, '');
+  assert.equal(clear.hidden, true);
   newPrompt.click();
   assert.equal(picker.isEditing(), true);
 
@@ -1475,9 +1492,7 @@ test('PromptPicker clears PendingNewChatPill vertically when space allows and pi
   activeCleanups.push(() => picker.dispose());
   const pickerHost = dom.document.getElementById('gp-prompt-picker-root')!;
   const pickerCard = pickerHost.shadowRoot!.querySelector<FixtureElement>('.picker')!;
-  // Give header/list/footer measurable heights so measureDesiredHeight returns ~356px
-  pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 96 });
-  pickerCard.querySelector<FixtureElement>('.footer-action')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 52 });
+  pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 42 });
 
   picker.toggle(surface.composer as unknown as HTMLElement, null);
   await flushTicks();
