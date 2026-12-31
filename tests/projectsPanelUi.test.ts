@@ -399,7 +399,7 @@ test('create and edit project modal locks template auto-fill, style/color switch
     const radio = option.querySelector('input')!;
     const preview = option.querySelector('svg')!;
     assert.equal(radio.getAttribute('aria-label'), option.getAttribute('title'));
-    assert.equal(preview.getAttribute('data-gp-icon-id'), 'default');
+    assert.equal(preview.getAttribute('data-gp-icon-id'), 'world');
     assert.equal(preview.getAttribute('data-gp-icon-style'), radio.getAttribute('value'));
   }
 

@@ -3,6 +3,7 @@ import { renderUiIcon } from '../ui/uiIcons';
 import type { Prompt, PromptStore } from './store';
 
 const CLOSE_ICON = renderUiIcon('x', 20);
+const SAVE_ICON = renderUiIcon('check', 22);
 
 // 兼顾中英文混排的粗略 token 估算（中日韩字符约 1 token，其余字符约 0.25 token）。
 export function estimateTokens(text: string): number {
@@ -169,7 +170,10 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     const saveButton = shadow.getElementById('modal-save') as HTMLButtonElement | null;
     const currentSession = sessionId;
     setBusy(true);
-    if (saveButton) saveButton.textContent = 'Saving…';
+    if (saveButton) {
+      saveButton.setAttribute('aria-label', 'Saving…');
+      saveButton.title = 'Saving…';
+    }
     if (status) status.textContent = '';
     try {
       await store.save({
@@ -184,7 +188,8 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       if (sessionId !== currentSession) return;
       setBusy(false);
       if (saveButton) {
-        saveButton.textContent = 'Save';
+        saveButton.setAttribute('aria-label', 'Save');
+        saveButton.title = 'Save';
         saveButton.disabled = !(title.length > 0 && content.length > 0);
       }
       if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
@@ -230,11 +235,11 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         <p class="form-status" id="form-status" role="alert"></p>
         <div class="modal-footer">
           <div class="modal-footer-left">
-            ${prompt ? '<button class="btn btn-delete" data-gp-press id="modal-delete">Delete</button>' : ''}
+            <button class="btn btn-cancel" type="button" data-gp-press id="modal-cancel">Cancel</button>
+            ${prompt ? '<button class="btn btn-delete" type="button" data-gp-press id="modal-delete">Delete</button>' : ''}
           </div>
           <div class="modal-footer-right">
-            <button class="btn btn-cancel" data-gp-press id="modal-cancel">Cancel</button>
-            <button class="btn btn-save" data-gp-press id="modal-save">Save</button>
+            <button class="btn btn-save" type="button" data-gp-press id="modal-save" aria-label="Save" title="Save">${SAVE_ICON}</button>
           </div>
         </div>
       </div>

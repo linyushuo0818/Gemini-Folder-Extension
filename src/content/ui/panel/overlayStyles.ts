@@ -574,28 +574,32 @@ export const OVERLAY_STYLES_CSS = `
   .gp-menu-toggle-label { flex: 1 1 auto; min-width: 0; }
   .gp-menu-switch {
     --gp-knob-shift: 16px;
-    flex: 0 0 40px;
-    height: 20px;
+    flex: 0 0 38px;
+    width: 38px;
+    height: 22px;
     padding: 2px;
     box-sizing: border-box;
     border-radius: var(--gp-radius-pill);
     background: color-mix(in srgb, var(--gp-fg) 22%, transparent);
     display: inline-flex;
     align-items: center;
+    justify-content: flex-start;
     transition: background-color 200ms ease;
   }
   .gp-menu-switch:dir(rtl) { --gp-knob-shift: -16px; }
   .gp-menu-switch.checked { background: #3187f8; }
   .gp-menu-switch-knob {
-    width: 20px;
-    height: 16px;
-    border-radius: var(--gp-radius-pill);
-    background: white;
-    box-shadow: inset 0 1px 1px white, 0 1px 3px rgb(0 0 0 / .19);
-    transition: transform 280ms cubic-bezier(.22,.8,.3,1.08), scale 150ms ease, background-color 150ms ease;
+    display: block;
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2.5px rgb(0 0 0 / .22);
+    transition: transform 240ms cubic-bezier(.22,.8,.3,1.08), scale 140ms ease, background-color 140ms ease;
   }
   .gp-menu-switch.checked .gp-menu-switch-knob { transform: translateX(var(--gp-knob-shift)); }
-  .gp-menu-item:active .gp-menu-switch-knob { scale: 1.22 1.16; background: rgb(255 255 255 / .78); }
+  .gp-menu-item:active .gp-menu-switch-knob { scale: 1.08; background: rgb(255 255 255 / .92); }
   @media (prefers-reduced-transparency: reduce) {
     .gp-color-row, .gp-project-menu, .gp-section-menu { background: var(--gp-surface); backdrop-filter: none; }
   }

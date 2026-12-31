@@ -14,19 +14,12 @@ import {
 import { createPromptEditorModal, type PromptEditorModal } from './promptEditorModal';
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import {
-  clamp,
   clearAdaptReader,
   clearDomSnapshotScratch,
-  followGlass,
-  getGlassEngine,
-  lerp,
   mountGlassLayer,
   SHADOW_GLASS_CSS,
-  stepSpring,
   type GlassLayerHandle,
-  type GlassLens,
-  type GlassOptics,
-  type Spring
+  type GlassOptics
 } from '../ui/liquidGlass';
 import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
 import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
@@ -71,7 +64,6 @@ const CONTROL_GLASS_OPTICS: GlassOptics = {
 const ICONS = {
   search: renderUiIcon('search', 18),
   plus: renderUiIcon('plus', 20),
-  close: renderUiIcon('x', 20),
   edit: renderUiIcon('pencilLine', 18)
 };
 
@@ -108,8 +100,6 @@ export class PromptPicker {
   private refreshAttemptSeq = 0;
   private searchGlass: GlassLayerHandle | null = null;
   private createGlass: GlassLayerHandle | null = null;
-  private searchMorph: Spring = { x: 0, v: 0 };
-  private stopSearchMorph: (() => void) | null = null;
   private currentTheme: GeminiTheme = 'light';
 
   constructor(store: PromptStore = promptStore) {
@@ -171,13 +161,10 @@ export class PromptPicker {
         event.stopPropagation();
         if (editing) {
           this.editorModal.requestClose('escape');
+        } else if (this.searchQuery) {
+          this.clearSearch(true);
         } else {
-          const clearBtn = this.shadow.querySelector<HTMLButtonElement>('.search-clear');
-          if (clearBtn && !clearBtn.hidden) {
-            this.collapseSearch(true);
-          } else {
-            this.close(true);
-          }
+          this.close(true);
         }
         return;
       }
@@ -282,16 +269,7 @@ export class PromptPicker {
     this.host.style.pointerEvents = 'auto';
     const picker = this.shadow.querySelector<HTMLElement>('.picker')!;
     const input = this.shadow.querySelector<HTMLInputElement>('.search-input')!;
-    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
     input.value = '';
-    this.shadow.querySelector<HTMLButtonElement>('.search-clear')!.hidden = true;
-    this.searchMorph = { x: 0, v: 0 };
-    if (searchBox) {
-      searchBox.style.width = '';
-      searchBox.style.flexBasis = '';
-      searchBox.style.flexGrow = '';
-      searchBox.removeAttribute('data-gp-morphing');
-    }
     showSurface(picker, 'menu', 'flex', () => this.updateList());
     if (account.status === 'resolved') {
       input.focus({ preventScroll: true });
@@ -512,8 +490,7 @@ export class PromptPicker {
     const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
     const createBtn = this.shadow.querySelector<HTMLElement>('.btn-new');
     if (!picker) return;
-    // 面板主体保持纯净中性实底，仅对顶部浮动搜索与新建控件启用真实 WebGL2 液态玻璃折射。
-    const searchExpanded = !this.shadow.querySelector<HTMLButtonElement>('.search-clear')?.hidden;
+    // 面板主体保持纯净中性实底，仅对顶部常驻液态玻璃搜索栏与新建按钮启用 WebGL2 光学折射。
     if (searchBox) {
       this.searchGlass = mountGlassLayer(searchBox, {
         surface: 'liquid',
@@ -521,9 +498,9 @@ export class PromptPicker {
         tint: 0.72,
         blur: 2.0,
         restHeight: FLOATING_CONTROL_SIZE,
-        swell: !searchExpanded,
+        swell: false,
         pull: false,
-        button: !searchExpanded,
+        button: false,
         backdropRoot: () => picker,
         optics: CONTROL_GLASS_OPTICS
       });
@@ -545,8 +522,6 @@ export class PromptPicker {
   }
 
   private unmountGlass() {
-    this.stopSearchMorph?.();
-    this.stopSearchMorph = null;
     this.createGlass?.destroy();
     this.createGlass = null;
     this.searchGlass?.destroy();
@@ -560,105 +535,13 @@ export class PromptPicker {
     this.createGlass?.update({ theme });
   }
 
-  private collapseSearch(keepFocus = true) {
+  private clearSearch(keepFocus = true) {
     const input = this.shadow.querySelector<HTMLInputElement>('.search-input');
-    const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear');
-    if (!input || !clearSearch) return;
+    if (!input) return;
     input.value = '';
     this.searchQuery = '';
-    clearSearch.hidden = true;
-    this.animateSearchMorph(false);
     this.updateList();
     if (keepFocus) input.focus({ preventScroll: true });
-  }
-
-  private animateSearchMorph(expanded: boolean) {
-    this.stopSearchMorph?.();
-    this.stopSearchMorph = null;
-    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
-    const header = this.shadow.querySelector<HTMLElement>('.header');
-    this.searchGlass?.update({
-      swell: !expanded,
-      pull: false,
-      button: !expanded,
-      blob: undefined,
-      bodyX: 0
-    });
-    if (!searchBox || !header) return;
-
-    const engine = getGlassEngine();
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-    if (!engine || !this.searchGlass?.active || reduced) {
-      this.searchMorph = { x: expanded ? 1 : 0, v: 0 };
-      searchBox.style.width = '';
-      searchBox.style.flexBasis = '';
-      searchBox.style.flexGrow = '';
-      searchBox.removeAttribute('data-gp-morphing');
-      if (engine) followGlass(header);
-      return;
-    }
-
-    const headerStyle = getComputedStyle(header);
-    const padX = (parseFloat(headerStyle.paddingLeft) || 10) + (parseFloat(headerStyle.paddingRight) || 10);
-    const gap = parseFloat(headerStyle.columnGap || headerStyle.gap) || 8;
-    const collapsedW = FLOATING_CONTROL_SIZE;
-    const targetW = Math.max(collapsedW + 40, header.clientWidth - padX - FLOATING_CONTROL_SIZE - gap);
-    const goal = expanded ? 1 : 0;
-    searchBox.setAttribute('data-gp-morphing', '');
-
-    const applyFrame = (t: number, settled: boolean) => {
-      const clamped = clamp(t, -0.06, 1.06);
-      const curW = Math.max(collapsedW, lerp(collapsedW, targetW, clamped));
-      if (settled) {
-        searchBox.style.width = '';
-        searchBox.style.flexBasis = '';
-        searchBox.style.flexGrow = '';
-        searchBox.removeAttribute('data-gp-morphing');
-        this.searchGlass?.update({ blob: undefined, bodyX: 0 });
-        this.searchGlass?.measure();
-        return;
-      }
-      searchBox.style.flexGrow = '0';
-      searchBox.style.flexBasis = `${curW.toFixed(1)}px`;
-      searchBox.style.width = `${curW.toFixed(1)}px`;
-      // 液态水泡挣脱/融合桥：展开时左侧圆泡与伸展胶囊通过 GLSL SDF melt() 产生拉丝张力，收起时吸回融合。
-      const phase = clamp(t, 0, 1);
-      const neckWave = Math.sin(phase * Math.PI);
-      const r = FLOATING_CONTROL_SIZE / 2;
-      let blob: GlassLens['blob'];
-      if (neckWave > 0.05 && curW > collapsedW + 8) {
-        const anchorX = -curW / 2 + r;
-        const neckK = 18 * neckWave;
-        blob = {
-          x: anchorX,
-          y: 0,
-          hx: r,
-          hy: r,
-          r,
-          k: neckK,
-          neck: { x: anchorX + r * 0.9, w: 16 }
-        };
-      }
-      this.searchGlass?.update({ blob, bodyX: 0 });
-      this.searchGlass?.measure();
-    };
-
-    const springParams = expanded ? { omega: 16, zeta: 0.74 } : { omega: 19, zeta: 0.68 };
-    this.stopSearchMorph = engine.drive((dt) => {
-      if (!this.isOpen || !searchBox.isConnected) {
-        this.stopSearchMorph = null;
-        return false;
-      }
-      const moving = stepSpring(this.searchMorph, goal, springParams, Math.min(dt, 1 / 30));
-      const done = !moving || (Math.abs(this.searchMorph.x - goal) < 0.004 && Math.abs(this.searchMorph.v) < 0.03);
-      if (done) {
-        this.searchMorph.x = goal;
-        this.searchMorph.v = 0;
-      }
-      applyFrame(this.searchMorph.x, done);
-      if (done) this.stopSearchMorph = null;
-      return !done;
-    });
   }
 
   private measureGlass() {
@@ -741,37 +624,21 @@ export class PromptPicker {
       .library-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .btn-new, .search-box {
         position: relative; display: flex; align-items: center; justify-content: center; pointer-events: auto;
-        flex: 0 0 ${FLOATING_CONTROL_SIZE}px; height: ${FLOATING_CONTROL_SIZE}px; min-width: 0; padding: 0; border: none;
+        height: ${FLOATING_CONTROL_SIZE}px; min-width: 0; padding: 0; border: none;
         background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
         box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 2px 6px rgb(0 0 0 / .08);
-        transition: background-color var(--gp-transition), flex-grow 220ms cubic-bezier(.4, 0, .2, 1);
-      }
-      .search-box[data-gp-morphing] {
         transition: background-color var(--gp-transition);
       }
-      .btn-new:hover:not(:disabled), .search-box:has(.search-clear[hidden]):hover { background-color: var(--gp-bg-hover); }
-      .search-box:has(.search-clear:not([hidden])) {
-        flex-grow: 1;
-        transition: flex-grow 280ms cubic-bezier(.22, .8, .25, 1), background-color var(--gp-transition);
-      }
+      .btn-new { flex: 0 0 ${FLOATING_CONTROL_SIZE}px; }
+      .search-box { flex: 1 1 auto; cursor: text; }
+      .btn-new:hover:not(:disabled) { background-color: var(--gp-bg-hover); }
       .search-box:has(.search-input:focus-visible) { outline: 1px solid var(--gp-control-border); outline-offset: 1px; }
-      .search-icon { display: flex; position: absolute; left: 8px; pointer-events: none; transition: transform 240ms ease; }
-      .search-box:has(.search-clear:not([hidden])) .search-icon { transform: translateX(3px) scale(.92); }
+      .search-icon { display: flex; position: absolute; left: 11px; pointer-events: none; color: var(--gp-fg-secondary); }
       .search-input {
-        position: absolute; inset: 0; width: 100%; min-width: 0; border: 0; background: transparent;
-        padding: 0 36px; font-size: 14px; border-radius: inherit; transition: opacity 130ms ease 65ms;
+        position: relative; width: 100%; height: 100%; min-width: 0; border: 0; background: transparent;
+        padding: 0 14px 0 36px; font-size: 14px; border-radius: inherit;
       }
       .search-input:focus-visible { outline: none; }
-      .search-box:has(.search-clear[hidden]) .search-input { opacity: 0; cursor: pointer; padding: 0; transition: opacity 70ms; }
-      .search-clear {
-        position: absolute; right: 3px; display: grid; place-items: center; width: 28px; height: 28px;
-        padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--gp-surface);
-        transition: opacity 120ms ease 90ms, transform 180ms ease 75ms, display 200ms allow-discrete;
-      }
-      .search-clear[hidden] { display: none; opacity: 0; transform: scale(.6); pointer-events: none; transition-delay: 0ms; transition-duration: 80ms; }
-      @starting-style { .search-clear:not([hidden]) { opacity: 0; transform: scale(.6); } }
-      .search-clear svg { width: 17px; height: 17px; padding: 1px; border-radius: 50%; background: var(--gp-fg-tertiary); }
-      .search-clear:hover svg { background: var(--gp-fg-secondary); }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
       .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 50px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
@@ -820,11 +687,23 @@ export class PromptPicker {
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }
       @media (max-width: 400px) { .modal-footer .btn { padding-inline: 12px; } }
-      .btn { height: var(--gp-prompt-action-height); padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; border: 1px solid var(--gp-control-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
+      .btn { display: inline-flex; align-items: center; justify-content: center; height: var(--gp-prompt-action-height); padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; border: 1px solid var(--gp-control-border); font-size: 14px; font-weight: 500; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); transition: background var(--gp-transition), border-color var(--gp-transition), color var(--gp-transition), opacity var(--gp-transition); }
       .btn:hover:not(:disabled) { background: var(--gp-bg-hover); color: var(--gp-fg); border-color: var(--gp-border); }
-      .btn-save { border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
+      .btn-save { width: var(--gp-prompt-action-height); padding: 0; border-radius: var(--gp-radius-circle); border-color: var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); font-weight: 600; }
+      .btn-save svg { display: block; }
       .btn-save:hover:not(:disabled) { background: var(--gp-accent); color: var(--gp-accent-fg); opacity: .88; }
       .btn-save:disabled { background: var(--gp-surface-elevated); border-color: transparent; color: var(--gp-fg-tertiary); opacity: 1; cursor: not-allowed; }
+      .modal[aria-busy="true"] .btn-save svg { display: none; }
+      .modal[aria-busy="true"] .btn-save::after {
+        content: '';
+        width: 16px;
+        height: 16px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: gp-prompt-save-spin .8s linear infinite;
+      }
+      @keyframes gp-prompt-save-spin { to { transform: rotate(1turn); } }
       .btn-delete { color: var(--gp-danger); border-color: transparent; background: transparent; }
       .btn-delete:hover:not(:disabled) { color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); border-color: transparent; }
       .btn-delete.confirming { border-color: var(--gp-danger); background: color-mix(in srgb, var(--gp-danger) 10%, transparent); }
@@ -845,7 +724,6 @@ export class PromptPicker {
           <div class="search-box">
             <span class="search-icon" aria-hidden="true">${ICONS.search}</span>
             <input class="search-input" type="text" title="Search prompts" placeholder="Search prompts..." aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
-            <button class="search-clear" type="button" aria-label="Clear and close search" hidden>${ICONS.close}</button>
           </div>
           <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="New Prompt" aria-label="New Prompt">${ICONS.plus}</button>
         </div>
@@ -855,26 +733,20 @@ export class PromptPicker {
     `;
 
     const input = this.shadow.querySelector('.search-input') as HTMLInputElement;
-    const clearSearch = this.shadow.querySelector<HTMLButtonElement>('.search-clear')!;
+    const searchBox = this.shadow.querySelector<HTMLElement>('.search-box');
     const picker = this.shadow.querySelector<HTMLElement>('.picker');
     picker?.addEventListener('transitionend', (event) => {
       if (event.target === picker && this.isOpen) this.measureGlass();
     });
-    // 保持原生输入框聚焦，直接键入和中文输入法都无需转发按键。
-    const expandSearch = () => {
-      if (!clearSearch.hidden) return;
-      clearSearch.hidden = false;
-      this.animateSearchMorph(true);
-    };
-    input.addEventListener('click', expandSearch);
-    input.addEventListener('compositionstart', expandSearch);
+    searchBox?.addEventListener('mousedown', (event) => {
+      if (event.target !== input) {
+        event.preventDefault();
+        input.focus({ preventScroll: true });
+      }
+    });
     input.addEventListener('input', () => {
-      expandSearch();
       this.searchQuery = input.value.toLowerCase();
       this.updateList();
-    });
-    clearSearch.addEventListener('click', () => {
-      this.collapseSearch(true);
     });
     const header = this.shadow.querySelector('.header');
     header?.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -1158,7 +1030,7 @@ export class PromptPicker {
       console.warn('[Gemini Projects] Could not record prompt usage', error));
     if (keepOpen) {
       this.session = captureComposer(this.session.composer);
-      this.collapseSearch(true);
+      this.clearSearch(true);
     } else {
       this.close();
     }

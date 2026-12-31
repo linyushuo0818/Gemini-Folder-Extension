@@ -21,6 +21,7 @@ import { renderUiIcon } from '../uiIcons';
 
 type ModalMode = 'create' | 'edit';
 const MULTICOLOR = 'multicolor';
+const STYLE_PREVIEW_ICON: ProjectIcon = 'world';
 
 function renderProjectNameInputWithIcon(): string {
   return `
@@ -79,7 +80,7 @@ export function createProjectModal(
           </div>
           <div class="gp-style-picker-wrap">
             <button class="gp-style-picker" type="button" aria-expanded="false" aria-controls="gp-style-options">
-              <span class="gp-style-sample" aria-hidden="true">${renderIconSvg('default', DEFAULT_PROJECT_ICON_STYLE)}</span>
+              <span class="gp-style-sample" aria-hidden="true">${renderIconSvg(STYLE_PREVIEW_ICON, DEFAULT_PROJECT_ICON_STYLE)}</span>
               <span class="gp-style-name"></span>
               ${renderUiIcon('chevronDown', 16)}
             </button>
@@ -89,7 +90,7 @@ export function createProjectModal(
                 return `
                   <label class="gp-icon-style-option" title="${label}">
                     <input type="radio" name="gp-project-icon-style" value="${style}" aria-label="${label}" ${style === DEFAULT_PROJECT_ICON_STYLE ? 'checked' : ''}>
-                    <span>${renderIconSvg('default', style)}<em>${label}</em></span>
+                    <span>${renderIconSvg(STYLE_PREVIEW_ICON, style)}<em>${label}</em></span>
                   </label>
                 `;
               }).join('')}
@@ -175,7 +176,7 @@ export function createProjectModal(
     const styleLabel = formatStyleLabel(iconStyle);
     iconStyleName.textContent = styleLabel;
     iconStylePicker.setAttribute('aria-label', `Project icon style: ${styleLabel}`);
-    iconStyleSample.innerHTML = renderIconSvg('default', iconStyle, selectedColor === MULTICOLOR ? undefined : getIconColor());
+    iconStyleSample.innerHTML = renderIconSvg(STYLE_PREVIEW_ICON, iconStyle, selectedColor === MULTICOLOR ? undefined : getIconColor());
   }
 
   function setStyleMenuOpen(open: boolean) {

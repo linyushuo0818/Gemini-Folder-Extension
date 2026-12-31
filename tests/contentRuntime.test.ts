@@ -466,22 +466,13 @@ test('PromptPicker + extracted promptEditorModal guard unsaved drafts on Escape 
   assert.equal(shadow.querySelector('.library-title'), null);
   assert.equal(shadow.querySelector('.footer-action'), null);
   const search = shadow.querySelector<FixtureInputElement>('.search-input')!;
-  const clear = shadow.querySelector<FixtureButtonElement>('.search-clear')!;
-  assert.equal(clear.hidden, true);
-  search.click();
-  assert.equal(clear.hidden, false);
-  clear.click();
-  assert.equal(clear.hidden, true);
-  search.dispatchEvent(new FixtureEvent('compositionstart', { bubbles: true }));
-  assert.equal(clear.hidden, false);
-  clear.click();
+  assert.equal(shadow.querySelector('.search-clear'), null);
   search.value = 'nonexistent-picker-result';
   search.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
-  assert.equal(clear.hidden, false);
   assert.equal(shadow.querySelector('.empty-box')!.textContent, 'No matching prompts');
-  clear.click();
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(picker.isVisible(), true);
   assert.equal(search.value, '');
-  assert.equal(clear.hidden, true);
   newPrompt.click();
   assert.equal(picker.isEditing(), true);
 

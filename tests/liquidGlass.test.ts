@@ -233,7 +233,6 @@ test('PromptPicker preserves CSS fallback, floating search/create controls, shor
   const pickerCard = shadow.querySelector<FixtureElement>('.picker')!;
   const searchBox = shadow.querySelector<FixtureElement>('.search-box')!;
   const searchInput = shadow.querySelector<FixtureInputElement>('.search-input')!;
-  const clearBtn = shadow.querySelector<FixtureButtonElement>('.search-clear')!;
   const createBtn = shadow.querySelector<FixtureButtonElement>('.btn-new')!;
 
   pickerCard.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 42 });
@@ -245,34 +244,24 @@ test('PromptPicker preserves CSS fallback, floating search/create controls, shor
   assert.equal(searchBox.hasAttribute('data-glass-ready'), false);
   assert.equal(createBtn.hasAttribute('data-glass-ready'), false);
   assert.equal(pickerCard.querySelector('[data-glass-canvas]'), null);
+  assert.equal(shadow.querySelector('.search-clear'), null);
 
   // Verify mountGlassLayer returns inactive no-op handle cleanly without WebGL2
   const directHandle = mountGlassLayer(pickerCard as unknown as HTMLElement, { surface: 'hybrid' });
   assert.equal(directHandle.active, false);
 
-  // Floating search expands on typing, filters prompts, and collapses cleanly via clear button
+  // Always-open search bar filters prompts on input
   searchInput.value = 'optical';
   searchInput.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
-  assert.equal(clearBtn.hidden, false);
   assert.equal(shadow.querySelectorAll('.item').length, 1);
 
-  // First Escape while search is expanded collapses search back to icon without closing Prompt Library
+  // First Escape while search query is non-empty clears the query without closing Prompt Library
   dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   assert.equal(picker.isVisible(), true);
-  assert.equal(clearBtn.hidden, true);
   assert.equal(searchInput.value, '');
   assert.equal(shadow.querySelectorAll('.item').length, totalPrompts);
 
-  // Re-expand and collapse via clear button
-  searchInput.value = 'optical';
-  searchInput.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
-  assert.equal(clearBtn.hidden, false);
-  clearBtn.click();
-  assert.equal(clearBtn.hidden, true);
-  assert.equal(searchInput.value, '');
-  assert.equal(shadow.querySelectorAll('.item').length, totalPrompts);
-
-  // Escape while search is collapsed closes picker cleanly
+  // Escape while search query is empty closes picker cleanly
   dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   assert.equal(picker.isVisible(), false);
 });
