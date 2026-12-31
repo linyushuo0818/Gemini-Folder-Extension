@@ -9,7 +9,6 @@ export const OVERLAY_STYLES_CSS = `
   ${PROJECT_ICON_STYLE_CSS}
   :host {
     all: initial;
-    color-scheme: light;
     color: var(--gp-fg);
     --gp-font: var(--gp-font-sans);
     --gp-fg-muted: var(--gp-fg-secondary);
@@ -26,6 +25,10 @@ export const OVERLAY_STYLES_CSS = `
     --gp-chip-hover-bg: #333330;
     --gp-tooltip-text: #1f1f1f;
   }
+
+  /* 宿主的行内 all: initial 会重置 color-scheme，在 Shadow DOM 内恢复主题。 */
+  #gp-overlay-layer { color-scheme: light; }
+  :host(.dark) #gp-overlay-layer, :host([data-gp-theme="dark"]) #gp-overlay-layer { color-scheme: dark; }
 
   .gp-floating-tooltip {
     position: fixed;
