@@ -17,48 +17,18 @@ import {
   clearAdaptReader,
   clearDomSnapshotScratch,
   mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
   SHADOW_GLASS_CSS,
-  type GlassLayerHandle,
-  type GlassOptics
+  type GlassLayerHandle
 } from '../ui/liquidGlass';
 import { PENDING_NEW_CHAT_LAYOUT_EVENT, PROMPT_PICKER_LAYOUT_EVENT } from '../ui/panel/floatingWidgets';
+import { PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { SURFACE_THEME_CSS } from '../ui/surfaceTheme';
 import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 
 const PICKER_ID = 'gp-prompt-picker-root';
 const FLOATING_CONTROL_SIZE = 34;
-
-// 面向浅/深色纯白中性面板的克制液态玻璃参数（caustic=0，轻阴影不显脏）。
-const CONTROL_GLASS_OPTICS: GlassOptics = {
-  tintColor: '#ffffff',
-  outlineColor: '#000000',
-  outlineAlpha: 0.09,
-  outlineWidth: 0.85,
-  frostMix: 0.55,
-  inner: 0.18,
-  reflection: 0.22,
-  caustic: 0,
-  rim: 0.82,
-  mirror: 0.25,
-  refraction: 1.25,
-  magnify: 0.08,
-  dispersion: 0.14,
-  saturation: 1.25,
-  cursorLight: true,
-  shadow: 0.42,
-  shadowSoftness: 1.4,
-  shadowOffset: 0.75,
-  shadowFlush: true,
-  dark: {
-    tintColor: '#292a2d',
-    tint: 0.62,
-    borderColor: '#ffffff',
-    borderAlpha: 0.24,
-    outlineColor: '#000000',
-    outlineAlpha: 0.18
-  }
-};
 
 const ICONS = {
   search: renderUiIcon('search', 18),
@@ -121,6 +91,7 @@ export class PromptPicker {
       this.currentTheme = theme;
       this.host.dataset.gpTheme = theme;
       this.syncGlassTheme(theme);
+      this.editorModal.syncTheme(theme);
     });
 
     this.unsubscribeStore = this.store.subscribe(() => {
@@ -501,7 +472,7 @@ export class PromptPicker {
         pull: false,
         button: false,
         backdropRoot: () => picker,
-        optics: CONTROL_GLASS_OPTICS
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
     }
     if (createBtn) {
@@ -515,7 +486,7 @@ export class PromptPicker {
         pull: true,
         button: true,
         backdropRoot: () => picker,
-        optics: CONTROL_GLASS_OPTICS
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
     }
   }
@@ -610,7 +581,7 @@ export class PromptPicker {
         --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .18));
         --gp-shadow-menu: 0 14px 36px light-dark(rgb(0 0 0 / .12), rgb(0 0 0 / .48)), 0 2px 8px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .24));
         background: var(--gp-surface); color: var(--gp-fg);
-        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
+        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: round;
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
@@ -619,11 +590,12 @@ export class PromptPicker {
         opacity: 0; pointer-events: none; transform: scale(.97);
       }
       .header { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 10px 0; pointer-events: none; }
+      .modal-title { margin: 0; ${PANEL_TITLE_TYPOGRAPHY} }
       .sr-only, .library-count { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
       .btn-new, .search-box {
         position: relative; display: flex; align-items: center; justify-content: center; pointer-events: auto;
         height: ${FLOATING_CONTROL_SIZE}px; min-width: 0; padding: 0; border: none;
-        background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill);
+        background: var(--gp-surface-sunken); border-radius: var(--gp-radius-pill); corner-shape: round;
         box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--gp-control-border), 0 1px 3px rgb(0 0 0 / .05);
         transition: background-color var(--gp-transition);
       }
@@ -638,13 +610,13 @@ export class PromptPicker {
       }
       .search-input:focus-visible { outline: none; }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
-      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 50px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 52px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
       .empty-action-btn { height: 30px; padding: 0 12px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); background: transparent; color: var(--gp-fg); font-size: 13px; font-weight: 500; transition: background var(--gp-transition); }
       .empty-action-btn:hover { background: var(--gp-bg-hover); }
-      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: var(--gp-corner-shape); transition: background var(--gp-transition); }
+      .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: round; transition: background var(--gp-transition); }
       .item:not(:last-child) { margin-bottom: 2px; }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
@@ -663,12 +635,13 @@ export class PromptPicker {
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
       .modal-footer { flex-shrink: 0; border-top: 1px solid var(--gp-control-border); background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
-      .modal { --gp-panel-inset: 22px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
-      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px var(--gp-panel-inset) 18px; display: flex; flex-direction: column; gap: 14px; }
+      .modal { --gp-panel-inset: 16px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
+      .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 20px 0; }
+      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 16px; display: flex; flex-direction: column; gap: 14px; }
       .modal-body > * { flex-shrink: 0; }
       .form-group { display: flex; flex-direction: column; gap: 8px; }
       .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .form-input { height: 44px; padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; }
+      .form-input { height: 40px; padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; }
       .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
       .form-textarea { display: block; height: clamp(132px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: round; }
@@ -676,7 +649,7 @@ export class PromptPicker {
       .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
       .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
-      .modal-footer { padding: var(--gp-prompt-footer-inset) 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .modal-footer { padding: var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }

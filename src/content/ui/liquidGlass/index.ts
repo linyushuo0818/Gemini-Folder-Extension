@@ -5,3 +5,8 @@ export { clearAdaptReader, faceOf, frameOf, FROSTED, HYBRID } from './surface';
 export type { GlassLook, GlassSurface } from './surface';
 export { followGlass, mountGlassLayer, SHADOW_GLASS_CSS } from './layer';
 export type { GlassLayerHandle, GlassLayerOptions, GlassMaterial, GlassOptics } from './layer';
+export {
+  DISABLED_ACTION_GLASS_OPTICS,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS
+} from './presets';

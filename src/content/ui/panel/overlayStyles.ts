@@ -1,4 +1,5 @@
 import { COLOR_OPTIONS, MULTICOLOR_ICON_PALETTE } from '../icons';
+import { SHADOW_GLASS_CSS } from '../liquidGlass';
 import { PROJECT_ICON_STYLE_CSS } from '../projectIconStyle';
 import { MOVE_PIN_CSS } from '../projectList';
 import { SURFACE_THEME_CSS } from '../surfaceTheme';
@@ -6,6 +7,7 @@ import { PANEL_TITLE_TYPOGRAPHY } from '../typography';
 
 export const OVERLAY_STYLES_CSS = `
   ${SURFACE_THEME_CSS}
+  ${SHADOW_GLASS_CSS}
   ${PROJECT_ICON_STYLE_CSS}
   :host {
     all: initial;
@@ -102,7 +104,7 @@ export const OVERLAY_STYLES_CSS = `
     --gp-icon-columns: 10;
     --gp-action-width: 124px;
     --gp-action-height: var(--gp-project-action-height);
-    --gp-panel-inset: 22px;
+    --gp-panel-inset: 16px;
     background: var(--gp-surface);
     box-sizing: border-box;
     width: 600px;
@@ -135,13 +137,13 @@ export const OVERLAY_STYLES_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    padding: 22px var(--gp-panel-inset) 20px;
+    padding: var(--gp-panel-inset) var(--gp-panel-inset) 18px;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
   }
   .gp-modal-header + .gp-modal-body {
-    padding-top: 18px;
+    padding-top: 14px;
   }
   .gp-modal-body > * { flex-shrink: 0; }
   .gp-modal-header, .gp-modal-actions { flex-shrink: 0; }
@@ -154,7 +156,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 18px 18px 0 var(--gp-panel-inset);
+    padding: 20px 20px 0;
     width: 100%;
     font-size: 19px;
     font-weight: 800;
@@ -190,7 +192,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     gap: 10px;
     width: 100%;
-    height: 44px;
+    height: 40px;
     border: 1px solid var(--gp-control-border);
     border-radius: var(--gp-radius-pill);
     corner-shape: round;
@@ -369,7 +371,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: var(--gp-project-footer-inset) 16px;
+    padding: var(--gp-project-footer-inset);
     border-top: 1px solid var(--gp-control-border);
     background: var(--gp-surface);
   }

@@ -120,6 +120,7 @@ export type GlassLayerHandle = {
 export const SHADOW_GLASS_CSS = `
 [data-glass-host] { position: relative; isolation: isolate; }
 [data-glass-host][data-glass-ready] {
+  overflow: visible !important;
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
@@ -356,7 +357,7 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
         const o = opts.optics;
         const luminance = 0.2126 * surface[0] + 0.7152 * surface[1] + 0.0722 * surface[2];
         darkGlass = explicitDark ?? luminance <= 0.5;
-        const customTint = o?.tintColor || (!darkGlass ? '' : (o?.dark?.tintColor ?? ''));
+        const customTint = (darkGlass ? o?.dark?.tintColor : undefined) || o?.tintColor || '';
         const t = customTint ? engine.resolveColor(customTint) : null;
         const tc: Rgb = t ? [t[0], t[1], t[2]] : (darkGlass ? [32 / 255, 33 / 255, 36 / 255] : [1, 1, 1]);
         color = [tc, tc];

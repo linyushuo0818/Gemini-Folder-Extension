@@ -5,7 +5,9 @@ export const CONTINUOUS_CORNER_SHAPE = 'superellipse(1.4)';
 // 超椭圆 45° 斜角等距修正系数：alpha(K) = (1 - 1/sqrt(2)) / (1 - 2^(-1/2^K))；K=1.4 时为 1.268，保证直边与 45° 角间距严格相等。
 export const CONTINUOUS_OFFSET_FACTOR = '1.268';
 
-// 弹窗外圆角与底部 36px 胶囊/圆形按钮（半径 18px）及 14px 边距严格同心嵌套：18px + 14px = 32px。
+// 弹窗与面板外圆角遵循严格同心圆公式 R_outer = R_inner + inset（corner-shape: round）：
+// - Modal：40px 输入框/底部按钮（半径 20px）+ 16px 内边距 = 36px 外圆角；
+// - Prompt Library：34px 顶部液态玻璃控件（半径 17px）+ 10px 内边距 = 27px 外圆角，列表项同步取 17px。
 export const RADIUS_TOKENS_CSS = `
   :host {
     --gp-corner-shape: round;
@@ -20,18 +22,18 @@ export const RADIUS_TOKENS_CSS = `
     --gp-radius-segmented-item: 8px;
     --gp-radius-segmented: calc(var(--gp-radius-segmented-item) + var(--gp-segmented-inset) * var(--gp-corner-offset-k) + .5px);
 
-    --gp-project-action-height: 36px;
-    --gp-project-footer-inset: 14px;
-    --gp-radius-project-modal: 32px;
+    --gp-project-action-height: 40px;
+    --gp-project-footer-inset: 16px;
+    --gp-radius-project-modal: 36px;
 
-    --gp-prompt-action-height: 36px;
-    --gp-prompt-footer-inset: 14px;
-    --gp-radius-prompt-modal: 32px;
-    --gp-radius-prompt-textarea: 18px;
+    --gp-prompt-action-height: 40px;
+    --gp-prompt-footer-inset: 16px;
+    --gp-radius-prompt-modal: 36px;
+    --gp-radius-prompt-textarea: 20px;
 
-    --gp-library-inset: 8px;
-    --gp-radius-library-item: var(--gp-radius-control);
-    --gp-radius-library: calc(var(--gp-radius-library-item) + var(--gp-library-inset) * var(--gp-corner-offset-k) + .5px);
+    --gp-library-inset: 10px;
+    --gp-radius-library-item: 17px;
+    --gp-radius-library: 27px;
 
     --gp-menu-inset: 8px;
     --gp-menu-item-height: 36px;

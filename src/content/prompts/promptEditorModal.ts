@@ -1,4 +1,14 @@
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  DISABLED_ACTION_GLASS_OPTICS,
+  mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
+  type GlassLayerHandle
+} from '../ui/liquidGlass';
 import { hideSurface, showSurface } from '../ui/motion';
+import { resolveGeminiTheme, type GeminiTheme } from '../ui/theme';
 import { renderUiIcon } from '../ui/uiIcons';
 import type { Prompt, PromptStore } from './store';
 
@@ -42,6 +52,7 @@ export interface PromptEditorModal {
   open(prompt?: Prompt, opener?: HTMLElement | null): void;
   close(restoreFocus?: boolean, force?: boolean): void;
   requestClose(source: 'escape' | 'backdrop' | 'button'): void;
+  syncTheme(theme: GeminiTheme): void;
   isOpen(): boolean;
   dispose(): void;
 }
@@ -59,6 +70,99 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   let discardTimer: number | null = null;
   let saving = false;
   let sessionId = 0;
+  let currentTheme: GeminiTheme = resolveGeminiTheme();
+  let saveGlass: GlassLayerHandle | null = null;
+  let cancelGlass: GlassLayerHandle | null = null;
+  let deleteGlass: GlassLayerHandle | null = null;
+
+  function getSaveGlassPatch(disabled: boolean) {
+    return {
+      theme: currentTheme,
+      tint: disabled ? 0.86 : 0.88,
+      swell: !disabled,
+      pull: !disabled,
+      button: !disabled,
+      optics: disabled ? DISABLED_ACTION_GLASS_OPTICS : PRIMARY_ACTION_GLASS_OPTICS
+    };
+  }
+
+  function syncSaveGlass() {
+    const saveBtn = shadow.getElementById('modal-save') as HTMLButtonElement | null;
+    saveGlass?.update(getSaveGlassPatch(Boolean(saveBtn?.disabled || saving)));
+  }
+
+  function unmountGlass() {
+    saveGlass?.destroy();
+    saveGlass = null;
+    cancelGlass?.destroy();
+    cancelGlass = null;
+    deleteGlass?.destroy();
+    deleteGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  function mountGlass(overlay: HTMLElement) {
+    unmountGlass();
+    currentTheme = resolveGeminiTheme();
+    const dialog = overlay.querySelector<HTMLElement>('.modal');
+    const saveBtn = overlay.querySelector<HTMLButtonElement>('#modal-save');
+    const cancelBtn = overlay.querySelector<HTMLButtonElement>('#modal-cancel');
+    const deleteBtn = overlay.querySelector<HTMLButtonElement>('#modal-delete');
+    if (!dialog) return;
+
+    if (saveBtn) {
+      saveGlass = mountGlassLayer(saveBtn, {
+        surface: 'liquid',
+        blur: 1.6,
+        restHeight: 40,
+        backdropRoot: () => dialog,
+        ...getSaveGlassPatch(Boolean(saveBtn.disabled || saving))
+      });
+    }
+    if (cancelBtn) {
+      cancelGlass = mountGlassLayer(cancelBtn, {
+        surface: 'liquid',
+        theme: currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: 40,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => dialog,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+    if (deleteBtn) {
+      deleteGlass = mountGlassLayer(deleteBtn, {
+        surface: 'liquid',
+        theme: currentTheme,
+        tint: 0.72,
+        blur: 2.0,
+        restHeight: 40,
+        swell: true,
+        pull: true,
+        button: true,
+        backdropRoot: () => dialog,
+        optics: NEUTRAL_CONTROL_GLASS_OPTICS
+      });
+    }
+    dialog.addEventListener('transitionend', (event) => {
+      if (event.target === dialog && isOpen()) {
+        saveGlass?.measure();
+        cancelGlass?.measure();
+        deleteGlass?.measure();
+      }
+    });
+  }
+
+  function syncTheme(theme: GeminiTheme) {
+    currentTheme = theme;
+    syncSaveGlass();
+    cancelGlass?.update({ theme });
+    deleteGlass?.update({ theme });
+  }
 
   function getOverlay(): HTMLElement | null {
     return shadow.getElementById('modal-overlay');
@@ -106,12 +210,14 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     ).forEach((control) => {
       control.disabled = busy;
     });
+    syncSaveGlass();
   }
 
   function close(restoreFocus = true, force = false) {
     if (saving && !force) return;
     sessionId += 1;
     saving = false;
+    unmountGlass();
     resetDiscardConfirm();
     clearDeleteTimer();
     const overlay = getOverlay();
@@ -191,6 +297,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         saveButton.title = 'Save';
         saveButton.disabled = !(title.length > 0 && content.length > 0);
       }
+      syncSaveGlass();
       if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
     }
   }
@@ -213,7 +320,9 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     shadow.querySelector('.picker')?.setAttribute('inert', '');
     overlay.innerHTML = `
       <div class="modal" data-gp-motion-surface role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
-        <h2 class="sr-only" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
+        <div class="modal-header">
+          <h2 class="modal-title" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
+        </div>
         <div class="modal-body">
           <div class="form-group">
             <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="Name" value="${safeTitle}" />
@@ -256,6 +365,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       if (saveBtn) {
         saveBtn.disabled = saving || !(currentTitle.length > 0 && currentContent.length > 0);
       }
+      syncSaveGlass();
     };
 
     titleInput?.addEventListener('input', () => {
@@ -285,6 +395,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     });
     updateContentMeta();
     updateSaveEnabled();
+    mountGlass(overlay);
 
     overlay.querySelector('#modal-cancel')?.addEventListener('click', () => requestClose('button'));
     overlay.querySelector('#modal-save')?.addEventListener('click', () => { void savePrompt(); });
@@ -348,6 +459,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     open,
     close,
     requestClose,
+    syncTheme,
     isOpen,
     dispose
   };

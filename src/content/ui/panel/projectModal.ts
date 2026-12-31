@@ -15,8 +15,18 @@ import {
   renderIconSvg,
   resolveProjectIconColor
 } from '../icons';
+import {
+  clearAdaptReader,
+  clearDomSnapshotScratch,
+  DISABLED_ACTION_GLASS_OPTICS,
+  mountGlassLayer,
+  NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
+  type GlassLayerHandle
+} from '../liquidGlass';
 import { hideSurface, showSurface } from '../motion';
 import { bindProjectIconMotion } from '../projectIconMotion';
+import { observeGeminiTheme, resolveGeminiTheme, type GeminiTheme } from '../theme';
 import { renderUiIcon } from '../uiIcons';
 
 type ModalMode = 'create' | 'edit';
@@ -52,7 +62,9 @@ export function createProjectModal(
   backdrop.className = 'gp-modal-backdrop';
   backdrop.innerHTML = `
     <div class="gp-modal" data-gp-motion-surface role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="gp-project-dialog-title">
-      <h2 id="gp-project-dialog-title" class="gp-sr-only" data-gp-modal-title>Create Project</h2>
+      <div class="gp-modal-header">
+        <h2 id="gp-project-dialog-title" data-gp-modal-title>Create Project</h2>
+      </div>
       <div class="gp-modal-body">
       ${renderProjectNameInputWithIcon()}
       <p class="gp-form-status" role="alert" data-gp-form-status></p>
@@ -148,7 +160,112 @@ export function createProjectModal(
   let inputDirty = false;
   let saving = false;
   let confirmLabel = 'Done';
+  let currentTheme: GeminiTheme = resolveGeminiTheme();
+  let confirmGlass: GlassLayerHandle | null = null;
+  let cancelGlass: GlassLayerHandle | null = null;
+  let colorGlass: GlassLayerHandle | null = null;
+  let styleGlass: GlassLayerHandle | null = null;
   const disabledBeforeSave = new Map<HTMLInputElement | HTMLButtonElement, boolean>();
+
+  function getConfirmGlassPatch(disabled: boolean) {
+    return {
+      theme: currentTheme,
+      tint: disabled ? 0.86 : 0.88,
+      swell: !disabled,
+      pull: !disabled,
+      button: !disabled,
+      optics: disabled ? DISABLED_ACTION_GLASS_OPTICS : PRIMARY_ACTION_GLASS_OPTICS
+    };
+  }
+
+  function syncConfirmGlass() {
+    confirmGlass?.update(getConfirmGlassPatch(confirmButton.disabled || saving));
+  }
+
+  function mountGlass() {
+    unmountGlass();
+    currentTheme = resolveGeminiTheme();
+    const disabled = confirmButton.disabled || saving;
+    confirmGlass = mountGlassLayer(confirmButton, {
+      surface: 'liquid',
+      blur: 1.6,
+      restHeight: 40,
+      backdropRoot: () => dialog,
+      ...getConfirmGlassPatch(disabled)
+    });
+    cancelGlass = mountGlassLayer(cancelButton, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 40,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+    colorGlass = mountGlassLayer(colorPicker, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 36,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+    styleGlass = mountGlassLayer(iconStylePicker, {
+      surface: 'liquid',
+      theme: currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: 36,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropRoot: () => dialog,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+  }
+
+  function unmountGlass() {
+    confirmGlass?.destroy();
+    confirmGlass = null;
+    cancelGlass?.destroy();
+    cancelGlass = null;
+    colorGlass?.destroy();
+    colorGlass = null;
+    styleGlass?.destroy();
+    styleGlass = null;
+    clearDomSnapshotScratch();
+    clearAdaptReader();
+  }
+
+  function measureGlass() {
+    confirmGlass?.measure();
+    cancelGlass?.measure();
+    colorGlass?.measure();
+    styleGlass?.measure();
+  }
+
+  const stopThemeObserver = observeGeminiTheme((theme) => {
+    currentTheme = theme;
+    syncConfirmGlass();
+    cancelGlass?.update({ theme });
+    colorGlass?.update({ theme });
+    styleGlass?.update({ theme });
+  });
+  signal.addEventListener('abort', () => {
+    stopThemeObserver();
+    unmountGlass();
+  }, { once: true });
+
+  dialog.addEventListener('transitionend', (event) => {
+    if (event.target === dialog && isOpen()) measureGlass();
+  }, { signal });
 
   function isOpen(): boolean {
     return backdrop.dataset.gpMotionState === 'open';
@@ -257,6 +374,7 @@ export function createProjectModal(
       disabledBeforeSave.clear();
       setConfirmLabel(confirmLabel);
     }
+    syncConfirmGlass();
   }
 
   function openDialog(config: { title: string; confirmLabel: string; name: string; placeholder: string }) {
@@ -279,6 +397,7 @@ export function createProjectModal(
     renderIcons(true);
     syncIconSelection();
     syncColorSelection();
+    mountGlass();
   }
 
   function openCreate(options?: ProjectModalCreateOptions) {
@@ -318,6 +437,7 @@ export function createProjectModal(
   function close() {
     if (saving || !isOpen()) return;
     const returnId = editingProjectId;
+    unmountGlass();
     hideSurface(backdrop);
     pendingAssignConversationId = null;
     const target = callbacks.resolveReturnFocus?.(returnId) ?? null;
@@ -416,12 +536,14 @@ export function createProjectModal(
         }
       }
       confirmButton.disabled = input.value.trim().length === 0;
+      syncConfirmGlass();
     }, { signal });
   });
 
   input.addEventListener('input', () => {
     inputDirty = true;
     confirmButton.disabled = input.value.trim().length === 0;
+    syncConfirmGlass();
   }, { signal });
 
   confirmButton.addEventListener('click', () => {
