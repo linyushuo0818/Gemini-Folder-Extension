@@ -105,6 +105,10 @@ export type GlassLayerOptions = {
   optics?: GlassOptics;
   /** Optional gooey blob merged with the main body (used for liquid bubble detach/re-merge transitions). */
   blob?: GlassLens['blob'];
+  /** Precompile the expensive blob shader variant upfront (only needed when blob morphing will be animated). */
+  prepareBlob?: boolean;
+  /** Skip periodic 120ms backdrop aging when backdropRoot is a self-contained surface refreshed via scroll or repaint(). */
+  backdropStatic?: boolean;
   /** Optional horizontal shift of the main body in CSS px. */
   bodyX?: number;
 };
@@ -172,6 +176,35 @@ const NOOP_HANDLE: GlassLayerHandle = {
   repaint: () => {},
   destroy: () => {}
 };
+
+/** 判定全局捕获滚动事件是否可能影响当前玻璃控件的局部背景，避免无关滚动触发同步回流。 */
+export function isScrollRelevantToBackdrop(
+  scrollTarget: Element | null,
+  backdropRoot: Element | null,
+  host: Element
+): boolean {
+  if (!scrollTarget) return true;
+  if (scrollTarget.contains(host)) return true;
+  if (
+    backdropRoot &&
+    backdropRoot !== document.body &&
+    backdropRoot !== document.documentElement
+  ) {
+    return backdropRoot.contains(scrollTarget) || scrollTarget.contains(backdropRoot);
+  }
+  return true;
+}
+
+/** 判定静态局部背景是否需要因时间老化而重新抓取 DOM 快照。 */
+export function shouldAgeBackdropSnapshot(
+  elapsedMs: number,
+  live: boolean,
+  backdropStatic: boolean
+): boolean {
+  if (live) return elapsedMs > 12;
+  if (backdropStatic) return false;
+  return elapsedMs > 120;
+}
 
 export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOptions): GlassLayerHandle {
   const engine = getGlassEngine();
@@ -572,7 +605,11 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
                   page.near = view.near;
                   page.stale = true;
                 }
-                const aged = now - page.at > (opts.live ? 12 : 120);
+                const aged = shouldAgeBackdropSnapshot(
+                  now - page.at,
+                  Boolean(opts.live),
+                  Boolean(opts.backdropStatic)
+                );
                 const carried = rides && byScroll;
                 let same = false;
                 const again = Boolean(page.ctx && (page.stale || recoloured || (moved && !rides) || (aged && !carried)));
@@ -731,11 +768,17 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
   ro?.observe(host);
 
   const onScroll = (e: Event) => {
+    if (!view.visible) return;
+    if (page.stale && view.repaint) return;
     const target = typeof e.composedPath === 'function' ? e.composedPath()[0] : e.target;
     const box = target instanceof Element ? target : null;
-    if (!box) page.scrolled = true;
-    else if (box.contains(host)) page.stale = true;
-    else {
+    if (!box) {
+      page.scrolled = true;
+    } else if (box.contains(host)) {
+      page.stale = true;
+    } else {
+      const root = resolveBackdropRoot();
+      if (!isScrollRelevantToBackdrop(box, root, host)) return;
       const a = box.getBoundingClientRect();
       const b = canvas.getBoundingClientRect();
       if (!(a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom)) return;
@@ -760,7 +803,9 @@ export function mountGlassLayer(host: HTMLElement, initialOptions: GlassLayerOpt
   }
   view.parts = parts;
   engine.add(view);
-  if (clear && !parts.includes('blob')) engine.prepare([...parts, 'blob'], true);
+  if (clear && opts.prepareBlob && !parts.includes('blob')) {
+    engine.prepare([...parts, 'blob'], true);
+  }
 
   return {
     active: true,

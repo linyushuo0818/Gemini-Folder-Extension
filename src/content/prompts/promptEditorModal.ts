@@ -74,6 +74,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   let saveGlass: GlassLayerHandle | null = null;
   let cancelGlass: GlassLayerHandle | null = null;
   let deleteGlass: GlassLayerHandle | null = null;
+  let lastSaveGlassKey = '';
 
   function getSaveGlassPatch(disabled: boolean) {
     return {
@@ -87,11 +88,17 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   }
 
   function syncSaveGlass() {
+    if (!saveGlass) return;
     const saveBtn = shadow.getElementById('modal-save') as HTMLButtonElement | null;
-    saveGlass?.update(getSaveGlassPatch(Boolean(saveBtn?.disabled || saving)));
+    const disabled = Boolean(saveBtn?.disabled || saving);
+    const key = `${currentTheme}:${disabled}`;
+    if (key === lastSaveGlassKey) return;
+    lastSaveGlassKey = key;
+    saveGlass.update(getSaveGlassPatch(disabled));
   }
 
   function unmountGlass() {
+    lastSaveGlassKey = '';
     saveGlass?.destroy();
     saveGlass = null;
     cancelGlass?.destroy();
@@ -112,12 +119,15 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     if (!dialog) return;
 
     if (saveBtn) {
+      const disabled = Boolean(saveBtn.disabled || saving);
+      lastSaveGlassKey = `${currentTheme}:${disabled}`;
       saveGlass = mountGlassLayer(saveBtn, {
         surface: 'liquid',
         blur: 1.6,
         restHeight: 40,
+        backdropStatic: true,
         backdropRoot: () => dialog,
-        ...getSaveGlassPatch(Boolean(saveBtn.disabled || saving))
+        ...getSaveGlassPatch(disabled)
       });
     }
     if (cancelBtn) {
@@ -130,6 +140,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         swell: true,
         pull: true,
         button: true,
+        backdropStatic: true,
         backdropRoot: () => dialog,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
@@ -144,6 +155,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         swell: true,
         pull: true,
         button: true,
+        backdropStatic: true,
         backdropRoot: () => dialog,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });

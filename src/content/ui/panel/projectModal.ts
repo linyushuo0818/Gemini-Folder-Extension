@@ -165,6 +165,7 @@ export function createProjectModal(
   let cancelGlass: GlassLayerHandle | null = null;
   let colorGlass: GlassLayerHandle | null = null;
   let styleGlass: GlassLayerHandle | null = null;
+  let lastConfirmGlassKey = '';
   const disabledBeforeSave = new Map<HTMLInputElement | HTMLButtonElement, boolean>();
 
   function getConfirmGlassPatch(disabled: boolean) {
@@ -179,17 +180,31 @@ export function createProjectModal(
   }
 
   function syncConfirmGlass() {
-    confirmGlass?.update(getConfirmGlassPatch(confirmButton.disabled || saving));
+    if (!confirmGlass) return;
+    const disabled = confirmButton.disabled || saving;
+    const key = `${currentTheme}:${disabled}`;
+    if (key === lastConfirmGlassKey) return;
+    lastConfirmGlassKey = key;
+    confirmGlass.update(getConfirmGlassPatch(disabled));
+  }
+
+  function repaintModalGlass() {
+    confirmGlass?.repaint();
+    cancelGlass?.repaint();
+    colorGlass?.repaint();
+    styleGlass?.repaint();
   }
 
   function mountGlass() {
     unmountGlass();
     currentTheme = resolveGeminiTheme();
     const disabled = confirmButton.disabled || saving;
+    lastConfirmGlassKey = `${currentTheme}:${disabled}`;
     confirmGlass = mountGlassLayer(confirmButton, {
       surface: 'liquid',
       blur: 1.6,
       restHeight: 40,
+      backdropStatic: true,
       backdropRoot: () => dialog,
       ...getConfirmGlassPatch(disabled)
     });
@@ -202,6 +217,7 @@ export function createProjectModal(
       swell: true,
       pull: true,
       button: true,
+      backdropStatic: true,
       backdropRoot: () => dialog,
       optics: NEUTRAL_CONTROL_GLASS_OPTICS
     });
@@ -214,6 +230,7 @@ export function createProjectModal(
       swell: true,
       pull: true,
       button: true,
+      backdropStatic: true,
       backdropRoot: () => dialog,
       optics: NEUTRAL_CONTROL_GLASS_OPTICS
     });
@@ -226,12 +243,14 @@ export function createProjectModal(
       swell: true,
       pull: true,
       button: true,
+      backdropStatic: true,
       backdropRoot: () => dialog,
       optics: NEUTRAL_CONTROL_GLASS_OPTICS
     });
   }
 
   function unmountGlass() {
+    lastConfirmGlassKey = '';
     confirmGlass?.destroy();
     confirmGlass = null;
     cancelGlass?.destroy();
@@ -290,6 +309,7 @@ export function createProjectModal(
     if (open) setPaletteOpen(false);
     iconStyleSwitcher.hidden = !open;
     iconStylePicker.setAttribute('aria-expanded', String(open));
+    repaintModalGlass();
   }
 
   function renderIcons(instant = false) {
@@ -327,6 +347,7 @@ export function createProjectModal(
     }
     colorRow.hidden = !open;
     colorPicker.setAttribute('aria-expanded', String(open));
+    repaintModalGlass();
   }
 
   function syncColorSelection() {
@@ -508,6 +529,7 @@ export function createProjectModal(
       syncColorSelection();
       updateIconButton();
       setPaletteOpen(false);
+      repaintModalGlass();
       colorPicker.focus({ preventScroll: true });
     }, { signal });
   });
@@ -518,6 +540,7 @@ export function createProjectModal(
     iconStyle = target.value;
     renderIcons();
     setStyleMenuOpen(false);
+    repaintModalGlass();
   }, { signal });
 
   iconOptions.forEach((chip) => {

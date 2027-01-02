@@ -3,7 +3,13 @@ export type { GlassEngine, GlassFace, GlassLens, GlassPart, GlassView, Rgb, Rgba
 export { clearDomSnapshotScratch, drawAround, drawDom } from './domSnapshot';
 export { clearAdaptReader, faceOf, frameOf, FROSTED, HYBRID } from './surface';
 export type { GlassLook, GlassSurface } from './surface';
-export { followGlass, mountGlassLayer, SHADOW_GLASS_CSS } from './layer';
+export {
+  followGlass,
+  isScrollRelevantToBackdrop,
+  mountGlassLayer,
+  SHADOW_GLASS_CSS,
+  shouldAgeBackdropSnapshot
+} from './layer';
 export type { GlassLayerHandle, GlassLayerOptions, GlassMaterial, GlassOptics } from './layer';
 export {
   DISABLED_ACTION_GLASS_OPTICS,

@@ -69,6 +69,7 @@ export class PromptPicker {
   private refreshAttemptSeq = 0;
   private searchGlass: GlassLayerHandle | null = null;
   private createGlass: GlassLayerHandle | null = null;
+  private glassRepaintFrame = 0;
   private currentTheme: GeminiTheme = 'light';
 
   constructor(store: PromptStore = promptStore) {
@@ -471,6 +472,7 @@ export class PromptPicker {
         swell: false,
         pull: false,
         button: false,
+        backdropStatic: true,
         backdropRoot: () => picker,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
@@ -485,6 +487,7 @@ export class PromptPicker {
         swell: true,
         pull: true,
         button: true,
+        backdropStatic: true,
         backdropRoot: () => picker,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
@@ -492,6 +495,10 @@ export class PromptPicker {
   }
 
   private unmountGlass() {
+    if (this.glassRepaintFrame) {
+      cancelAnimationFrame(this.glassRepaintFrame);
+      this.glassRepaintFrame = 0;
+    }
     this.createGlass?.destroy();
     this.createGlass = null;
     this.searchGlass?.destroy();
@@ -520,8 +527,13 @@ export class PromptPicker {
   }
 
   private repaintControlGlass() {
-    this.searchGlass?.repaint();
-    this.createGlass?.repaint();
+    if ((!this.searchGlass && !this.createGlass) || this.glassRepaintFrame) return;
+    this.glassRepaintFrame = requestAnimationFrame(() => {
+      this.glassRepaintFrame = 0;
+      if (!this.isOpen || this.disposed) return;
+      this.searchGlass?.repaint();
+      this.createGlass?.repaint();
+    });
   }
 
   private measureDesiredHeight(picker: HTMLElement): number {
@@ -611,7 +623,9 @@ export class PromptPicker {
       .search-input:focus-visible { outline: none; }
       .search-input::placeholder { color: var(--gp-fg-tertiary); }
       .list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 52px var(--gp-library-inset) var(--gp-library-inset); border-radius: inherit; corner-shape: inherit; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .list[data-gp-fade-top] { mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px); -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px); }
       .list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
+      .list[data-gp-fade-top][data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px, black calc(100% - 18px), transparent 100%); }
       .empty-box { min-height: 112px; display: grid; place-content: center; gap: 10px; padding: 16px; text-align: center; color: var(--gp-fg-secondary); font-size: 14px; }
       .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
       .empty-action-btn { height: 30px; padding: 0 12px; border-radius: var(--gp-radius-control); corner-shape: var(--gp-corner-shape); border: 1px solid var(--gp-border); background: transparent; color: var(--gp-fg); font-size: 13px; font-weight: 500; transition: background var(--gp-transition); }
@@ -746,7 +760,9 @@ export class PromptPicker {
 
   private syncListScrollFade(list: HTMLElement | null) {
     if (!list) return;
+    const hasMoreAbove = list.scrollTop > 2;
     const hasMoreBelow = list.scrollHeight - list.scrollTop - list.clientHeight > 6;
+    list.toggleAttribute('data-gp-fade-top', hasMoreAbove);
     list.toggleAttribute('data-gp-fade-bottom', hasMoreBelow);
   }
 
