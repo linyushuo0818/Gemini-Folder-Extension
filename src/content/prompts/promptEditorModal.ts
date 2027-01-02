@@ -126,7 +126,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       saveGlass = mountGlassLayer(saveBtn, {
         surface: 'liquid',
         blur: 1.6,
-        restHeight: 40,
+        restHeight: 36,
         backdropStatic: true,
         backdropRoot: () => dialog,
         ...getSaveGlassPatch(disabled)
@@ -138,7 +138,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         theme: currentTheme,
         tint: 0.72,
         blur: 2.0,
-        restHeight: 40,
+        restHeight: 36,
         swell: true,
         pull: true,
         button: true,
@@ -153,7 +153,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         theme: currentTheme,
         tint: 0.72,
         blur: 2.0,
-        restHeight: 40,
+        restHeight: 36,
         swell: true,
         pull: true,
         button: true,
@@ -344,10 +344,12 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
             <input class="form-input" id="prompt-title" aria-label="${t('promptNamePlaceholder', 'Name')}" type="text" placeholder="${t('promptNamePlaceholder', 'Name')}" value="${safeTitle}" />
           </div>
           <div class="form-group content-group">
-            <textarea class="form-textarea" id="prompt-content" aria-label="${t('promptContentPlaceholder', 'Prompt')}" placeholder="${t('promptContentPlaceholder', 'Prompt')}">${safeContent}</textarea>
-            <div class="content-meta">
-              <div class="content-vars" id="content-vars" hidden></div>
-              <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
+            <div class="textarea-shell">
+              <textarea class="form-textarea" id="prompt-content" aria-label="${t('promptContentPlaceholder', 'Prompt')}" placeholder="${t('promptContentPlaceholder', 'Prompt')}">${safeContent}</textarea>
+              <div class="content-meta">
+                <div class="content-vars" id="content-vars" hidden></div>
+                <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
+              </div>
             </div>
           </div>
         </div>

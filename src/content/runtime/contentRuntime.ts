@@ -1334,11 +1334,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
           }
           deletedChatOpenTracker.recordOpenChatAttempt(conversationId);
           navigateToNativeConversation(conversationId, fallbackHref);
-        },
-        getFoldableCount: () => (responseFoldingEnabled ? getObservedResponseCount() : 0),
-        onSetAllResponsesFolded: (collapsed) => {
-          setAllResponsesFolded(collapsed);
-          conversationOutline?.refresh();
         }
       });
     });

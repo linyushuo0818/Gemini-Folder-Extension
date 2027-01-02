@@ -16,12 +16,11 @@ import type { ChatRef, Project, RuntimeState } from '../../shared/types';
 import { t } from '../../shared/i18n';
 
 const QUICK_SEARCH_HOST_ID = 'gp-quick-search-root';
-const SEARCH_INPUT_HEIGHT = 40;
+const FLOATING_SEARCH_HEIGHT = 34;
 
 export type QuickSearchEntry =
   | { kind: 'project'; project: Project; chatCount: number; score: number }
-  | { kind: 'chat'; chat: ChatRef; project: Project | null; score: number }
-  | { kind: 'action'; id: 'fold-all' | 'expand-all'; label: string; subtitle: string; score: number };
+  | { kind: 'chat'; chat: ChatRef; project: Project | null; score: number };
 
 export interface QuickSearchCallbacks {
   getState: () => Readonly<RuntimeState>;
@@ -30,8 +29,6 @@ export interface QuickSearchCallbacks {
   onSelectProject: (projectId: string) => void;
   onNewChatInProject: (projectId: string) => void;
   onOpenChat: (conversationId: string, projectId: string | null, fallbackHref: string) => void;
-  getFoldableCount?: () => number;
-  onSetAllResponsesFolded?: (collapsed: boolean) => void;
 }
 
 export interface QuickSearchPalette {
@@ -56,8 +53,7 @@ function scoreMatch(haystack: string, query: string): number {
 
 export function buildQuickSearchEntries(
   state: Readonly<RuntimeState>,
-  rawQuery: string,
-  foldableCount = 0
+  rawQuery: string
 ): QuickSearchEntry[] {
   const query = rawQuery.trim().toLowerCase();
   const projects = sortedProjects(state.projects);
@@ -105,40 +101,22 @@ export function buildQuickSearchEntries(
     }
   }
   if (query) {
-    chatMatches.sort((a, b) => b.score - a.score || (b.kind === 'chat' && a.kind === 'chat' ? b.chat.updatedAt - a.chat.updatedAt : 0));
+    chatMatches.sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.kind === 'chat' && a.kind === 'chat' ? b.chat.updatedAt - a.chat.updatedAt : 0)
+    );
   }
 
-  const actionMatches: QuickSearchEntry[] = [];
-  if (foldableCount > 0) {
-    const foldLabel = t('quickSearchFoldAll', 'Collapse all responses');
-    const expandLabel = t('quickSearchExpandAll', 'Expand all responses');
-    const foldSub = t('quickSearchFoldAllDesc', 'Fold every long response in this chat');
-    const expandSub = t('quickSearchExpandAllDesc', 'Expand every folded response in this chat');
-    const foldScore = query ? Math.max(scoreMatch(foldLabel, query), scoreMatch('collapse fold all', query)) : 0;
-    const expandScore = query ? Math.max(scoreMatch(expandLabel, query), scoreMatch('expand unfold all', query)) : 0;
-    if (foldScore > 0) {
-      actionMatches.push({ kind: 'action', id: 'fold-all', label: foldLabel, subtitle: foldSub, score: foldScore });
-    }
-    if (expandScore > 0) {
-      actionMatches.push({ kind: 'action', id: 'expand-all', label: expandLabel, subtitle: expandSub, score: expandScore });
-    }
-  }
-
-  const maxProjects = query ? 8 : 6;
-  const maxChats = query ? 24 : 12;
-  return [
-    ...projectMatches.slice(0, maxProjects),
-    ...chatMatches.slice(0, maxChats),
-    ...actionMatches
-  ];
+  const maxProjects = query ? 8 : 5;
+  const maxChats = query ? 20 : 10;
+  return [...projectMatches.slice(0, maxProjects), ...chatMatches.slice(0, maxChats)];
 }
 
 const ICONS = {
-  search: renderUiIcon('search', 18),
+  search: renderUiIcon('search', 17),
   newChat: renderUiIcon('squarePen', 15),
-  pinFilled: renderUiIcon('pinFilled', 12),
-  chevronUp: renderUiIcon('chevronUp', 16),
-  chevronDown: renderUiIcon('chevronDown', 16)
+  pinFilled: renderUiIcon('pinFilled', 12)
 };
 
 export function createQuickSearchPalette(
@@ -168,6 +146,7 @@ export function createQuickSearchPalette(
   let selectedIndex = 0;
   let returnFocusTarget: HTMLElement | null = null;
   let searchGlass: GlassLayerHandle | null = null;
+  let repaintFrame = 0;
 
   shadow.innerHTML = `
     <style>
@@ -179,68 +158,72 @@ export function createQuickSearchPalette(
       button { cursor: pointer; }
       .qs-backdrop {
         position: fixed; inset: 0; display: none; align-items: flex-start; justify-content: center;
-        padding: min(14vh, 112px) 16px 24px;
+        padding: min(14vh, 108px) 16px 24px;
         background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur);
         pointer-events: auto;
       }
       .qs-card {
-        width: min(520px, 100%); max-height: min(520px, calc(100dvh - 140px));
+        width: min(440px, 100%); max-height: min(420px, calc(100dvh - 140px));
         display: flex; flex-direction: column; overflow: hidden; position: relative;
         background: var(--gp-surface); color: var(--gp-fg);
-        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: round;
+        border: .5px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow);
       }
       .qs-header {
-        position: relative; z-index: 2; padding: 12px 12px 8px;
+        position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+        padding: 10px 10px 0; pointer-events: none;
       }
       .qs-search-box {
-        position: relative; display: flex; align-items: center; height: ${SEARCH_INPUT_HEIGHT}px;
-        border-radius: var(--gp-radius-pill); corner-shape: round;
+        position: relative; display: flex; align-items: center; height: ${FLOATING_SEARCH_HEIGHT}px;
+        border-radius: var(--gp-radius-pill); corner-shape: round; pointer-events: auto;
         background: var(--gp-surface-sunken);
         box-shadow: inset 0 1px 0 light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .16)), 0 0 0 1px var(--gp-control-border), 0 1px 3px rgb(0 0 0 / .05);
       }
       .qs-search-icon {
-        position: absolute; left: 13px; display: flex; color: var(--gp-fg-secondary); pointer-events: none;
+        position: absolute; left: 11px; display: flex; color: var(--gp-fg-secondary); pointer-events: none;
       }
       .qs-input {
-        width: 100%; height: 100%; border: 0; background: transparent; padding: 0 58px 0 40px;
-        font-size: 14.5px; color: var(--gp-fg); border-radius: inherit;
+        width: 100%; height: 100%; border: 0; background: transparent; padding: 0 14px 0 36px;
+        font-size: 14px; color: var(--gp-fg); border-radius: inherit;
       }
       .qs-input:focus { outline: none; }
       .qs-input::placeholder { color: var(--gp-fg-tertiary); }
-      .qs-kbd {
-        position: absolute; right: 12px; padding: 2px 7px; border-radius: 7px;
-        border: .5px solid var(--gp-control-border); background: var(--gp-surface);
-        color: var(--gp-fg-tertiary); font-size: 11px; font-weight: 500; pointer-events: none;
-      }
       .qs-list {
         flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-        padding: 4px 10px 10px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent;
+        padding: 52px var(--gp-library-inset) var(--gp-library-inset);
+        border-radius: inherit; corner-shape: inherit;
+        scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent;
       }
+      .qs-list[data-gp-fade-top] { mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px); -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px); }
+      .qs-list[data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent 100%); }
+      .qs-list[data-gp-fade-top][data-gp-fade-bottom] { mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px, black calc(100% - 18px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 48px, black calc(100% - 18px), transparent 100%); }
       .qs-group-label {
-        padding: 8px 10px 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em;
+        padding: 6px 12px 3px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
         color: var(--gp-fg-tertiary);
       }
+      .qs-group-label:first-child { padding-top: 2px; }
       .qs-row {
-        display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px;
-        padding: 6px 10px; border: 0; border-radius: var(--gp-radius-library-item); corner-shape: round;
-        background: transparent; text-align: left; transition: background var(--gp-transition);
+        display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px;
+        padding: 6px 10px 6px 12px; border: 0; border-radius: var(--gp-radius-library-item); corner-shape: round;
+        background: transparent; text-align: left; cursor: pointer;
+        transition: background var(--gp-transition);
       }
+      .qs-row:not(:last-child) { margin-bottom: 1px; }
       .qs-row:hover, .qs-row.selected { background: var(--gp-bg-active); }
       .qs-row-icon {
-        width: 22px; height: 22px; flex: 0 0 22px; display: grid; place-items: center; color: var(--gp-fg-secondary);
+        width: 20px; height: 20px; flex: 0 0 20px; display: grid; place-items: center; color: var(--gp-fg-secondary);
       }
-      .qs-row-icon svg { width: 18px; height: 18px; display: block; }
+      .qs-row-icon svg { width: 17px; height: 17px; display: block; }
       .qs-chat-dot {
-        width: 7px; height: 7px; border-radius: 50%; background: var(--qs-dot-color, var(--gp-fg-tertiary));
+        width: 6px; height: 6px; border-radius: 50%; background: var(--qs-dot-color, var(--gp-fg-tertiary));
       }
       .qs-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
       .qs-row-title {
-        font-size: 13.5px; font-weight: 500; color: var(--gp-fg);
+        font-size: 13.5px; font-weight: 500; line-height: 18px; color: var(--gp-fg);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
       .qs-row-sub {
-        font-size: 12px; color: var(--gp-fg-tertiary);
+        font-size: 12px; line-height: 16px; color: var(--gp-fg-tertiary);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
       .qs-row-meta {
@@ -254,14 +237,9 @@ export function createQuickSearchPalette(
       .qs-row:hover .qs-new-chat-btn, .qs-row.selected .qs-new-chat-btn, .qs-new-chat-btn:focus-visible { opacity: 1; }
       .qs-new-chat-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
       .qs-empty {
-        padding: 28px 16px; text-align: center; font-size: 13.5px; color: var(--gp-fg-tertiary);
+        min-height: 96px; display: grid; place-content: center; padding: 16px;
+        text-align: center; font-size: 13.5px; color: var(--gp-fg-tertiary);
       }
-      .qs-footer {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        padding: 8px 14px 10px; border-top: .5px solid var(--gp-border);
-        font-size: 11.5px; color: var(--gp-fg-tertiary);
-      }
-      .qs-hints { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
       @media (prefers-reduced-motion: reduce) { .qs-row, .qs-new-chat-btn { transition: none; } }
     </style>
     <div class="qs-backdrop" id="qs-backdrop">
@@ -270,17 +248,9 @@ export function createQuickSearchPalette(
           <div class="qs-search-box" id="qs-search-box">
             <span class="qs-search-icon" aria-hidden="true">${ICONS.search}</span>
             <input class="qs-input" id="qs-input" type="text" placeholder="${t('quickSearchPlaceholder', 'Search projects & chats...')}" aria-label="${t('quickSearchPlaceholder', 'Search projects & chats...')}" />
-            <span class="qs-kbd" aria-hidden="true">Esc</span>
           </div>
         </div>
         <div class="qs-list" id="qs-list" role="listbox"></div>
-        <div class="qs-footer">
-          <div class="qs-hints">
-            <span>↑↓ ${t('quickSearchHintNavigate', 'Navigate')}</span>
-            <span>↵ ${t('quickSearchHintOpen', 'Open')}</span>
-            <span>⇧↵ ${t('quickSearchHintNewChat', 'New chat in project')}</span>
-          </div>
-        </div>
       </div>
     </div>
   `;
@@ -297,7 +267,24 @@ export function createQuickSearchPalette(
     searchGlass?.update({ theme });
   });
 
+  function syncListScrollFade() {
+    list.toggleAttribute('data-gp-fade-top', list.scrollTop > 2);
+    list.toggleAttribute('data-gp-fade-bottom', list.scrollHeight - list.scrollTop - list.clientHeight > 6);
+  }
+
+  function scheduleGlassRepaint() {
+    if (!searchGlass || repaintFrame) return;
+    repaintFrame = requestAnimationFrame(() => {
+      repaintFrame = 0;
+      if (openState && !disposed) searchGlass?.repaint();
+    });
+  }
+
   function unmountGlass() {
+    if (repaintFrame) {
+      cancelAnimationFrame(repaintFrame);
+      repaintFrame = 0;
+    }
     searchGlass?.destroy();
     searchGlass = null;
     clearDomSnapshotScratch();
@@ -311,7 +298,7 @@ export function createQuickSearchPalette(
       theme: currentTheme,
       tint: 0.72,
       blur: 2.0,
-      restHeight: SEARCH_INPUT_HEIGHT,
+      restHeight: FLOATING_SEARCH_HEIGHT,
       swell: false,
       pull: false,
       button: false,
@@ -326,14 +313,12 @@ export function createQuickSearchPalette(
     if (entry.kind === 'project') {
       if (shiftKey) callbacks.onNewChatInProject(entry.project.id);
       else callbacks.onSelectProject(entry.project.id);
-    } else if (entry.kind === 'chat') {
+    } else {
       callbacks.onOpenChat(
         entry.chat.conversationId,
         entry.chat.projectId ?? null,
         entry.chat.lastUrl || `/app/${entry.chat.conversationId}`
       );
-    } else {
-      callbacks.onSetAllResponsesFolded?.(entry.id === 'fold-all');
     }
   }
 
@@ -349,8 +334,7 @@ export function createQuickSearchPalette(
 
   function renderList() {
     const state = callbacks.getState();
-    const foldableCount = callbacks.getFoldableCount?.() ?? 0;
-    entries = buildQuickSearchEntries(state, query, foldableCount);
+    entries = buildQuickSearchEntries(state, query);
     selectedIndex = entries.length > 0 ? Math.min(selectedIndex, entries.length - 1) : 0;
     list.replaceChildren();
 
@@ -361,6 +345,7 @@ export function createQuickSearchPalette(
         ? t('quickSearchEmptyQuery', 'No matching projects or chats')
         : t('quickSearchEmptyDefault', 'Create a project to organize and jump to chats');
       list.appendChild(empty);
+      syncListScrollFade();
       return;
     }
 
@@ -372,9 +357,7 @@ export function createQuickSearchPalette(
         label.className = 'qs-group-label';
         label.textContent = entry.kind === 'project'
           ? t('quickSearchGroupProjects', 'Projects')
-          : entry.kind === 'chat'
-            ? t('quickSearchGroupChats', 'Chats')
-            : t('quickSearchGroupActions', 'Actions');
+          : t('quickSearchGroupChats', 'Chats');
         list.appendChild(label);
       }
 
@@ -424,7 +407,7 @@ export function createQuickSearchPalette(
           activateEntry(entry, true);
         });
         meta.appendChild(newChatBtn);
-      } else if (entry.kind === 'chat') {
+      } else {
         const dot = doc.createElement('span');
         dot.className = 'qs-chat-dot';
         const dotColor = entry.project
@@ -441,13 +424,6 @@ export function createQuickSearchPalette(
           sub.textContent = entry.project.name;
           body.appendChild(sub);
         }
-      } else {
-        iconWrap.innerHTML = entry.id === 'fold-all' ? ICONS.chevronUp : ICONS.chevronDown;
-        title.textContent = entry.label;
-        const sub = doc.createElement('div');
-        sub.className = 'qs-row-sub';
-        sub.textContent = entry.subtitle;
-        body.appendChild(sub);
       }
 
       row.appendChild(iconWrap);
@@ -463,6 +439,7 @@ export function createQuickSearchPalette(
       });
       list.appendChild(row);
     });
+    syncListScrollFade();
   }
 
   function open() {
@@ -507,8 +484,13 @@ export function createQuickSearchPalette(
     query = input.value;
     selectedIndex = 0;
     renderList();
-    searchGlass?.repaint();
+    scheduleGlassRepaint();
   }, { signal });
+
+  list.addEventListener('scroll', () => {
+    syncListScrollFade();
+    scheduleGlassRepaint();
+  }, { passive: true, signal });
 
   backdrop.addEventListener('click', (event) => {
     if (event.target === backdrop) close(true);
@@ -516,7 +498,13 @@ export function createQuickSearchPalette(
 
   doc.addEventListener('keydown', (event) => {
     if (disposed || event.isComposing || event.keyCode === 229) return;
-    const isShortcut = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k';
+    // 使用 Alt+K，不劫持 Gemini 原生 Cmd/Ctrl+K 全局搜索，与 Alt+/ 提示词库快捷键体系保持一致。
+    const isShortcut =
+      event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      (event.code === 'KeyK' || event.key.toLowerCase() === 'k');
     if (isShortcut) {
       if (openState) {
         event.preventDefault();
@@ -540,7 +528,7 @@ export function createQuickSearchPalette(
         input.value = '';
         selectedIndex = 0;
         renderList();
-        searchGlass?.repaint();
+        scheduleGlassRepaint();
       } else {
         close(true);
       }
@@ -577,7 +565,6 @@ export function createQuickSearchPalette(
     } else if (event.key === 'Enter') {
       const composedTarget = typeof event.composedPath === 'function' ? event.composedPath()[0] : event.target;
       if (composedTarget instanceof HTMLElement && composedTarget.closest('button')) {
-        // 焦点位于行内按钮（如“在项目中新建对话”）时放行原生点击，避免误触发整行激活。
         return;
       }
       event.preventDefault();

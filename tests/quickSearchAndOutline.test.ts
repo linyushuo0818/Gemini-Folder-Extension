@@ -62,24 +62,21 @@ function makeState(): RuntimeState {
   };
 }
 
-test('buildQuickSearchEntries ranks matching projects, project chats, and fold actions without leaking unassigned chats', () => {
+test('buildQuickSearchEntries ranks matching projects and project chats without leaking unassigned chats', () => {
   const state = makeState();
 
-  const defaultEntries = buildQuickSearchEntries(state, '', 2);
+  const defaultEntries = buildQuickSearchEntries(state, '');
   assert.equal(defaultEntries.filter((e) => e.kind === 'project').length, 2);
   assert.equal(defaultEntries.filter((e) => e.kind === 'chat').length, 2);
   assert.equal(defaultEntries.some((e) => e.kind === 'chat' && e.chat.conversationId === 'c3'), false);
 
-  const webglEntries = buildQuickSearchEntries(state, 'webgl', 2);
+  const webglEntries = buildQuickSearchEntries(state, 'webgl');
   assert.equal(webglEntries.length, 1);
   assert.equal(webglEntries[0].kind, 'chat');
   assert.equal(webglEntries[0].kind === 'chat' && webglEntries[0].chat.conversationId, 'c1');
-
-  const foldEntries = buildQuickSearchEntries(state, 'collapse', 3);
-  assert.ok(foldEntries.some((e) => e.kind === 'action' && e.id === 'fold-all'));
 });
 
-test('QuickSearchPalette opens on Cmd/Ctrl+K, filters projects/chats, navigates with arrows, and invokes callbacks', () => {
+test('QuickSearchPalette opens on Alt+K (leaving Cmd/Ctrl+K to Gemini), filters projects/chats, and invokes callbacks', () => {
   const dom = createDomFixture({ lang: 'en', reducedMotion: true });
   const state = makeState();
   const openedChats: string[] = [];
@@ -96,8 +93,12 @@ test('QuickSearchPalette opens on Cmd/Ctrl+K, filters projects/chats, navigates 
   });
   cleanups.push(() => palette.dispose());
 
-  // Cmd+K opens palette
+  // Cmd+K must NOT hijack Gemini native search
   dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+  assert.equal(palette.isOpen(), false);
+
+  // Alt+K opens palette
+  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'k', altKey: true, bubbles: true, cancelable: true }));
   assert.equal(palette.isOpen(), true);
 
   const host = dom.document.getElementById('gp-quick-search-root')!;

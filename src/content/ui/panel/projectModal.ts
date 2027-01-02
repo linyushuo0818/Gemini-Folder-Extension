@@ -204,7 +204,7 @@ export function createProjectModal(
     confirmGlass = mountGlassLayer(confirmButton, {
       surface: 'liquid',
       blur: 1.6,
-      restHeight: 40,
+      restHeight: 36,
       backdropStatic: true,
       backdropRoot: () => dialog,
       ...getConfirmGlassPatch(disabled)
@@ -214,7 +214,7 @@ export function createProjectModal(
       theme: currentTheme,
       tint: 0.72,
       blur: 2.0,
-      restHeight: 40,
+      restHeight: 36,
       swell: true,
       pull: true,
       button: true,

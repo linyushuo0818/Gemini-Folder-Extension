@@ -104,7 +104,7 @@ export const OVERLAY_STYLES_CSS = `
     --gp-icon-columns: 10;
     --gp-action-width: 124px;
     --gp-action-height: var(--gp-project-action-height);
-    --gp-panel-inset: 16px;
+    --gp-panel-inset: 14px;
     background: var(--gp-surface);
     box-sizing: border-box;
     width: 600px;
@@ -113,7 +113,7 @@ export const OVERLAY_STYLES_CSS = `
     box-shadow: var(--gp-shadow);
     border: .5px solid var(--gp-border);
     border-radius: var(--gp-radius-project-modal);
-    corner-shape: round;
+    corner-shape: var(--gp-corner-shape);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -192,11 +192,11 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     gap: 10px;
     width: 100%;
-    height: 40px;
+    height: 36px;
     border: 1px solid var(--gp-control-border);
     border-radius: var(--gp-radius-pill);
     corner-shape: round;
-    padding: 0 18px 0 8px;
+    padding: 0 16px 0 6px;
     position: relative;
     background: var(--gp-surface-sunken);
     box-shadow: inset 0 1px 0 var(--gp-glass-rim);
@@ -371,7 +371,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: 10px var(--gp-project-footer-inset) var(--gp-project-footer-inset);
+    padding: 6px var(--gp-project-footer-inset) var(--gp-project-footer-inset);
     background: var(--gp-surface);
   }
   .gp-project-actions { justify-content: space-between; }

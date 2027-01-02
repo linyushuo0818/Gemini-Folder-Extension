@@ -643,7 +643,7 @@ export class PromptPicker {
         --glass-edge: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .18));
         --gp-shadow-menu: 0 14px 36px light-dark(rgb(0 0 0 / .12), rgb(0 0 0 / .48)), 0 2px 8px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .24));
         background: var(--gp-surface); color: var(--gp-fg);
-        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: round;
+        border: 1px solid var(--gp-border); border-radius: var(--gp-radius-library); corner-shape: var(--gp-corner-shape);
         box-shadow: var(--gp-shadow-menu);
         font-family: var(--gp-font-sans); font-size: 14px;
         --gp-motion-open: 150ms;
@@ -730,23 +730,25 @@ export class PromptPicker {
       .var-btn-insert:hover { opacity: .9; }
       .modal-footer { flex-shrink: 0; background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
-      .modal { --gp-panel-inset: 16px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
+      .modal { --gp-panel-inset: 14px; width: min(540px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: var(--gp-corner-shape); box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
       .modal-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 20px 0; }
-      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 10px; display: flex; flex-direction: column; gap: 14px; }
+      .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px var(--gp-panel-inset) 12px; display: flex; flex-direction: column; gap: 12px; }
       .modal-body > * { flex-shrink: 0; }
       .form-group { display: flex; flex-direction: column; gap: 8px; }
-      .form-input, .form-textarea { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
-      .form-input { height: 40px; padding: 0 18px; border-radius: var(--gp-radius-pill); corner-shape: round; }
-      .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
+      .form-input, .textarea-shell { width: 100%; border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 14px; line-height: 19.6px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
+      .form-input { height: 36px; padding: 0 16px; border-radius: var(--gp-radius-pill); corner-shape: round; }
+      .form-input:focus, .textarea-shell:focus-within { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
-      .form-textarea { display: block; height: clamp(132px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: round; }
-      .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 4px; min-height: 20px; }
+      .textarea-shell { display: flex; flex-direction: column; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); overflow: hidden; }
+      .form-textarea { display: block; width: 100%; height: clamp(132px, 28vh, 240px); border: 0; background: transparent; color: inherit; font: inherit; resize: none; padding: 13px 16px 6px; }
+      .form-textarea:focus { outline: none; }
+      .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 14px 9px; min-height: 24px; pointer-events: none; }
       .content-vars { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
       .content-vars[hidden] { display: none; }
-      .content-var-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
-      .content-var-more { font-size: 11.5px; color: var(--gp-fg-tertiary); }
-      .textarea-token { margin-left: auto; color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-      .modal-footer { padding: 8px var(--gp-prompt-footer-inset) var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .content-var-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--gp-fg-secondary); background: var(--gp-surface); padding: 1px 6px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
+      .content-var-more { font-size: 11px; color: var(--gp-fg-tertiary); }
+      .textarea-token { margin-left: auto; color: var(--gp-fg-tertiary); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .modal-footer { padding: 2px var(--gp-prompt-footer-inset) var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
       .modal-footer .btn { white-space: nowrap; }
