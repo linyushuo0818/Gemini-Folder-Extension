@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import { isProjectIconStyle } from '../../../shared/storage';
 import {
   DEFAULT_PROJECT_ICON_STYLE,
@@ -63,7 +64,7 @@ export function createProjectModal(
   backdrop.innerHTML = `
     <div class="gp-modal" data-gp-motion-surface role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="gp-project-dialog-title">
       <div class="gp-modal-header">
-        <h2 id="gp-project-dialog-title" data-gp-modal-title>Create Project</h2>
+        <h2 id="gp-project-dialog-title" data-gp-modal-title>${t('createProjectTitle', 'Create Project')}</h2>
       </div>
       <div class="gp-modal-body">
       ${renderProjectNameInputWithIcon()}
@@ -113,7 +114,7 @@ export function createProjectModal(
       </div>
       </div>
       <div class="gp-modal-actions gp-project-actions">
-        <button class="gp-tool-button" type="button" data-gp-action="cancel" data-gp-press>Cancel</button>
+        <button class="gp-tool-button" type="button" data-gp-action="cancel" data-gp-press>${t('actionCancel', 'Cancel')}</button>
         <button class="gp-primary" type="button" data-gp-action="confirm" data-gp-press disabled>
           ${renderUiIcon('check', 22)}
         </button>
@@ -295,7 +296,9 @@ export function createProjectModal(
   }
 
   function formatStyleLabel(style: ProjectIconStyle): string {
-    return style[0].toUpperCase() + style.slice(1);
+    if (style === 'outline') return t('iconStyleOutline', 'Outline');
+    if (style === 'solid') return t('iconStyleSolid', 'Solid');
+    return t('iconStyleDuotone', 'Duotone');
   }
 
   function updateIconButton() {
@@ -355,7 +358,7 @@ export function createProjectModal(
     const color = resolveProjectIconColor(selectedColor);
     backdrop.style.setProperty('--gp-grid-icon-color', color ?? '');
     const selection = selectedColor.toLowerCase();
-    const label = selectedColor === MULTICOLOR ? 'Multicolor'
+    const label = selectedColor === MULTICOLOR ? t('colorMulticolor', 'Multicolor')
       : COLOR_OPTIONS.find(option => option.color.toLowerCase() === selection)?.label ?? selectedColor;
     colorName.textContent = label;
     colorPicker.setAttribute('aria-label', `Project color: ${label}`);
@@ -386,7 +389,7 @@ export function createProjectModal(
         disabledBeforeSave.set(control, control.disabled);
         control.disabled = true;
       });
-      setConfirmLabel('Saving…');
+      setConfirmLabel(t('actionSaving', 'Saving…'));
       dialog.focus({ preventScroll: true });
     } else {
       disabledBeforeSave.forEach((disabled, control) => {
@@ -431,10 +434,10 @@ export function createProjectModal(
     iconStyle = DEFAULT_PROJECT_ICON_STYLE;
     selectedColor = MULTICOLOR;
     openDialog({
-      title: 'Create Project',
-      confirmLabel: 'Done',
+      title: t('createProjectTitle', 'Create Project'),
+      confirmLabel: t('actionDone', 'Done'),
       name: '',
-      placeholder: 'Create'
+      placeholder: t('projectCreatePlaceholder', 'Create')
     });
   }
 
@@ -448,10 +451,10 @@ export function createProjectModal(
     iconStyle = project.iconStyle;
     selectedColor = project.useIconPalette ? MULTICOLOR : project.color ?? ADAPTIVE_PROJECT_COLOR;
     openDialog({
-      title: 'Edit Project',
-      confirmLabel: 'Save',
+      title: t('editProjectTitle', 'Edit Project'),
+      confirmLabel: t('actionSave', 'Save'),
       name: project.name,
-      placeholder: 'Name'
+      placeholder: t('projectNamePlaceholder', 'Name')
     });
   }
 
@@ -495,7 +498,7 @@ export function createProjectModal(
     } catch (error) {
       console.error('[Gemini Projects] Could not save project', error);
       setSaving(false);
-      setError('Could not save this project. Your changes are still here. Please try again.');
+      setError(t('projectSaveError', 'Could not save this project. Your changes are still here. Please try again.'));
       input.focus();
       return;
     }

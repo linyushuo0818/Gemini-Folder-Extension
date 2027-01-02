@@ -30,5 +30,353 @@
   "reviewPromptCloseAria": {
     "message": "Fechar",
     "description": "Accessible label for closing the rating prompt."
+  },
+  "accountConfirming": {
+    "message": "Confirmando sua conta do Google..."
+  },
+  "accountUnavailable": {
+    "message": "Não foi possível confirmar sua conta do Google."
+  },
+  "actionBack": {
+    "message": "Voltar"
+  },
+  "actionBackup": {
+    "message": "Backup"
+  },
+  "actionCancel": {
+    "message": "Cancelar"
+  },
+  "actionClose": {
+    "message": "Fechar"
+  },
+  "actionConfirm": {
+    "message": "Confirmar"
+  },
+  "actionConfirmDelete": {
+    "message": "Confirmar exclusão"
+  },
+  "actionDelete": {
+    "message": "Excluir"
+  },
+  "actionDone": {
+    "message": "Concluir"
+  },
+  "actionEdit": {
+    "message": "Editar"
+  },
+  "actionInsert": {
+    "message": "Inserir"
+  },
+  "actionPin": {
+    "message": "Fixar"
+  },
+  "actionReloadGemini": {
+    "message": "Recarregar Gemini"
+  },
+  "actionRename": {
+    "message": "Renomear"
+  },
+  "actionRestore": {
+    "message": "Restaurar"
+  },
+  "actionSave": {
+    "message": "Salvar"
+  },
+  "actionSaving": {
+    "message": "Salvando…"
+  },
+  "actionShare": {
+    "message": "Compartilhar"
+  },
+  "actionTryAgain": {
+    "message": "Tentar novamente"
+  },
+  "actionUndo": {
+    "message": "Desfazer"
+  },
+  "actionUnpin": {
+    "message": "Desafixar"
+  },
+  "chatMenuAria": {
+    "message": "Menu da conversa"
+  },
+  "colorMulticolor": {
+    "message": "Multicolorido"
+  },
+  "createProjectTitle": {
+    "message": "Criar projeto"
+  },
+  "editProjectTitle": {
+    "message": "Editar projeto"
+  },
+  "editPromptTitle": {
+    "message": "Editar prompt"
+  },
+  "iconStyleDuotone": {
+    "message": "Duotone"
+  },
+  "iconStyleOutline": {
+    "message": "Contorno"
+  },
+  "iconStyleSolid": {
+    "message": "Sólido"
+  },
+  "legacyDriveBody": {
+    "message": "Foram encontrados dados anteriores de sincronização do Google Drive para $1. Escolha se deseja copiá-los para esta conta antes de conectar."
+  },
+  "legacyDriveCopy": {
+    "message": "Copiar dados anteriores e conectar"
+  },
+  "legacyDriveError": {
+    "message": "Não foi possível concluir a migração do Google Drive. Tente novamente."
+  },
+  "legacyDriveSkip": {
+    "message": "Conectar sem copiar"
+  },
+  "legacyDriveTitle": {
+    "message": "Copiar dados anteriores do Drive?"
+  },
+  "moveToProject": {
+    "message": "Mover para projeto"
+  },
+  "newChatInProject": {
+    "message": "Nova conversa no projeto"
+  },
+  "newProject": {
+    "message": "Novo projeto"
+  },
+  "newPromptTitle": {
+    "message": "Novo prompt"
+  },
+  "noChatsYet": {
+    "message": "Nenhuma conversa ainda"
+  },
+  "outlineFoldedBadge": {
+    "message": "Recolhida"
+  },
+  "outlineTitle": {
+    "message": "Sumário"
+  },
+  "outlineToggleAria": {
+    "message": "Sumário da conversa"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "Cancelar nova conversa no projeto"
+  },
+  "pendingNewChatPrefix": {
+    "message": "Nova conversa em"
+  },
+  "prefIconMotion": {
+    "message": "Animação de ícones"
+  },
+  "prefResponseFolding": {
+    "message": "Recolher respostas"
+  },
+  "projectActionsAria": {
+    "message": "Ações do projeto"
+  },
+  "projectCreatePlaceholder": {
+    "message": "Criar"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "As conversas permanecem no Gemini"
+  },
+  "projectMenuAria": {
+    "message": "Menu do projeto"
+  },
+  "projectNamePlaceholder": {
+    "message": "Nome"
+  },
+  "projectSaveError": {
+    "message": "Não foi possível salvar este projeto. Suas alterações continuam aqui. Tente novamente."
+  },
+  "projectsHeading": {
+    "message": "Projetos"
+  },
+  "projectsOptionsAria": {
+    "message": "Opções de projetos"
+  },
+  "projectsUnreadAria": {
+    "message": "Projetos (Não lidos)"
+  },
+  "promptBackToList": {
+    "message": "Voltar aos prompts"
+  },
+  "promptContentPlaceholder": {
+    "message": "Prompt"
+  },
+  "promptDeleteError": {
+    "message": "Não foi possível excluir este prompt. Tente novamente."
+  },
+  "promptEmptyLibrary": {
+    "message": "Sua biblioteca está vazia. Adicione seu primeiro prompt."
+  },
+  "promptFillVarsAria": {
+    "message": "Preencher variáveis do prompt"
+  },
+  "promptInsertAria": {
+    "message": "Inserir prompt"
+  },
+  "promptInsertRaw": {
+    "message": "Inserir original"
+  },
+  "promptLibraryTitle": {
+    "message": "Biblioteca de Prompts"
+  },
+  "promptLoadError": {
+    "message": "Não foi possível carregar os prompts. Reabra para tentar novamente."
+  },
+  "promptLoading": {
+    "message": "Carregando prompts..."
+  },
+  "promptNamePlaceholder": {
+    "message": "Nome"
+  },
+  "promptNoMatch": {
+    "message": "Nenhum prompt correspondente"
+  },
+  "promptRequiredFields": {
+    "message": "Preencha o Nome e o conteúdo do Prompt."
+  },
+  "promptSaveError": {
+    "message": "Não foi possível salvar este prompt. Seu rascunho continua aqui; tente novamente."
+  },
+  "promptSearchAria": {
+    "message": "Pesquisar prompts"
+  },
+  "promptSearchPlaceholder": {
+    "message": "Pesquisar"
+  },
+  "promptsListAria": {
+    "message": "Prompts"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "Alterações não salvas — clique fora novamente para descartar."
+  },
+  "promptUnsavedButton": {
+    "message": "Alterações não salvas — clique novamente para descartar."
+  },
+  "promptUnsavedEsc": {
+    "message": "Alterações não salvas — pressione Esc novamente para descartar."
+  },
+  "quickSearchAria": {
+    "message": "Busca rápida de projetos e conversas"
+  },
+  "quickSearchEmptyDefault": {
+    "message": "Crie um projeto para organizar e acessar conversas rapidamente"
+  },
+  "quickSearchEmptyQuery": {
+    "message": "Nenhum projeto ou conversa correspondente"
+  },
+  "quickSearchExpandAll": {
+    "message": "Expandir todas as respostas"
+  },
+  "quickSearchExpandAllDesc": {
+    "message": "Expande todas as respostas recolhidas nesta conversa"
+  },
+  "quickSearchFoldAll": {
+    "message": "Recolher todas as respostas"
+  },
+  "quickSearchFoldAllDesc": {
+    "message": "Recolhe todas as respostas longas nesta conversa"
+  },
+  "quickSearchGroupActions": {
+    "message": "Ações"
+  },
+  "quickSearchGroupChats": {
+    "message": "Conversas"
+  },
+  "quickSearchGroupProjects": {
+    "message": "Projetos"
+  },
+  "quickSearchHintNavigate": {
+    "message": "Navegar"
+  },
+  "quickSearchHintNewChat": {
+    "message": "Nova conversa no projeto"
+  },
+  "quickSearchHintOpen": {
+    "message": "Abrir"
+  },
+  "quickSearchPlaceholder": {
+    "message": "Pesquisar projetos e conversas..."
+  },
+  "removeFromProjectNamed": {
+    "message": "Remover de $1"
+  },
+  "responseFoldCollapse": {
+    "message": "Recolher resposta"
+  },
+  "responseFoldExpand": {
+    "message": "Expandir resposta"
+  },
+  "syncConnect": {
+    "message": "Conectar"
+  },
+  "syncConnecting": {
+    "message": "Conectando…"
+  },
+  "syncDisconnect": {
+    "message": "Desconectar"
+  },
+  "syncErrorGeneric": {
+    "message": "Erro de sincronização do Google Drive"
+  },
+  "syncHelpAria": {
+    "message": "Sobre a sincronização do Google Drive"
+  },
+  "syncHelpDisabled": {
+    "message": "Sincronize entre navegadores (Chrome, Aside, Edge, Brave) usando uma pasta oculta exclusiva do app no Drive. Nunca acessa seus arquivos do Drive. Desativado por padrão."
+  },
+  "syncHelpEnabled": {
+    "message": "Sincronizando via pasta oculta exclusiva do app no Drive. Conecte em outros dispositivos também — sincroniza automaticamente a cada ~15s ou ao clicar em Sincronizar agora."
+  },
+  "syncNow": {
+    "message": "Sincronizar agora"
+  },
+  "syncReconnect": {
+    "message": "Reconectar"
+  },
+  "syncReconnecting": {
+    "message": "Reconectando…"
+  },
+  "syncSessionExpired": {
+    "message": "A sessão do Google Drive expirou. Clique para reconectar."
+  },
+  "syncStatusError": {
+    "message": "Erro"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "Reconexão necessária"
+  },
+  "syncStatusSynced": {
+    "message": "Sincronizado"
+  },
+  "syncStatusSyncing": {
+    "message": "Sincronizando…"
+  },
+  "syncStatusUnavailable": {
+    "message": "Indisponível"
+  },
+  "toastAddedToProject": {
+    "message": "Adicionado a $1"
+  },
+  "toastChatAlreadyMoved": {
+    "message": "A conversa já foi movida para outro lugar"
+  },
+  "toastMovedToProject": {
+    "message": "Movido para $1"
+  },
+  "toastMoveFailed": {
+    "message": "Não foi possível mover a conversa. Tente novamente."
+  },
+  "toastProjectDeleted": {
+    "message": "Projeto excluído — as conversas continuam no Gemini"
+  },
+  "toastRemovedFromProject": {
+    "message": "Removido do projeto"
+  },
+  "untitledChat": {
+    "message": "Conversa sem título"
   }
 }

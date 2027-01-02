@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import { type CloudSyncStatus, createDefaultSyncStatus } from '../../../shared/sync';
 import { moveMenuFocus } from '../../dom/menus';
 import { hideSurface, setSurfaceOrigin, showSurface } from '../motion';
@@ -6,20 +7,20 @@ import { renderUiIcon } from '../uiIcons';
 export function getSyncWarningTitle(status: CloudSyncStatus): string | null {
   if (!status.enabled) return null;
   if (status.state === 'auth_expired') {
-    return 'Google Drive session expired. Click to reconnect.';
+    return t('syncSessionExpired', 'Google Drive session expired. Click to reconnect.');
   }
   if (status.state === 'error') {
-    return status.lastError || 'Google Drive sync error';
+    return status.lastError || t('syncErrorGeneric', 'Google Drive sync error');
   }
   return null;
 }
 
 export function formatDriveStatusLabel(status: CloudSyncStatus): string {
-  if (!status.available || status.state === 'unavailable') return 'Unavailable';
-  if (status.state === 'syncing') return 'Syncing…';
-  if (status.state === 'auth_expired') return 'Reconnect needed';
-  if (status.state === 'error') return 'Error';
-  return 'Synced';
+  if (!status.available || status.state === 'unavailable') return t('syncStatusUnavailable', 'Unavailable');
+  if (status.state === 'syncing') return t('syncStatusSyncing', 'Syncing…');
+  if (status.state === 'auth_expired') return t('syncStatusReconnectNeeded', 'Reconnect needed');
+  if (status.state === 'error') return t('syncStatusError', 'Error');
+  return t('syncStatusSynced', 'Synced');
 }
 
 export function getSectionMenuBounds(anchor: Pick<DOMRect, 'top' | 'bottom'>, height: number, viewportHeight: number) {
@@ -51,7 +52,7 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
   const menu = document.createElement('div');
   menu.className = 'gp-menu gp-section-menu';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'Projects options');
+  menu.setAttribute('aria-label', t('projectsOptionsAria', 'Projects options'));
   menu.tabIndex = -1;
   layer.appendChild(menu);
 
@@ -66,8 +67,14 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
 
   function getSyncHelpText(): string {
     return status.enabled
-      ? 'Syncing via a hidden app-only Drive folder. Connect on other devices too — syncs automatically every ~15s, or anytime with Sync now.'
-      : 'Sync across browsers (Chrome, Aside, Edge, Brave) via a hidden app-only Drive folder. Never accesses your Drive files. Off by default.';
+      ? t(
+          'syncHelpEnabled',
+          'Syncing via a hidden app-only Drive folder. Connect on other devices too — syncs automatically every ~15s, or anytime with Sync now.'
+        )
+      : t(
+          'syncHelpDisabled',
+          'Sync across browsers (Chrome, Aside, Edge, Brave) via a hidden app-only Drive folder. Never accesses your Drive files. Off by default.'
+        );
   }
 
   function isOpen(): boolean {
@@ -94,7 +101,7 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     menu.innerHTML = `
       <div class="gp-section-menu-list">
         <div class="gp-sync-row-wrap">
-          <button type="button" class="gp-sync-help-btn" data-gp-section-action="toggle-sync-help" aria-label="About Google Drive sync" aria-expanded="false">
+          <button type="button" class="gp-sync-help-btn" data-gp-section-action="toggle-sync-help" aria-label="${t('syncHelpAria', 'About Google Drive sync')}" aria-expanded="false">
             ${renderUiIcon('helpCircle', 16)}
           </button>
         </div>
@@ -109,28 +116,28 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
         </button>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="disconnect-drive">
           ${renderUiIcon('logOut', 18)}
-          <span>Disconnect</span>
+          <span>${t('syncDisconnect', 'Disconnect')}</span>
         </button>
         <div class="gp-menu-divider" role="separator"></div>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="backup">
           ${renderUiIcon('download', 18)}
-          <span>Backup</span>
+          <span>${t('actionBackup', 'Backup')}</span>
         </button>
         <button type="button" role="menuitem" class="gp-menu-item" data-gp-section-action="restore">
           ${renderUiIcon('rotateCcw', 18)}
-          <span>Restore</span>
+          <span>${t('actionRestore', 'Restore')}</span>
         </button>
         <div class="gp-menu-divider" role="separator"></div>
         <button type="button" role="menuitemcheckbox" aria-checked="${iconMotionEnabled ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-icon-motion">
           ${renderUiIcon('sparkles', 18)}
-          <span class="gp-menu-toggle-label">Icon motion</span>
+          <span class="gp-menu-toggle-label">${t('prefIconMotion', 'Icon motion')}</span>
           <span class="gp-menu-switch${iconMotionEnabled ? ' checked' : ''}" aria-hidden="true">
             <span class="gp-menu-switch-knob"></span>
           </span>
         </button>
         <button type="button" role="menuitemcheckbox" aria-checked="${responseFoldingEnabled ? 'true' : 'false'}" class="gp-menu-item" data-gp-section-action="toggle-response-folding">
           ${renderUiIcon('chevronUp', 18)}
-          <span class="gp-menu-toggle-label">Response folding</span>
+          <span class="gp-menu-toggle-label">${t('prefResponseFolding', 'Response folding')}</span>
           <span class="gp-menu-switch${responseFoldingEnabled ? ' checked' : ''}" aria-hidden="true">
             <span class="gp-menu-switch-knob"></span>
           </span>
@@ -180,8 +187,10 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     dot.hidden = !status.enabled;
     dot.classList.toggle('warn', warning !== null);
     const meta = header.querySelector<HTMLElement>('.gp-sync-meta')!;
-    let label = status.enabled ? formatDriveStatusLabel(status) : status.available ? 'Connect' : 'Unavailable';
-    if (connectingDrive) label = status.enabled ? 'Reconnecting…' : 'Connecting…';
+    let label = status.enabled
+      ? formatDriveStatusLabel(status)
+      : status.available ? t('syncConnect', 'Connect') : t('syncStatusUnavailable', 'Unavailable');
+    if (connectingDrive) label = status.enabled ? t('syncReconnecting', 'Reconnecting…') : t('syncConnecting', 'Connecting…');
     if (meta.textContent !== label) meta.textContent = label;
     const help = menu.querySelector<HTMLElement>('.gp-sync-help-card')!;
     if (help.textContent !== getSyncHelpText()) help.textContent = getSyncHelpText();
@@ -192,8 +201,8 @@ export function createSectionMenu(layer: HTMLElement, signal: AbortSignal) {
     action.dataset.gpSectionAction = expired ? 'reconnect-drive' : 'sync-now';
     const text = action.querySelector('span')!;
     const actionLabel = expired
-      ? (connectingDrive ? 'Reconnecting…' : 'Reconnect')
-      : (status.state === 'syncing' ? 'Syncing…' : 'Sync now');
+      ? (connectingDrive ? t('syncReconnecting', 'Reconnecting…') : t('syncReconnect', 'Reconnect'))
+      : (status.state === 'syncing' ? t('syncStatusSyncing', 'Syncing…') : t('syncNow', 'Sync now'));
     if (text.textContent !== actionLabel) text.textContent = actionLabel;
     const disconnect = menu.querySelector<HTMLButtonElement>('[data-gp-section-action="disconnect-drive"]')!;
     disconnect.hidden = !status.enabled;

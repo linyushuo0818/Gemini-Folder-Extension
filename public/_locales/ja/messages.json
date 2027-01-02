@@ -30,5 +30,353 @@
   "reviewPromptCloseAria": {
     "message": "閉じる",
     "description": "Accessible label for closing the rating prompt."
+  },
+  "accountConfirming": {
+    "message": "Google アカウントを確認中..."
+  },
+  "accountUnavailable": {
+    "message": "Google アカウントを確認できませんでした。"
+  },
+  "actionBack": {
+    "message": "戻る"
+  },
+  "actionBackup": {
+    "message": "バックアップ"
+  },
+  "actionCancel": {
+    "message": "キャンセル"
+  },
+  "actionClose": {
+    "message": "閉じる"
+  },
+  "actionConfirm": {
+    "message": "確認"
+  },
+  "actionConfirmDelete": {
+    "message": "削除を確認"
+  },
+  "actionDelete": {
+    "message": "削除"
+  },
+  "actionDone": {
+    "message": "完了"
+  },
+  "actionEdit": {
+    "message": "編集"
+  },
+  "actionInsert": {
+    "message": "挿入"
+  },
+  "actionPin": {
+    "message": "ピン留め"
+  },
+  "actionReloadGemini": {
+    "message": "Gemini を再読み込み"
+  },
+  "actionRename": {
+    "message": "名前を変更"
+  },
+  "actionRestore": {
+    "message": "復元"
+  },
+  "actionSave": {
+    "message": "保存"
+  },
+  "actionSaving": {
+    "message": "保存中…"
+  },
+  "actionShare": {
+    "message": "共有"
+  },
+  "actionTryAgain": {
+    "message": "再試行"
+  },
+  "actionUndo": {
+    "message": "元に戻す"
+  },
+  "actionUnpin": {
+    "message": "ピン留めを外す"
+  },
+  "chatMenuAria": {
+    "message": "チャットメニュー"
+  },
+  "colorMulticolor": {
+    "message": "マルチカラー"
+  },
+  "createProjectTitle": {
+    "message": "プロジェクトを作成"
+  },
+  "editProjectTitle": {
+    "message": "プロジェクトを編集"
+  },
+  "editPromptTitle": {
+    "message": "プロンプトを編集"
+  },
+  "iconStyleDuotone": {
+    "message": "デュオトーン"
+  },
+  "iconStyleOutline": {
+    "message": "アウトライン"
+  },
+  "iconStyleSolid": {
+    "message": "塗りつぶし"
+  },
+  "legacyDriveBody": {
+    "message": "$1 に以前の Google Drive 同期データが見つかりました。接続前にこのアカウントへコピーするか選択してください。"
+  },
+  "legacyDriveCopy": {
+    "message": "以前のデータをコピーして接続"
+  },
+  "legacyDriveError": {
+    "message": "Google Drive の移行を完了できませんでした。もう一度お試しください。"
+  },
+  "legacyDriveSkip": {
+    "message": "コピーせずに接続"
+  },
+  "legacyDriveTitle": {
+    "message": "以前の Drive 同期データをコピーしますか？"
+  },
+  "moveToProject": {
+    "message": "プロジェクトに移動"
+  },
+  "newChatInProject": {
+    "message": "プロジェクト内で新しいチャット"
+  },
+  "newProject": {
+    "message": "新しいプロジェクト"
+  },
+  "newPromptTitle": {
+    "message": "新しいプロンプト"
+  },
+  "noChatsYet": {
+    "message": "チャットはまだありません"
+  },
+  "outlineFoldedBadge": {
+    "message": "折りたたみ済み"
+  },
+  "outlineTitle": {
+    "message": "目次"
+  },
+  "outlineToggleAria": {
+    "message": "会話の目次"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "プロジェクト内の新しいチャットをキャンセル"
+  },
+  "pendingNewChatPrefix": {
+    "message": "新規チャット:"
+  },
+  "prefIconMotion": {
+    "message": "アイコンモーション"
+  },
+  "prefResponseFolding": {
+    "message": "回答の折りたたみ"
+  },
+  "projectActionsAria": {
+    "message": "プロジェクト操作"
+  },
+  "projectCreatePlaceholder": {
+    "message": "作成"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "チャットは Gemini に残ります"
+  },
+  "projectMenuAria": {
+    "message": "プロジェクトメニュー"
+  },
+  "projectNamePlaceholder": {
+    "message": "名前"
+  },
+  "projectSaveError": {
+    "message": "このプロジェクトを保存できませんでした。変更内容はそのまま残っています。もう一度お試しください。"
+  },
+  "projectsHeading": {
+    "message": "プロジェクト"
+  },
+  "projectsOptionsAria": {
+    "message": "プロジェクトオプション"
+  },
+  "projectsUnreadAria": {
+    "message": "プロジェクト（未読あり）"
+  },
+  "promptBackToList": {
+    "message": "プロンプト一覧に戻る"
+  },
+  "promptContentPlaceholder": {
+    "message": "プロンプト"
+  },
+  "promptDeleteError": {
+    "message": "このプロンプトを削除できませんでした。もう一度お試しください。"
+  },
+  "promptEmptyLibrary": {
+    "message": "ライブラリは空です。最初のプロンプトを追加してください。"
+  },
+  "promptFillVarsAria": {
+    "message": "プロンプト変数を入力"
+  },
+  "promptInsertAria": {
+    "message": "プロンプトを挿入"
+  },
+  "promptInsertRaw": {
+    "message": "そのまま挿入"
+  },
+  "promptLibraryTitle": {
+    "message": "プロンプトライブラリ"
+  },
+  "promptLoadError": {
+    "message": "プロンプトを読み込めませんでした。開き直して再試行してください。"
+  },
+  "promptLoading": {
+    "message": "プロンプトを読み込み中..."
+  },
+  "promptNamePlaceholder": {
+    "message": "名前"
+  },
+  "promptNoMatch": {
+    "message": "一致するプロンプトがありません"
+  },
+  "promptRequiredFields": {
+    "message": "名前とプロンプト内容の両方を入力してください。"
+  },
+  "promptSaveError": {
+    "message": "このプロンプトを保存できませんでした。下書きはそのまま残っています。もう一度お試しください。"
+  },
+  "promptSearchAria": {
+    "message": "プロンプトを検索"
+  },
+  "promptSearchPlaceholder": {
+    "message": "検索"
+  },
+  "promptsListAria": {
+    "message": "プロンプト"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "未保存の変更があります — もう一度外側をクリックすると破棄されます。"
+  },
+  "promptUnsavedButton": {
+    "message": "未保存の変更があります — もう一度クリックすると破棄されます。"
+  },
+  "promptUnsavedEsc": {
+    "message": "未保存の変更があります — もう一度 Esc を押すと破棄されます。"
+  },
+  "quickSearchAria": {
+    "message": "プロジェクトとチャットをクイック検索"
+  },
+  "quickSearchEmptyDefault": {
+    "message": "プロジェクトを作成してチャットを整理・素早く移動"
+  },
+  "quickSearchEmptyQuery": {
+    "message": "一致するプロジェクトまたはチャットがありません"
+  },
+  "quickSearchExpandAll": {
+    "message": "すべての回答を展開"
+  },
+  "quickSearchExpandAllDesc": {
+    "message": "このチャットで折りたたまれたすべての回答を展開します"
+  },
+  "quickSearchFoldAll": {
+    "message": "すべての回答を折りたたむ"
+  },
+  "quickSearchFoldAllDesc": {
+    "message": "このチャット内の長い回答をすべて折りたたみます"
+  },
+  "quickSearchGroupActions": {
+    "message": "アクション"
+  },
+  "quickSearchGroupChats": {
+    "message": "チャット"
+  },
+  "quickSearchGroupProjects": {
+    "message": "プロジェクト"
+  },
+  "quickSearchHintNavigate": {
+    "message": "移動"
+  },
+  "quickSearchHintNewChat": {
+    "message": "プロジェクトで新規チャット"
+  },
+  "quickSearchHintOpen": {
+    "message": "開く"
+  },
+  "quickSearchPlaceholder": {
+    "message": "プロジェクトとチャットを検索..."
+  },
+  "removeFromProjectNamed": {
+    "message": "$1 から削除"
+  },
+  "responseFoldCollapse": {
+    "message": "回答を折りたたむ"
+  },
+  "responseFoldExpand": {
+    "message": "回答を展開"
+  },
+  "syncConnect": {
+    "message": "接続"
+  },
+  "syncConnecting": {
+    "message": "接続中…"
+  },
+  "syncDisconnect": {
+    "message": "接続を解除"
+  },
+  "syncErrorGeneric": {
+    "message": "Google Drive 同期エラー"
+  },
+  "syncHelpAria": {
+    "message": "Google Drive 同期について"
+  },
+  "syncHelpDisabled": {
+    "message": "非表示のアプリ専用 Drive フォルダでブラウザ間（Chrome、Aside、Edge、Brave）を同期します。通常の Drive ファイルにはアクセスしません。既定でオフです。"
+  },
+  "syncHelpEnabled": {
+    "message": "非表示のアプリ専用 Drive フォルダで同期中です。他のデバイスでも接続してください。約15秒ごとに自動同期されるほか、「今すぐ同期」で随時実行できます。"
+  },
+  "syncNow": {
+    "message": "今すぐ同期"
+  },
+  "syncReconnect": {
+    "message": "再接続"
+  },
+  "syncReconnecting": {
+    "message": "再接続中…"
+  },
+  "syncSessionExpired": {
+    "message": "Google Drive のセッションが期限切れです。クリックして再接続してください。"
+  },
+  "syncStatusError": {
+    "message": "エラー"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "再接続が必要"
+  },
+  "syncStatusSynced": {
+    "message": "同期済み"
+  },
+  "syncStatusSyncing": {
+    "message": "同期中…"
+  },
+  "syncStatusUnavailable": {
+    "message": "利用不可"
+  },
+  "toastAddedToProject": {
+    "message": "$1 に追加しました"
+  },
+  "toastChatAlreadyMoved": {
+    "message": "チャットはすでに別の場所へ移動されています"
+  },
+  "toastMovedToProject": {
+    "message": "$1 に移動しました"
+  },
+  "toastMoveFailed": {
+    "message": "チャットを移動できませんでした。もう一度お試しください。"
+  },
+  "toastProjectDeleted": {
+    "message": "プロジェクトを削除しました — チャットは Gemini に残ります"
+  },
+  "toastRemovedFromProject": {
+    "message": "プロジェクトから削除しました"
+  },
+  "untitledChat": {
+    "message": "無題のチャット"
   }
 }

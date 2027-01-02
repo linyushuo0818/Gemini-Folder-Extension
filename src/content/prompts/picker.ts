@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { extractPromptVariables, fillPromptVariables } from '../../shared/prompts';
 import { Prompt, PromptStore, promptStore } from './store';
 import {
@@ -781,17 +782,17 @@ export class PromptPicker {
   private render() {
     this.shadow.innerHTML = `
       <style>${this.getStyles()}</style>
-      <div class="picker" role="dialog" aria-label="Prompt Library">
+      <div class="picker" role="dialog" aria-label="${t('promptLibraryTitle', 'Prompt Library')}">
         <div class="header">
           <span class="library-count" id="library-count" aria-live="polite" aria-atomic="true"></span>
           <div class="search-box">
             <span class="search-icon" aria-hidden="true">${ICONS.search}</span>
-            <input class="search-input" type="text" title="Search" placeholder="Search" aria-label="Search prompts" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
+            <input class="search-input" type="text" title="${t('promptSearchPlaceholder', 'Search')}" placeholder="${t('promptSearchPlaceholder', 'Search')}" aria-label="${t('promptSearchAria', 'Search prompts')}" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="list-container" />
           </div>
-          <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="New Prompt" aria-label="New Prompt">${ICONS.plus}</button>
+          <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="${t('newPromptTitle', 'New Prompt')}" aria-label="${t('newPromptTitle', 'New Prompt')}">${ICONS.plus}</button>
         </div>
-        <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
-        <div class="var-fill-view" id="var-fill-view" role="region" aria-label="Fill prompt variables"></div>
+        <div class="list" id="list-container" role="listbox" aria-label="${t('promptsListAria', 'Prompts')}"></div>
+        <div class="var-fill-view" id="var-fill-view" role="region" aria-label="${t('promptFillVarsAria', 'Fill prompt variables')}"></div>
       </div>
       <div class="modal-overlay" id="modal-overlay" style="display:none;"></div>
     `;
@@ -958,8 +959,8 @@ export class PromptPicker {
     const backBtn = document.createElement('button');
     backBtn.type = 'button';
     backBtn.className = 'var-fill-back';
-    backBtn.setAttribute('aria-label', 'Back to prompts');
-    backBtn.title = 'Back';
+    backBtn.setAttribute('aria-label', t('promptBackToList', 'Back to prompts'));
+    backBtn.title = t('actionBack', 'Back');
     backBtn.innerHTML = ICONS.back;
     backBtn.addEventListener('click', () => this.exitVariableFill(true));
     const titleEl = document.createElement('div');
@@ -1026,15 +1027,15 @@ export class PromptPicker {
     rawBtn.type = 'button';
     rawBtn.className = 'var-btn-raw';
     rawBtn.dataset.gpPress = '';
-    rawBtn.textContent = 'Insert raw';
+    rawBtn.textContent = t('promptInsertRaw', 'Insert raw');
     rawBtn.addEventListener('click', () => submitFilled(true));
 
     const insertBtn = document.createElement('button');
     insertBtn.type = 'button';
     insertBtn.className = 'var-btn-insert';
     insertBtn.dataset.gpPress = '';
-    insertBtn.setAttribute('aria-label', 'Insert prompt');
-    insertBtn.title = 'Insert';
+    insertBtn.setAttribute('aria-label', t('promptInsertAria', 'Insert prompt'));
+    insertBtn.title = t('actionInsert', 'Insert');
     insertBtn.innerHTML = ICONS.check;
     insertBtn.addEventListener('click', () => submitFilled(false));
 
@@ -1103,8 +1104,8 @@ export class PromptPicker {
       box.dataset.gpPromptAccountStatus = account.status;
       const msg = document.createElement('div');
       msg.textContent = account.status === 'resolving'
-        ? 'Confirming your Google account...'
-        : "Couldn't confirm your Google account.";
+        ? t('accountConfirming', 'Confirming your Google account...')
+        : t('accountUnavailable', "Couldn't confirm your Google account.");
       box.appendChild(msg);
 
       if (account.status === 'unavailable') {
@@ -1114,7 +1115,7 @@ export class PromptPicker {
         retryBtn.type = 'button';
         retryBtn.className = 'empty-action-btn';
         retryBtn.dataset.gpPromptAction = 'retry-account';
-        retryBtn.textContent = 'Try again';
+        retryBtn.textContent = t('actionTryAgain', 'Try again');
         retryBtn.addEventListener('click', () => this.store.retryAccount());
         actions.appendChild(retryBtn);
 
@@ -1123,7 +1124,7 @@ export class PromptPicker {
           reloadBtn.type = 'button';
           reloadBtn.className = 'empty-action-btn';
           reloadBtn.dataset.gpPromptAction = 'reload-page';
-          reloadBtn.textContent = 'Reload Gemini';
+          reloadBtn.textContent = t('actionReloadGemini', 'Reload Gemini');
           reloadBtn.addEventListener('click', () => this.store.reloadPage());
           actions.appendChild(reloadBtn);
         }
@@ -1155,9 +1156,9 @@ export class PromptPicker {
     if (displayPrompts.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-box';
-      empty.textContent = this.loadError ? 'Could not load prompts. Reopen to try again.'
-        : !this.store.isLoadedForCurrentScope() ? 'Loading prompts...'
-        : this.searchQuery ? 'No matching prompts' : 'Your library is empty. Add your first prompt.';
+      empty.textContent = this.loadError ? t('promptLoadError', 'Could not load prompts. Reopen to try again.')
+        : !this.store.isLoadedForCurrentScope() ? t('promptLoading', 'Loading prompts...')
+        : this.searchQuery ? t('promptNoMatch', 'No matching prompts') : t('promptEmptyLibrary', 'Your library is empty. Add your first prompt.');
       if (this.loadError) empty.setAttribute('role', 'status');
       list.appendChild(empty);
       this.selectedPromptId = null;
@@ -1285,8 +1286,8 @@ export class PromptPicker {
       pinBtn.className = `item-action-btn${isPinned ? ' pinned' : ''}`;
       pinBtn.dataset.action = 'pin';
       pinBtn.dataset.id = prompt.id;
-      pinBtn.title = isPinned ? 'Unpin' : 'Pin';
-      pinBtn.setAttribute('aria-label', `${isPinned ? 'Unpin' : 'Pin'} ${prompt.title}`);
+      pinBtn.title = isPinned ? t('actionUnpin', 'Unpin') : t('actionPin', 'Pin');
+      pinBtn.setAttribute('aria-label', `${isPinned ? t('actionUnpin', 'Unpin') : t('actionPin', 'Pin')} ${prompt.title}`);
       pinBtn.setAttribute('aria-pressed', String(isPinned));
       pinBtn.type = 'button';
       pinBtn.innerHTML = isPinned ? ICONS.pinFilled : ICONS.pin;
@@ -1301,8 +1302,8 @@ export class PromptPicker {
       editBtn.className = 'item-action-btn';
       editBtn.dataset.action = 'edit';
       editBtn.dataset.id = prompt.id;
-      editBtn.title = 'Edit';
-      editBtn.setAttribute('aria-label', `Edit ${prompt.title}`);
+      editBtn.title = t('actionEdit', 'Edit');
+      editBtn.setAttribute('aria-label', `${t('actionEdit', 'Edit')} ${prompt.title}`);
       editBtn.type = 'button';
       editBtn.innerHTML = ICONS.edit;
       editBtn.addEventListener('click', (e) => {

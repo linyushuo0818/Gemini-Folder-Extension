@@ -30,5 +30,353 @@
   "reviewPromptCloseAria": {
     "message": "Dismiss",
     "description": "Accessible label for closing the rating prompt."
+  },
+  "accountConfirming": {
+    "message": "Confirming your Google account..."
+  },
+  "accountUnavailable": {
+    "message": "Couldn't confirm your Google account."
+  },
+  "actionBack": {
+    "message": "Back"
+  },
+  "actionBackup": {
+    "message": "Backup"
+  },
+  "actionCancel": {
+    "message": "Cancel"
+  },
+  "actionClose": {
+    "message": "Close"
+  },
+  "actionConfirm": {
+    "message": "Confirm"
+  },
+  "actionConfirmDelete": {
+    "message": "Confirm Delete"
+  },
+  "actionDelete": {
+    "message": "Delete"
+  },
+  "actionDone": {
+    "message": "Done"
+  },
+  "actionEdit": {
+    "message": "Edit"
+  },
+  "actionInsert": {
+    "message": "Insert"
+  },
+  "actionPin": {
+    "message": "Pin"
+  },
+  "actionReloadGemini": {
+    "message": "Reload Gemini"
+  },
+  "actionRename": {
+    "message": "Rename"
+  },
+  "actionRestore": {
+    "message": "Restore"
+  },
+  "actionSave": {
+    "message": "Save"
+  },
+  "actionSaving": {
+    "message": "Saving…"
+  },
+  "actionShare": {
+    "message": "Share"
+  },
+  "actionTryAgain": {
+    "message": "Try again"
+  },
+  "actionUndo": {
+    "message": "Undo"
+  },
+  "actionUnpin": {
+    "message": "Unpin"
+  },
+  "chatMenuAria": {
+    "message": "Chat menu"
+  },
+  "colorMulticolor": {
+    "message": "Multicolor"
+  },
+  "createProjectTitle": {
+    "message": "Create Project"
+  },
+  "editProjectTitle": {
+    "message": "Edit Project"
+  },
+  "editPromptTitle": {
+    "message": "Edit Prompt"
+  },
+  "iconStyleDuotone": {
+    "message": "Duotone"
+  },
+  "iconStyleOutline": {
+    "message": "Outline"
+  },
+  "iconStyleSolid": {
+    "message": "Solid"
+  },
+  "legacyDriveBody": {
+    "message": "Previous Google Drive sync data was found for $1. Choose whether to copy it into this account before connecting."
+  },
+  "legacyDriveCopy": {
+    "message": "Copy previous data and connect"
+  },
+  "legacyDriveError": {
+    "message": "Could not complete Google Drive migration. Please try again."
+  },
+  "legacyDriveSkip": {
+    "message": "Connect without copying"
+  },
+  "legacyDriveTitle": {
+    "message": "Copy previous Drive sync data?"
+  },
+  "moveToProject": {
+    "message": "Move to Project"
+  },
+  "newChatInProject": {
+    "message": "New chat in project"
+  },
+  "newProject": {
+    "message": "New Project"
+  },
+  "newPromptTitle": {
+    "message": "New Prompt"
+  },
+  "noChatsYet": {
+    "message": "No chats yet"
+  },
+  "outlineFoldedBadge": {
+    "message": "Collapsed"
+  },
+  "outlineTitle": {
+    "message": "Outline"
+  },
+  "outlineToggleAria": {
+    "message": "Conversation outline"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "Cancel new chat in project"
+  },
+  "pendingNewChatPrefix": {
+    "message": "New chat in"
+  },
+  "prefIconMotion": {
+    "message": "Icon motion"
+  },
+  "prefResponseFolding": {
+    "message": "Response folding"
+  },
+  "projectActionsAria": {
+    "message": "Project actions"
+  },
+  "projectCreatePlaceholder": {
+    "message": "Create"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "Chats stay in Gemini"
+  },
+  "projectMenuAria": {
+    "message": "Project menu"
+  },
+  "projectNamePlaceholder": {
+    "message": "Name"
+  },
+  "projectSaveError": {
+    "message": "Could not save this project. Your changes are still here. Please try again."
+  },
+  "projectsHeading": {
+    "message": "Projects"
+  },
+  "projectsOptionsAria": {
+    "message": "Projects options"
+  },
+  "projectsUnreadAria": {
+    "message": "Projects (Unread)"
+  },
+  "promptBackToList": {
+    "message": "Back to prompts"
+  },
+  "promptContentPlaceholder": {
+    "message": "Prompt"
+  },
+  "promptDeleteError": {
+    "message": "Could not delete this prompt. Please try again."
+  },
+  "promptEmptyLibrary": {
+    "message": "Your library is empty. Add your first prompt."
+  },
+  "promptFillVarsAria": {
+    "message": "Fill prompt variables"
+  },
+  "promptInsertAria": {
+    "message": "Insert prompt"
+  },
+  "promptInsertRaw": {
+    "message": "Insert raw"
+  },
+  "promptLibraryTitle": {
+    "message": "Prompt Library"
+  },
+  "promptLoadError": {
+    "message": "Could not load prompts. Reopen to try again."
+  },
+  "promptLoading": {
+    "message": "Loading prompts..."
+  },
+  "promptNamePlaceholder": {
+    "message": "Name"
+  },
+  "promptNoMatch": {
+    "message": "No matching prompts"
+  },
+  "promptRequiredFields": {
+    "message": "Please fill in both Name and Prompt Content."
+  },
+  "promptSaveError": {
+    "message": "Could not save this prompt. Your draft is still here; please try again."
+  },
+  "promptSearchAria": {
+    "message": "Search prompts"
+  },
+  "promptSearchPlaceholder": {
+    "message": "Search"
+  },
+  "promptsListAria": {
+    "message": "Prompts"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "Unsaved changes — click outside again to discard."
+  },
+  "promptUnsavedButton": {
+    "message": "Unsaved changes — click again to discard."
+  },
+  "promptUnsavedEsc": {
+    "message": "Unsaved changes — press Esc again to discard."
+  },
+  "quickSearchAria": {
+    "message": "Quick search projects and chats"
+  },
+  "quickSearchEmptyDefault": {
+    "message": "Create a project to organize and jump to chats"
+  },
+  "quickSearchEmptyQuery": {
+    "message": "No matching projects or chats"
+  },
+  "quickSearchExpandAll": {
+    "message": "Expand all responses"
+  },
+  "quickSearchExpandAllDesc": {
+    "message": "Expand every folded response in this chat"
+  },
+  "quickSearchFoldAll": {
+    "message": "Collapse all responses"
+  },
+  "quickSearchFoldAllDesc": {
+    "message": "Fold every long response in this chat"
+  },
+  "quickSearchGroupActions": {
+    "message": "Actions"
+  },
+  "quickSearchGroupChats": {
+    "message": "Chats"
+  },
+  "quickSearchGroupProjects": {
+    "message": "Projects"
+  },
+  "quickSearchHintNavigate": {
+    "message": "Navigate"
+  },
+  "quickSearchHintNewChat": {
+    "message": "New chat in project"
+  },
+  "quickSearchHintOpen": {
+    "message": "Open"
+  },
+  "quickSearchPlaceholder": {
+    "message": "Search projects & chats..."
+  },
+  "removeFromProjectNamed": {
+    "message": "Remove from $1"
+  },
+  "responseFoldCollapse": {
+    "message": "Collapse response"
+  },
+  "responseFoldExpand": {
+    "message": "Expand response"
+  },
+  "syncConnect": {
+    "message": "Connect"
+  },
+  "syncConnecting": {
+    "message": "Connecting…"
+  },
+  "syncDisconnect": {
+    "message": "Disconnect"
+  },
+  "syncErrorGeneric": {
+    "message": "Google Drive sync error"
+  },
+  "syncHelpAria": {
+    "message": "About Google Drive sync"
+  },
+  "syncHelpDisabled": {
+    "message": "Sync across browsers (Chrome, Aside, Edge, Brave) via a hidden app-only Drive folder. Never accesses your Drive files. Off by default."
+  },
+  "syncHelpEnabled": {
+    "message": "Syncing via a hidden app-only Drive folder. Connect on other devices too — syncs automatically every ~15s, or anytime with Sync now."
+  },
+  "syncNow": {
+    "message": "Sync now"
+  },
+  "syncReconnect": {
+    "message": "Reconnect"
+  },
+  "syncReconnecting": {
+    "message": "Reconnecting…"
+  },
+  "syncSessionExpired": {
+    "message": "Google Drive session expired. Click to reconnect."
+  },
+  "syncStatusError": {
+    "message": "Error"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "Reconnect needed"
+  },
+  "syncStatusSynced": {
+    "message": "Synced"
+  },
+  "syncStatusSyncing": {
+    "message": "Syncing…"
+  },
+  "syncStatusUnavailable": {
+    "message": "Unavailable"
+  },
+  "toastAddedToProject": {
+    "message": "Added to $1"
+  },
+  "toastChatAlreadyMoved": {
+    "message": "Chat was already moved elsewhere"
+  },
+  "toastMovedToProject": {
+    "message": "Moved to $1"
+  },
+  "toastMoveFailed": {
+    "message": "Could not move chat. Please try again."
+  },
+  "toastProjectDeleted": {
+    "message": "Project deleted — chats remain in Gemini"
+  },
+  "toastRemovedFromProject": {
+    "message": "Removed from project"
+  },
+  "untitledChat": {
+    "message": "Untitled chat"
   }
 }

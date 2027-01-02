@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
 import { isSafeId } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
@@ -1360,16 +1361,10 @@ function fnv1a(input: string): string {
 
 function getLabels(): { collapse: string; expand: string } {
   const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
-  if (lang.startsWith('zh')) {
-    return {
-      collapse: '\u6298\u53e0\u56de\u590d',
-      expand: '\u5c55\u5f00\u56de\u590d'
-    };
-  }
-
+  const isZh = lang.startsWith('zh');
   return {
-    collapse: 'Collapse response',
-    expand: 'Expand response'
+    collapse: t('responseFoldCollapse', isZh ? '\u6298\u53e0\u56de\u590d' : 'Collapse response'),
+    expand: t('responseFoldExpand', isZh ? '\u5c55\u5f00\u56de\u590d' : 'Expand response')
   };
 }
 

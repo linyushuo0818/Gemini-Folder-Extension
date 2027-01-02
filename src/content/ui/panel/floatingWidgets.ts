@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import type { Project } from '../../../shared/types';
 import { findComposer, findComposerRoot } from '../../prompts/composer';
 import { renderIconSvg } from '../icons';
@@ -171,8 +172,8 @@ export function createPendingNewChatPill(layer: HTMLElement, onCancel: (() => vo
   pill.hidden = true;
   pill.innerHTML = `
     <span class="gp-pending-chat-icon" aria-hidden="true"></span>
-    <span class="gp-pending-chat-label" role="status"><span>New chat in</span><strong></strong></span>
-    <button type="button" class="gp-pending-chat-cancel" aria-label="Cancel new chat in project">${renderUiIcon('x', 14)}</button>
+    <span class="gp-pending-chat-label" role="status"><span>${t('pendingNewChatPrefix', 'New chat in')}</span><strong></strong></span>
+    <button type="button" class="gp-pending-chat-cancel" aria-label="${t('pendingNewChatCancelAria', 'Cancel new chat in project')}">${renderUiIcon('x', 14)}</button>
   `;
   const icon = pill.querySelector<HTMLElement>('.gp-pending-chat-icon')!;
   const name = pill.querySelector<HTMLElement>('strong')!;

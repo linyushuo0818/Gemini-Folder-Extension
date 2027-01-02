@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import type { CloudSyncStatus } from '../../../shared/sync';
 import type { AccountUiState, ChatRef, Project, RuntimeState } from '../../../shared/types';
 import { renderIconSvg } from '../icons';
@@ -124,7 +125,7 @@ type ExpandedChat = NonNullable<ProjectRow['chats']>[number];
 
 function renderSingleChatRow(projectId: string, chat: ExpandedChat, isActive: boolean): string {
   const isUnread = !isActive && chat.unread;
-  const chatTitle = chat.title || 'Untitled chat';
+  const chatTitle = chat.title || t('untitledChat', 'Untitled chat');
   return `
       <div class="gp-chat-row ${isActive ? 'active' : ''}${isUnread ? ' unread' : ''}"${isUnread ? ' data-gp-unread="true"' : ''} draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(projectId)}">
         <a class="gp-chat-link" draggable="false" href="${escapeHtml(chat.lastUrl || `/app/${chat.conversationId}`)}"${isUnread ? ` aria-label="${escapeAttr(`${chatTitle} (Unread)`)}"` : ''}>
@@ -133,7 +134,7 @@ function renderSingleChatRow(projectId: string, chat: ExpandedChat, isActive: bo
         </a>
         <span class="gp-chat-trailing">
           ${isUnread ? '<span class="gp-chat-unread" aria-hidden="true"></span>' : ''}
-          <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="Chat menu">${renderUiIcon('moreVertical', 18)}</button>
+          <button class="gp-chat-kebab" draggable="false" data-gp-action="chat-menu" aria-label="${escapeAttr(t('chatMenuAria', 'Chat menu'))}">${renderUiIcon('moreVertical', 18)}</button>
         </span>
       </div>
     `;
@@ -167,7 +168,7 @@ function syncChatRowElement(item: HTMLElement, projectId: string, chat: Expanded
 
 function renderChatRows({ project, chats, activeIndex }: ProjectRow): string {
   if (!chats) return '';
-  if (!chats.length) return '<div class="gp-chat-empty">No chats yet</div>';
+  if (!chats.length) return `<div class="gp-chat-empty">${escapeHtml(t('noChatsYet', 'No chats yet'))}</div>`;
   return chats.map((chat, index) => renderSingleChatRow(project.id, chat, index === activeIndex)).join('');
 }
 
@@ -215,8 +216,8 @@ function renderProjectRow(row: ProjectRow): string {
         ${renderProjectPin(project)}
         <span class="gp-row-trailing">
           ${count > 0 ? `<span class="gp-project-count" aria-hidden="true">${count}</span>` : ''}
-          <button class="gp-row-action gp-new-chat" type="button" draggable="false" data-gp-action="new-chat-in-project" aria-label="New chat in project">${renderUiIcon('squarePen', 16)}</button>
-          <button class="gp-kebab" draggable="false" data-gp-action="project-menu" aria-label="Project menu">${renderUiIcon('moreVertical', 20)}</button>
+          <button class="gp-row-action gp-new-chat" type="button" draggable="false" data-gp-action="new-chat-in-project" aria-label="${escapeAttr(t('newChatInProject', 'New chat in project'))}">${renderUiIcon('squarePen', 16)}</button>
+          <button class="gp-kebab" draggable="false" data-gp-action="project-menu" aria-label="${escapeAttr(t('projectMenuAria', 'Project menu'))}">${renderUiIcon('moreVertical', 20)}</button>
         </span>
       </div>
       <div class="gp-project-collapse ${isExpanded ? '' : 'collapsed'}" ${isExpanded ? '' : 'inert'}>
@@ -232,16 +233,16 @@ function renderAccountStatusMarkup(accountState: Exclude<AccountUiState, { statu
   if (accountState.status === 'resolving') {
     return `
       <div class="gp-account-status" role="status" aria-live="polite" data-gp-account-status="resolving">
-        <div class="gp-account-status-text">Confirming your Google account...</div>
+        <div class="gp-account-status-text">${escapeHtml(t('accountConfirming', 'Confirming your Google account...'))}</div>
       </div>
     `;
   }
   return `
     <div class="gp-account-status" role="status" aria-live="polite" data-gp-account-status="unavailable">
-      <div class="gp-account-status-text">Couldn't confirm your Google account.</div>
+      <div class="gp-account-status-text">${escapeHtml(t('accountUnavailable', "Couldn't confirm your Google account."))}</div>
       <div class="gp-account-status-actions">
-        <button type="button" class="gp-account-status-btn" data-gp-action="retry-account">Try again</button>
-        ${accountState.canReload ? '<button type="button" class="gp-account-status-btn" data-gp-action="reload-page">Reload Gemini</button>' : ''}
+        <button type="button" class="gp-account-status-btn" data-gp-action="retry-account">${escapeHtml(t('actionTryAgain', 'Try again'))}</button>
+        ${accountState.canReload ? `<button type="button" class="gp-account-status-btn" data-gp-action="reload-page">${escapeHtml(t('actionReloadGemini', 'Reload Gemini'))}</button>` : ''}
       </div>
     </div>
   `;
@@ -264,18 +265,18 @@ export function buildPanelMarkup(
     <div class="gp-panel">
       <!-- Header with Chevron and Section Options -->
       <div class="gp-header">
-        <div class="gp-title ${collapsed ? 'collapsed' : ''}${anyUnread ? ' has-unread' : ''}"${anyUnread ? ' data-gp-unread="true"' : ''}${collapsed && anyUnread ? ' aria-label="Projects (Unread)"' : ''} data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
-          <span>Projects</span>
+        <div class="gp-title ${collapsed ? 'collapsed' : ''}${anyUnread ? ' has-unread' : ''}"${anyUnread ? ' data-gp-unread="true"' : ''}${collapsed && anyUnread ? ` aria-label="${escapeAttr(t('projectsUnreadAria', 'Projects (Unread)'))}"` : ''} data-gp-action="toggle-section" tabindex="0" role="button" aria-expanded="${String(!collapsed)}">
+          <span>${escapeHtml(t('projectsHeading', 'Projects'))}</span>
           <span class="gp-chevron">${chevronSvg}</span>
           <span class="gp-section-unread" aria-hidden="true"></span>
         </div>
         ${hasProjects ? `
-          <button class="gp-header-menu gp-create" type="button" data-gp-action="new-project" aria-label="New Project">
+          <button class="gp-header-menu gp-create" type="button" data-gp-action="new-project" aria-label="${escapeAttr(t('newProject', 'New Project'))}">
             ${renderUiIcon('plus', 18)}
           </button>
         ` : ''}
         ${isUnconfirmed ? '' : `
-          <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="Projects options" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
+          <button class="gp-header-menu${warningTitle ? ' has-alert' : ''}" type="button" data-gp-action="section-menu" aria-label="${escapeAttr(t('projectsOptionsAria', 'Projects options'))}" aria-haspopup="menu" aria-expanded="false"${warningTitle ? ` title="${escapeAttr(warningTitle)}"` : ''}>
             ${renderUiIcon('moreVertical', 18)}
             <span class="gp-sync-dot${warningTitle ? ' visible' : ''}" aria-hidden="true"></span>
           </button>
@@ -290,7 +291,7 @@ export function buildPanelMarkup(
             : `${hasProjects ? '' : `
                 <div class="gp-row gp-new" data-gp-action="new-project" role="button" tabindex="0">
                   <span class="gp-icon">${renderUiIcon('plus', 20)}</span>
-                  <span class="gp-label">New Project</span>
+                  <span class="gp-label">${escapeHtml(t('newProject', 'New Project'))}</span>
                 </div>
               `}${rows.map(renderProjectRow).join('')}`}
         </div>
@@ -398,7 +399,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
       ) {
         const empty = document.createElement('div');
         empty.className = 'gp-chat-empty';
-        empty.textContent = 'No chats yet';
+        empty.textContent = t('noChatsYet', 'No chats yet');
         chatsContainer.appendChild(empty);
       }
     };

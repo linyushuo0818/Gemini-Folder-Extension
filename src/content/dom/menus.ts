@@ -1,6 +1,7 @@
 import { showSurface, hideSurface, setSurfaceOrigin } from '../ui/motion';
 import { createSubmenuIntent, PointerPoint } from '../ui/submenuIntent';
 import { isNativeActionProxyActive, suppressClosingNativeMenu } from './nativeChatActions';
+import { t } from '../../shared/i18n';
 import { Project } from '../../shared/types';
 import {
   findChatsListContainer,
@@ -328,7 +329,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
     const menu = document.createElement('div');
     menu.className = 'gp-move-menu';
     menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', 'Move to Project');
+    menu.setAttribute('aria-label', t('moveToProject', 'Move to Project'));
     submenu = menu;
     trigger?.setAttribute('aria-expanded', 'true');
     trigger?.style.setProperty('background', resolveGeminiTheme() === 'dark' ? 'rgba(255, 255, 255, 0.08)' : '#f1f3f4', 'important');
@@ -359,7 +360,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): () => 
       menu.appendChild(button);
     }
 
-    addAction('New Project', renderIconSvg('default'), () => options.onCreateProject(conversationId));
+    addAction(t('newProject', 'New Project'), renderIconSvg('default'), () => options.onCreateProject(conversationId));
     const current = options.getChatProjectId(conversationId);
     for (const project of sortedProjects(options.getProjects())) {
       if (project.id === current) continue;
@@ -992,7 +993,7 @@ function injectMoveToProject(menuRoot: HTMLElement, actions: {
   icon.innerHTML = renderUiIcon('folderPlus', metrics.iconVisualSize);
 
   const label = document.createElement('span');
-  label.textContent = 'Move to Project';
+  label.textContent = t('moveToProject', 'Move to Project');
   label.style.flex = '1';
   label.style.minWidth = '0';
   label.style.overflow = 'hidden';

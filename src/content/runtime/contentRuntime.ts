@@ -7,6 +7,7 @@ import {
   waitForGeminiAccountEmail
 } from '../../shared/accountScope';
 import { exportAllData, triggerImport } from '../../shared/backup';
+import { t } from '../../shared/i18n';
 import { FEEDBACK_URL, resolveReviewUrl, REVIEW_PROMPT_STORAGE_KEY } from '../../shared/reviewPrompt';
 import { createEmptyState, isSafeId } from '../../shared/storage';
 import { CloudSyncStatus, createDefaultSyncStatus, SyncLocalMeta } from '../../shared/sync';
@@ -182,7 +183,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
 
   function showMoveError(error: unknown) {
     console.warn('[gemini-projects] move failed', error);
-    sidebarLifecycle.showToast('Could not move chat. Please try again.');
+    sidebarLifecycle.showToast(t('toastMoveFailed', 'Could not move chat. Please try again.'));
   }
 
   function isAccountConfirmed(): boolean {
@@ -902,7 +903,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
     nativeChatSync.applyNativeChatVisibility();
     sidebarLifecycle.getPanel()?.render(state);
-    sidebarLifecycle.showToast('Project deleted — chats remain in Gemini');
+    sidebarLifecycle.showToast(t('toastProjectDeleted', 'Project deleted — chats remain in Gemini'));
   }
 
   async function handleMoveChat(
@@ -980,12 +981,12 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     if (!isAccountConfirmed()) return;
     const localProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
     if (localProjectId !== expectedCurrentProjectId) {
-      sidebarLifecycle.showToast('Chat was already moved elsewhere');
+      sidebarLifecycle.showToast(t('toastChatAlreadyMoved', 'Chat was already moved elsewhere'));
       return;
     }
     const result = await handleMoveChat(conversationId, restoreProjectId, expectedCurrentProjectId);
     if (result.conflict) {
-      sidebarLifecycle.showToast('Chat was already moved elsewhere');
+      sidebarLifecycle.showToast(t('toastChatAlreadyMoved', 'Chat was already moved elsewhere'));
     }
   }
 
@@ -998,10 +999,10 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     const previousProjectId = state.chatIndex.get(conversationId)?.projectId ?? null;
     const targetProject = projectId ? state.projects.find((p) => p.id === projectId) : null;
     const message = targetProject
-      ? `Moved to ${targetProject.name}`
-      : 'Removed from project';
+      ? t('toastMovedToProject', 'Moved to $1', targetProject.name)
+      : t('toastRemovedFromProject', 'Removed from project');
     sidebarLifecycle.showToast(message, {
-      label: 'Undo',
+      label: t('actionUndo', 'Undo'),
       onAction: () => {
         void handleUndoMoveChat(conversationId, projectId, previousProjectId).catch(showMoveError);
       }
@@ -1079,8 +1080,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       const reqGen = accountContextGeneration;
       void handleMoveChat(conversationId, project.id, null, initialMetadata).then((result) => {
         if (disposed || reqGen !== accountContextGeneration || result.conflict !== false) return;
-        sidebarLifecycle.showToast(`Added to ${project.name}`, {
-          label: 'Undo',
+        sidebarLifecycle.showToast(t('toastAddedToProject', 'Added to $1', project.name), {
+          label: t('actionUndo', 'Undo'),
           onAction: () => {
             void handleUndoMoveChat(conversationId, project.id, null).catch(showMoveError);
           }
@@ -1113,8 +1114,8 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     onUnassignChat: (conversationId, previousProjectId) => {
       if (!isAccountConfirmed()) return;
       const sourcePanel = sidebarLifecycle.getPanel();
-      sidebarLifecycle.showToast('Removed from project', {
-        label: 'Undo',
+      sidebarLifecycle.showToast(t('toastRemovedFromProject', 'Removed from project'), {
+        label: t('actionUndo', 'Undo'),
         onAction: () => {
           void handleUndoMoveChat(conversationId, null, previousProjectId).catch(showMoveError);
         }

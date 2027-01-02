@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import type { LegacyDriveAction } from '../../../shared/types';
 import { hideSurface, showSurface } from '../motion';
 import { renderUiIcon } from '../uiIcons';
@@ -25,8 +26,8 @@ export function createLegacyDriveModal(layer: HTMLElement, signal: AbortSignal) 
   backdrop.innerHTML = `
     <div class="gp-modal gp-legacy-drive-modal">
       <div class="gp-modal-header">
-        <span id="gp-legacy-drive-title" data-gp-modal-title>Copy previous Drive sync data?</span>
-        <button type="button" class="gp-modal-close" data-gp-legacy-action="cancel" aria-label="Close">
+        <span id="gp-legacy-drive-title" data-gp-modal-title>${t('legacyDriveTitle', 'Copy previous Drive sync data?')}</span>
+        <button type="button" class="gp-modal-close" data-gp-legacy-action="cancel" aria-label="${t('actionClose', 'Close')}">
           ${renderUiIcon('x', 18)}
         </button>
       </div>
@@ -35,9 +36,9 @@ export function createLegacyDriveModal(layer: HTMLElement, signal: AbortSignal) 
         <p class="gp-form-status" role="alert" data-gp-legacy-error></p>
       </div>
       <div class="gp-modal-actions gp-legacy-drive-actions">
-        <button type="button" class="gp-tool-button" data-gp-legacy-action="cancel">Cancel</button>
-        <button type="button" class="gp-tool-button" data-gp-legacy-action="skip">Connect without copying</button>
-        <button type="button" class="gp-primary" data-gp-legacy-action="copy">Copy previous data and connect</button>
+        <button type="button" class="gp-tool-button" data-gp-legacy-action="cancel">${t('actionCancel', 'Cancel')}</button>
+        <button type="button" class="gp-tool-button" data-gp-legacy-action="skip">${t('legacyDriveSkip', 'Connect without copying')}</button>
+        <button type="button" class="gp-primary" data-gp-legacy-action="copy">${t('legacyDriveCopy', 'Copy previous data and connect')}</button>
       </div>
     </div>
   `;
@@ -70,9 +71,11 @@ export function createLegacyDriveModal(layer: HTMLElement, signal: AbortSignal) 
     openState = true;
     setBusy(false);
     setError('');
-    copyEl.textContent =
-      `Previous Google Drive sync data was found for ${options.email}. ` +
-      'Choose whether to copy it into this account before connecting.';
+    copyEl.textContent = t(
+      'legacyDriveBody',
+      'Previous Google Drive sync data was found for $1. Choose whether to copy it into this account before connecting.',
+      options.email
+    );
     showSurface(backdrop, 'modal', 'flex');
     primaryButton.focus({ preventScroll: true });
   }
@@ -105,7 +108,7 @@ export function createLegacyDriveModal(layer: HTMLElement, signal: AbortSignal) 
           current.attemptId = outcome.nextAttemptId;
         }
         setBusy(false);
-        setError(outcome.error || 'Could not complete Google Drive migration. Please try again.');
+        setError(outcome.error || t('legacyDriveError', 'Could not complete Google Drive migration. Please try again.'));
         return;
       }
       close(true);
