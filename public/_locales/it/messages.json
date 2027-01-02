@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Cartelle Chat e Gestore Prompt",
-    "description": "Extension name in Italian."
-  },
-  "extDescription": {
-    "message": "Organizza le chat di Gemini in cartelle e progetti con libreria prompt /. Privacy locale e sincronizzazione opzionale su Drive.",
-    "description": "Short description in Italian."
-  },
-  "reviewPromptTitle": {
-    "message": "Ti trovi bene con Projects for Gemini?",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "Una breve valutazione aiuta altri utenti a scoprire l'estensione, oppure scrivici se hai suggerimenti o problemi.",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "Lascia una recensione",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "Invia feedback",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "Non chiedere più",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "Chiudi",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "Conferma del tuo account Google in corso..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "Modifica prompt"
   },
+  "extDescription": {
+    "message": "Organizza le chat di Gemini in cartelle e progetti con libreria prompt /. Privacy locale e sincronizzazione opzionale su Drive.",
+    "description": "Short description in Italian."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Cartelle Chat e Gestore Prompt",
+    "description": "Extension name in Italian."
+  },
   "iconStyleDuotone": {
     "message": "Bicolore"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "Nessuna chat"
+  },
+  "outlineExpandAll": {
+    "message": "Espandi tutte le risposte"
+  },
+  "outlineFoldAll": {
+    "message": "Comprimi tutte le risposte"
   },
   "outlineFoldedBadge": {
     "message": "Compressa"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "Modifiche non salvate — premi di nuovo Esc per annullare."
   },
-  "quickSearchAria": {
-    "message": "Ricerca rapida progetti e chat"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "Crea un progetto per organizzare e aprire rapidamente le chat"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "Nessun progetto o chat corrispondente"
-  },
-  "quickSearchExpandAll": {
-    "message": "Espandi tutte le risposte"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "Espandi tutte le risposte compresse in questa chat"
-  },
-  "quickSearchFoldAll": {
-    "message": "Comprimi tutte le risposte"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "Comprimi tutte le risposte lunghe in questa chat"
-  },
-  "quickSearchGroupActions": {
-    "message": "Azioni"
-  },
-  "quickSearchGroupChats": {
-    "message": "Chat"
-  },
-  "quickSearchGroupProjects": {
-    "message": "Progetti"
-  },
-  "quickSearchHintNavigate": {
-    "message": "Naviga"
-  },
-  "quickSearchHintNewChat": {
-    "message": "Nuova chat nel progetto"
-  },
-  "quickSearchHintOpen": {
-    "message": "Apri"
-  },
-  "quickSearchPlaceholder": {
-    "message": "Cerca progetti e chat..."
-  },
   "removeFromProjectNamed": {
     "message": "Rimuovi da $1"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "Espandi risposta"
+  },
+  "reviewPromptBody": {
+    "message": "Una breve valutazione aiuta altri utenti a scoprire l'estensione, oppure scrivici se hai suggerimenti o problemi.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Chiudi",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Invia feedback",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Non chiedere più",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Lascia una recensione",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Ti trovi bene con Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "Connetti"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "Aggiunta a $1"
   },
+  "toastBackupFailed": {
+    "message": "Backup non riuscito. Riprova."
+  },
   "toastChatAlreadyMoved": {
     "message": "La chat è già stata spostata altrove"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "Impossibile spostare la chat. Riprova."
   },
-  "toastProjectDeleted": {
-    "message": "Progetto eliminato — le chat restano in Gemini"
-  },
-  "toastRemovedFromProject": {
-    "message": "Rimossa dal progetto"
-  },
-  "untitledChat": {
-    "message": "Chat senza titolo"
-  },
-  "toastBackupFailed": {
-    "message": "Backup non riuscito. Riprova."
-  },
   "toastProjectCreated": {
     "message": "Progetto creato"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "Progetto creato, ma impossibile spostare la chat. Riprova."
+  },
+  "toastProjectDeleted": {
+    "message": "Progetto eliminato — le chat restano in Gemini"
   },
   "toastProjectPinFailed": {
     "message": "Impossibile aggiornare il fissaggio del progetto. Riprova."
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "Fissaggio progetto rimosso"
   },
+  "toastRemovedFromProject": {
+    "message": "Rimossa dal progetto"
+  },
   "toastSyncedWithDrive": {
     "message": "Sincronizzato con Google Drive"
+  },
+  "untitledChat": {
+    "message": "Chat senza titolo"
   }
 }

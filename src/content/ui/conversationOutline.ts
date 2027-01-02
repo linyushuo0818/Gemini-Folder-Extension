@@ -146,8 +146,8 @@ export function createConversationOutline(options: ConversationOutlineOptions): 
         <div class="co-header">
           <span class="co-title" id="co-title">${t('outlineTitle', 'Outline')}</span>
           <div class="co-actions">
-            <button class="co-icon-btn" id="co-fold-all" type="button" title="${t('quickSearchFoldAll', 'Collapse all responses')}" aria-label="${t('quickSearchFoldAll', 'Collapse all responses')}">${ICONS.collapseAll}</button>
-            <button class="co-icon-btn" id="co-expand-all" type="button" title="${t('quickSearchExpandAll', 'Expand all responses')}" aria-label="${t('quickSearchExpandAll', 'Expand all responses')}">${ICONS.expandAll}</button>
+            <button class="co-icon-btn" id="co-fold-all" type="button" title="${t('outlineFoldAll', 'Collapse all responses')}" aria-label="${t('outlineFoldAll', 'Collapse all responses')}">${ICONS.collapseAll}</button>
+            <button class="co-icon-btn" id="co-expand-all" type="button" title="${t('outlineExpandAll', 'Expand all responses')}" aria-label="${t('outlineExpandAll', 'Expand all responses')}">${ICONS.expandAll}</button>
           </div>
         </div>
         <div class="co-list" id="co-list"></div>
@@ -263,7 +263,7 @@ export function createConversationOutline(options: ConversationOutlineOptions): 
     mutationObserver = new MutationObserver((mutations) => {
       for (const m of mutations) {
         const target = m.target instanceof Element ? m.target : m.target.parentElement;
-        if (!target || target.closest(`#${OUTLINE_HOST_ID}, #gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, #gp-quick-search-root, nav, aside, bard-sidenav`)) {
+        if (!target || target.closest(`#${OUTLINE_HOST_ID}, #gemini-projects-host, #gemini-projects-overlay, #gp-prompt-picker-root, nav, aside, bard-sidenav`)) {
           continue;
         }
         if (target.closest('main, [role="main"]')) {

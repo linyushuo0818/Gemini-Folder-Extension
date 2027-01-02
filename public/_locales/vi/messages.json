@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Thư mục Chat & Quản lý Prompt",
-    "description": "Extension name in Vietnamese."
-  },
-  "extDescription": {
-    "message": "Sắp xếp chat Gemini vào thư mục & dự án kèm thư viện prompt /. Ưu tiên lưu trữ cục bộ riêng tư, tùy chọn đồng bộ Google Drive.",
-    "description": "Short description in Vietnamese."
-  },
-  "reviewPromptTitle": {
-    "message": "Bạn thấy Projects for Gemini hữu ích chứ?",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "Một đánh giá ngắn giúp nhiều người biết đến tiện ích hơn — hoặc góp ý cho chúng tôi nếu bạn gặp vấn đề.",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "Đánh giá ngay",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "Gửi góp ý",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "Không hỏi lại",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "Đóng",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "Đang xác nhận tài khoản Google của bạn..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "Chỉnh sửa lời nhắc"
   },
+  "extDescription": {
+    "message": "Sắp xếp chat Gemini vào thư mục & dự án kèm thư viện prompt /. Ưu tiên lưu trữ cục bộ riêng tư, tùy chọn đồng bộ Google Drive.",
+    "description": "Short description in Vietnamese."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Thư mục Chat & Quản lý Prompt",
+    "description": "Extension name in Vietnamese."
+  },
   "iconStyleDuotone": {
     "message": "Hai tông màu"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "Chưa có cuộc trò chuyện nào"
+  },
+  "outlineExpandAll": {
+    "message": "Mở rộng tất cả phản hồi"
+  },
+  "outlineFoldAll": {
+    "message": "Thu gọn tất cả phản hồi"
   },
   "outlineFoldedBadge": {
     "message": "Đã thu gọn"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "Có thay đổi chưa lưu — nhấn Esc lần nữa để hủy bỏ."
   },
-  "quickSearchAria": {
-    "message": "Tìm nhanh dự án và cuộc trò chuyện"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "Tạo dự án để sắp xếp và mở nhanh cuộc trò chuyện"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "Không tìm thấy dự án hoặc cuộc trò chuyện phù hợp"
-  },
-  "quickSearchExpandAll": {
-    "message": "Mở rộng tất cả phản hồi"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "Mở rộng mọi phản hồi đang thu gọn trong cuộc trò chuyện này"
-  },
-  "quickSearchFoldAll": {
-    "message": "Thu gọn tất cả phản hồi"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "Thu gọn mọi phản hồi dài trong cuộc trò chuyện này"
-  },
-  "quickSearchGroupActions": {
-    "message": "Thao tác"
-  },
-  "quickSearchGroupChats": {
-    "message": "Cuộc trò chuyện"
-  },
-  "quickSearchGroupProjects": {
-    "message": "Dự án"
-  },
-  "quickSearchHintNavigate": {
-    "message": "Điều hướng"
-  },
-  "quickSearchHintNewChat": {
-    "message": "Tạo mới trong dự án"
-  },
-  "quickSearchHintOpen": {
-    "message": "Mở"
-  },
-  "quickSearchPlaceholder": {
-    "message": "Tìm dự án & cuộc trò chuyện..."
-  },
   "removeFromProjectNamed": {
     "message": "Xóa khỏi $1"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "Mở rộng phản hồi"
+  },
+  "reviewPromptBody": {
+    "message": "Một đánh giá ngắn giúp nhiều người biết đến tiện ích hơn — hoặc góp ý cho chúng tôi nếu bạn gặp vấn đề.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Đóng",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Gửi góp ý",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Không hỏi lại",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Đánh giá ngay",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Bạn thấy Projects for Gemini hữu ích chứ?",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "Kết nối"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "Đã thêm vào $1"
   },
+  "toastBackupFailed": {
+    "message": "Sao lưu thất bại. Vui lòng thử lại."
+  },
   "toastChatAlreadyMoved": {
     "message": "Cuộc trò chuyện đã được chuyển sang nơi khác"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "Không thể chuyển cuộc trò chuyện. Vui lòng thử lại."
   },
-  "toastProjectDeleted": {
-    "message": "Đã xóa dự án — cuộc trò chuyện vẫn ở Gemini"
-  },
-  "toastRemovedFromProject": {
-    "message": "Đã xóa khỏi dự án"
-  },
-  "untitledChat": {
-    "message": "Cuộc trò chuyện chưa đặt tên"
-  },
-  "toastBackupFailed": {
-    "message": "Sao lưu thất bại. Vui lòng thử lại."
-  },
   "toastProjectCreated": {
     "message": "Đã tạo dự án"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "Đã tạo dự án nhưng không thể chuyển cuộc trò chuyện. Vui lòng thử lại."
+  },
+  "toastProjectDeleted": {
+    "message": "Đã xóa dự án — cuộc trò chuyện vẫn ở Gemini"
   },
   "toastProjectPinFailed": {
     "message": "Không thể cập nhật trạng thái ghim dự án. Vui lòng thử lại."
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "Đã bỏ ghim dự án"
   },
+  "toastRemovedFromProject": {
+    "message": "Đã xóa khỏi dự án"
+  },
   "toastSyncedWithDrive": {
     "message": "Đã đồng bộ với Google Drive"
+  },
+  "untitledChat": {
+    "message": "Cuộc trò chuyện chưa đặt tên"
   }
 }

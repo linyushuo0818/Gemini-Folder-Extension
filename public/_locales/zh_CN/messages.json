@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Gemini 文件夹分组与提示词管理",
-    "description": "Extension name in Simplified Chinese."
-  },
-  "extDescription": {
-    "message": "用彩色项目文件夹整理 Gemini 对话，内置 / 提示词库。本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。",
-    "description": "Short description in Simplified Chinese."
-  },
-  "reviewPromptTitle": {
-    "message": "觉得 Projects for Gemini 好用吗？",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "如果它帮你把 Gemini 对话整理得更顺手，欢迎去商店留个评分；有建议或遇到问题也可以直接反馈。",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "好用，去评分",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "有建议 / 反馈",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "不再提示",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "关闭提示",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "正在确认你的 Google 账号..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "编辑提示词"
   },
+  "extDescription": {
+    "message": "用彩色项目文件夹整理 Gemini 对话，内置 / 提示词库。本地优先隐私存储，支持可选 Google Drive 跨浏览器同步。",
+    "description": "Short description in Simplified Chinese."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Gemini 文件夹分组与提示词管理",
+    "description": "Extension name in Simplified Chinese."
+  },
   "iconStyleDuotone": {
     "message": "双色"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "暂无对话"
+  },
+  "outlineExpandAll": {
+    "message": "展开全部回复"
+  },
+  "outlineFoldAll": {
+    "message": "折叠全部回复"
   },
   "outlineFoldedBadge": {
     "message": "已折叠"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "有未保存的更改 — 再按一次 Esc 放弃。"
   },
-  "quickSearchAria": {
-    "message": "快速搜索项目与对话"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "创建项目以整理并快速跳转对话"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "没有匹配的项目或对话"
-  },
-  "quickSearchExpandAll": {
-    "message": "展开全部回复"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "展开当前对话中所有已折叠回复"
-  },
-  "quickSearchFoldAll": {
-    "message": "折叠全部回复"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "折叠当前对话中的所有长回复"
-  },
-  "quickSearchGroupActions": {
-    "message": "操作"
-  },
-  "quickSearchGroupChats": {
-    "message": "对话"
-  },
-  "quickSearchGroupProjects": {
-    "message": "项目"
-  },
-  "quickSearchHintNavigate": {
-    "message": "切换"
-  },
-  "quickSearchHintNewChat": {
-    "message": "在项目内新建"
-  },
-  "quickSearchHintOpen": {
-    "message": "打开"
-  },
-  "quickSearchPlaceholder": {
-    "message": "搜索项目与对话..."
-  },
   "removeFromProjectNamed": {
     "message": "从 $1 中移出"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "展开回复"
+  },
+  "reviewPromptBody": {
+    "message": "如果它帮你把 Gemini 对话整理得更顺手，欢迎去商店留个评分；有建议或遇到问题也可以直接反馈。",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "关闭提示",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "有建议 / 反馈",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "不再提示",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "好用，去评分",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "觉得 Projects for Gemini 好用吗？",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "连接"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "已添加到 $1"
   },
+  "toastBackupFailed": {
+    "message": "备份失败，请重试。"
+  },
   "toastChatAlreadyMoved": {
     "message": "对话已移动到别处"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "无法移动对话，请重试。"
   },
-  "toastProjectDeleted": {
-    "message": "项目已删除 — 对话仍保留在 Gemini 中"
-  },
-  "toastRemovedFromProject": {
-    "message": "已从项目中移出"
-  },
-  "untitledChat": {
-    "message": "未命名对话"
-  },
-  "toastBackupFailed": {
-    "message": "备份失败，请重试。"
-  },
   "toastProjectCreated": {
     "message": "项目已创建"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "项目已创建，但无法移动对话，请重试。"
+  },
+  "toastProjectDeleted": {
+    "message": "项目已删除 — 对话仍保留在 Gemini 中"
   },
   "toastProjectPinFailed": {
     "message": "无法更新项目置顶状态，请重试。"
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "已取消置顶"
   },
+  "toastRemovedFromProject": {
+    "message": "已从项目中移出"
+  },
   "toastSyncedWithDrive": {
     "message": "已与 Google Drive 同步"
+  },
+  "untitledChat": {
+    "message": "未命名对话"
   }
 }

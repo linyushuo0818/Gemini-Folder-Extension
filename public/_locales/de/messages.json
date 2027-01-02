@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Chat-Ordner & Prompt-Manager",
-    "description": "Extension name in German."
-  },
-  "extDescription": {
-    "message": "Ordne Gemini-Chats in Ordnern & Projekten mit /-Prompt-Bibliothek. Lokal & privat, optional mit Google-Drive-Sync.",
-    "description": "Short description in German."
-  },
-  "reviewPromptTitle": {
-    "message": "Gefällt dir Projects for Gemini?",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "Eine kurze Bewertung hilft anderen, die Erweiterung zu entdecken – oder sag uns direkt, was wir verbessern können.",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "Bewerten",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "Feedback geben",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "Nicht mehr fragen",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "Schließen",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "Google-Konto wird bestätigt..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "Prompt bearbeiten"
   },
+  "extDescription": {
+    "message": "Ordne Gemini-Chats in Ordnern & Projekten mit /-Prompt-Bibliothek. Lokal & privat, optional mit Google-Drive-Sync.",
+    "description": "Short description in German."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Chat-Ordner & Prompt-Manager",
+    "description": "Extension name in German."
+  },
   "iconStyleDuotone": {
     "message": "Duoton"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "Noch keine Chats"
+  },
+  "outlineExpandAll": {
+    "message": "Alle Antworten ausklappen"
+  },
+  "outlineFoldAll": {
+    "message": "Alle Antworten einklappen"
   },
   "outlineFoldedBadge": {
     "message": "Eingeklappt"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "Ungespeicherte Änderungen — Esc erneut drücken zum Verwerfen."
   },
-  "quickSearchAria": {
-    "message": "Schnellsuche für Projekte und Chats"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "Erstelle ein Projekt, um Chats zu ordnen und schnell zu öffnen"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "Keine passenden Projekte oder Chats"
-  },
-  "quickSearchExpandAll": {
-    "message": "Alle Antworten ausklappen"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "Alle eingeklappten Antworten in diesem Chat ausklappen"
-  },
-  "quickSearchFoldAll": {
-    "message": "Alle Antworten einklappen"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "Alle langen Antworten in diesem Chat einklappen"
-  },
-  "quickSearchGroupActions": {
-    "message": "Aktionen"
-  },
-  "quickSearchGroupChats": {
-    "message": "Chats"
-  },
-  "quickSearchGroupProjects": {
-    "message": "Projekte"
-  },
-  "quickSearchHintNavigate": {
-    "message": "Navigieren"
-  },
-  "quickSearchHintNewChat": {
-    "message": "Neuer Chat im Projekt"
-  },
-  "quickSearchHintOpen": {
-    "message": "Öffnen"
-  },
-  "quickSearchPlaceholder": {
-    "message": "Projekte & Chats suchen..."
-  },
   "removeFromProjectNamed": {
     "message": "Aus $1 entfernen"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "Antwort ausklappen"
+  },
+  "reviewPromptBody": {
+    "message": "Eine kurze Bewertung hilft anderen, die Erweiterung zu entdecken – oder sag uns direkt, was wir verbessern können.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Schließen",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Feedback geben",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Nicht mehr fragen",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Bewerten",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Gefällt dir Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "Verbinden"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "Zu $1 hinzugefügt"
   },
+  "toastBackupFailed": {
+    "message": "Sicherung fehlgeschlagen. Bitte erneut versuchen."
+  },
   "toastChatAlreadyMoved": {
     "message": "Chat wurde bereits woandershin verschoben"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "Chat konnte nicht verschoben werden. Bitte erneut versuchen."
   },
-  "toastProjectDeleted": {
-    "message": "Projekt gelöscht — Chats bleiben in Gemini"
-  },
-  "toastRemovedFromProject": {
-    "message": "Aus Projekt entfernt"
-  },
-  "untitledChat": {
-    "message": "Unbenannter Chat"
-  },
-  "toastBackupFailed": {
-    "message": "Sicherung fehlgeschlagen. Bitte erneut versuchen."
-  },
   "toastProjectCreated": {
     "message": "Projekt erstellt"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "Projekt erstellt, aber der Chat konnte nicht verschoben werden. Bitte erneut versuchen."
+  },
+  "toastProjectDeleted": {
+    "message": "Projekt gelöscht — Chats bleiben in Gemini"
   },
   "toastProjectPinFailed": {
     "message": "Projekt-Anheftung konnte nicht aktualisiert werden. Bitte erneut versuchen."
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "Projekt gelöst"
   },
+  "toastRemovedFromProject": {
+    "message": "Aus Projekt entfernt"
+  },
   "toastSyncedWithDrive": {
     "message": "Mit Google Drive synchronisiert"
+  },
+  "untitledChat": {
+    "message": "Unbenannter Chat"
   }
 }

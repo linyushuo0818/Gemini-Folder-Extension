@@ -21,7 +21,7 @@ const MAX_COMPOSER_WRAPPER_BUTTON_COUNT = 16;
 const MAX_COMPOSER_TOOLBAR_CONTROL_HEIGHT = 96;
 
 const EXCLUDED_COMPOSER_ANCESTOR =
-  '#gp-prompt-picker-root, #gp-quick-search-root, #gp-conversation-outline-root, #gemini-projects-host, #gemini-projects-overlay, bard-sidenav, nav, aside, [role="navigation"], [role="complementary"]';
+  '#gp-prompt-picker-root, #gp-conversation-outline-root, #gemini-projects-host, #gemini-projects-overlay, bard-sidenav, nav, aside, [role="navigation"], [role="complementary"]';
 
 function isLexicalElement(el: HTMLElement): boolean {
   const value = el.getAttribute('data-lexical-editor');

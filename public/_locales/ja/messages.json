@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Gemini フォルダ整理・プロンプト管理",
-    "description": "Extension name in Japanese."
-  },
-  "extDescription": {
-    "message": "Gemini のチャットをフォルダ・プロジェクトで整理し、/ プロンプトライブラリで素早く呼び出し。ローカル優先のプライバシー保護と任意の Google Drive 同期に対応。",
-    "description": "Short description in Japanese."
-  },
-  "reviewPromptTitle": {
-    "message": "Projects for Gemini は役立っていますか？",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "気に入っていただけたらストアでの評価が励みになります。ご要望や不具合があればお気軽にフィードバックをお寄せください。",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "評価する",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "フィードバックを送る",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "今後表示しない",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "閉じる",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "Google アカウントを確認中..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "プロンプトを編集"
   },
+  "extDescription": {
+    "message": "Gemini のチャットをフォルダ・プロジェクトで整理し、/ プロンプトライブラリで素早く呼び出し。ローカル優先のプライバシー保護と任意の Google Drive 同期に対応。",
+    "description": "Short description in Japanese."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Gemini フォルダ整理・プロンプト管理",
+    "description": "Extension name in Japanese."
+  },
   "iconStyleDuotone": {
     "message": "デュオトーン"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "チャットはまだありません"
+  },
+  "outlineExpandAll": {
+    "message": "すべての回答を展開"
+  },
+  "outlineFoldAll": {
+    "message": "すべての回答を折りたたむ"
   },
   "outlineFoldedBadge": {
     "message": "折りたたみ済み"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "未保存の変更があります — もう一度 Esc を押すと破棄されます。"
   },
-  "quickSearchAria": {
-    "message": "プロジェクトとチャットをクイック検索"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "プロジェクトを作成してチャットを整理・素早く移動"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "一致するプロジェクトまたはチャットがありません"
-  },
-  "quickSearchExpandAll": {
-    "message": "すべての回答を展開"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "このチャットで折りたたまれたすべての回答を展開します"
-  },
-  "quickSearchFoldAll": {
-    "message": "すべての回答を折りたたむ"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "このチャット内の長い回答をすべて折りたたみます"
-  },
-  "quickSearchGroupActions": {
-    "message": "アクション"
-  },
-  "quickSearchGroupChats": {
-    "message": "チャット"
-  },
-  "quickSearchGroupProjects": {
-    "message": "プロジェクト"
-  },
-  "quickSearchHintNavigate": {
-    "message": "移動"
-  },
-  "quickSearchHintNewChat": {
-    "message": "プロジェクトで新規チャット"
-  },
-  "quickSearchHintOpen": {
-    "message": "開く"
-  },
-  "quickSearchPlaceholder": {
-    "message": "プロジェクトとチャットを検索..."
-  },
   "removeFromProjectNamed": {
     "message": "$1 から削除"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "回答を展開"
+  },
+  "reviewPromptBody": {
+    "message": "気に入っていただけたらストアでの評価が励みになります。ご要望や不具合があればお気軽にフィードバックをお寄せください。",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "閉じる",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "フィードバックを送る",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "今後表示しない",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "評価する",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Projects for Gemini は役立っていますか？",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "接続"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "$1 に追加しました"
   },
+  "toastBackupFailed": {
+    "message": "バックアップに失敗しました。もう一度お試しください。"
+  },
   "toastChatAlreadyMoved": {
     "message": "チャットはすでに別の場所へ移動されています"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "チャットを移動できませんでした。もう一度お試しください。"
   },
-  "toastProjectDeleted": {
-    "message": "プロジェクトを削除しました — チャットは Gemini に残ります"
-  },
-  "toastRemovedFromProject": {
-    "message": "プロジェクトから削除しました"
-  },
-  "untitledChat": {
-    "message": "無題のチャット"
-  },
-  "toastBackupFailed": {
-    "message": "バックアップに失敗しました。もう一度お試しください。"
-  },
   "toastProjectCreated": {
     "message": "プロジェクトを作成しました"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "プロジェクトは作成されましたが、チャットを移動できませんでした。もう一度お試しください。"
+  },
+  "toastProjectDeleted": {
+    "message": "プロジェクトを削除しました — チャットは Gemini に残ります"
   },
   "toastProjectPinFailed": {
     "message": "プロジェクトのピン留めを更新できませんでした。もう一度お試しください。"
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "プロジェクトのピン留めを外しました"
   },
+  "toastRemovedFromProject": {
+    "message": "プロジェクトから削除しました"
+  },
   "toastSyncedWithDrive": {
     "message": "Google Drive と同期しました"
+  },
+  "untitledChat": {
+    "message": "無題のチャット"
   }
 }

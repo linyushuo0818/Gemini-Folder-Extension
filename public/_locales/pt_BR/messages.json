@@ -1,36 +1,4 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Pastas de Chats e Prompts",
-    "description": "Extension name in Brazilian Portuguese."
-  },
-  "extDescription": {
-    "message": "Organize chats do Gemini em pastas e projetos com biblioteca de prompts /. Privacidade local e sincronização opcional no Drive.",
-    "description": "Short description in Brazilian Portuguese."
-  },
-  "reviewPromptTitle": {
-    "message": "Gostando do Projects for Gemini?",
-    "description": "Heading of the gentle in-app rating prompt."
-  },
-  "reviewPromptBody": {
-    "message": "Uma avaliação rápida ajuda mais pessoas a encontrar a extensão — ou conte para nós o que podemos melhorar.",
-    "description": "Body copy of the gentle in-app rating prompt."
-  },
-  "reviewPromptRateCta": {
-    "message": "Avaliar na loja",
-    "description": "Primary CTA button opening the extension store reviews page."
-  },
-  "reviewPromptFeedbackCta": {
-    "message": "Enviar feedback",
-    "description": "Secondary CTA button opening the feedback/issues page."
-  },
-  "reviewPromptNeverCta": {
-    "message": "Não perguntar novamente",
-    "description": "Link button to permanently dismiss the rating prompt."
-  },
-  "reviewPromptCloseAria": {
-    "message": "Fechar",
-    "description": "Accessible label for closing the rating prompt."
-  },
   "accountConfirming": {
     "message": "Confirmando sua conta do Google..."
   },
@@ -112,6 +80,14 @@
   "editPromptTitle": {
     "message": "Editar prompt"
   },
+  "extDescription": {
+    "message": "Organize chats do Gemini em pastas e projetos com biblioteca de prompts /. Privacidade local e sincronização opcional no Drive.",
+    "description": "Short description in Brazilian Portuguese."
+  },
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Pastas de Chats e Prompts",
+    "description": "Extension name in Brazilian Portuguese."
+  },
   "iconStyleDuotone": {
     "message": "Duotone"
   },
@@ -150,6 +126,12 @@
   },
   "noChatsYet": {
     "message": "Nenhuma conversa ainda"
+  },
+  "outlineExpandAll": {
+    "message": "Expandir todas as respostas"
+  },
+  "outlineFoldAll": {
+    "message": "Recolher todas as respostas"
   },
   "outlineFoldedBadge": {
     "message": "Recolhida"
@@ -259,48 +241,6 @@
   "promptUnsavedEsc": {
     "message": "Alterações não salvas — pressione Esc novamente para descartar."
   },
-  "quickSearchAria": {
-    "message": "Busca rápida de projetos e conversas"
-  },
-  "quickSearchEmptyDefault": {
-    "message": "Crie um projeto para organizar e acessar conversas rapidamente"
-  },
-  "quickSearchEmptyQuery": {
-    "message": "Nenhum projeto ou conversa correspondente"
-  },
-  "quickSearchExpandAll": {
-    "message": "Expandir todas as respostas"
-  },
-  "quickSearchExpandAllDesc": {
-    "message": "Expande todas as respostas recolhidas nesta conversa"
-  },
-  "quickSearchFoldAll": {
-    "message": "Recolher todas as respostas"
-  },
-  "quickSearchFoldAllDesc": {
-    "message": "Recolhe todas as respostas longas nesta conversa"
-  },
-  "quickSearchGroupActions": {
-    "message": "Ações"
-  },
-  "quickSearchGroupChats": {
-    "message": "Conversas"
-  },
-  "quickSearchGroupProjects": {
-    "message": "Projetos"
-  },
-  "quickSearchHintNavigate": {
-    "message": "Navegar"
-  },
-  "quickSearchHintNewChat": {
-    "message": "Nova conversa no projeto"
-  },
-  "quickSearchHintOpen": {
-    "message": "Abrir"
-  },
-  "quickSearchPlaceholder": {
-    "message": "Pesquisar projetos e conversas..."
-  },
   "removeFromProjectNamed": {
     "message": "Remover de $1"
   },
@@ -309,6 +249,30 @@
   },
   "responseFoldExpand": {
     "message": "Expandir resposta"
+  },
+  "reviewPromptBody": {
+    "message": "Uma avaliação rápida ajuda mais pessoas a encontrar a extensão — ou conte para nós o que podemos melhorar.",
+    "description": "Body copy of the gentle in-app rating prompt."
+  },
+  "reviewPromptCloseAria": {
+    "message": "Fechar",
+    "description": "Accessible label for closing the rating prompt."
+  },
+  "reviewPromptFeedbackCta": {
+    "message": "Enviar feedback",
+    "description": "Secondary CTA button opening the feedback/issues page."
+  },
+  "reviewPromptNeverCta": {
+    "message": "Não perguntar novamente",
+    "description": "Link button to permanently dismiss the rating prompt."
+  },
+  "reviewPromptRateCta": {
+    "message": "Avaliar na loja",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Gostando do Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
   },
   "syncConnect": {
     "message": "Conectar"
@@ -361,6 +325,9 @@
   "toastAddedToProject": {
     "message": "Adicionado a $1"
   },
+  "toastBackupFailed": {
+    "message": "Falha no backup. Tente novamente."
+  },
   "toastChatAlreadyMoved": {
     "message": "A conversa já foi movida para outro lugar"
   },
@@ -370,23 +337,14 @@
   "toastMoveFailed": {
     "message": "Não foi possível mover a conversa. Tente novamente."
   },
-  "toastProjectDeleted": {
-    "message": "Projeto excluído — as conversas continuam no Gemini"
-  },
-  "toastRemovedFromProject": {
-    "message": "Removido do projeto"
-  },
-  "untitledChat": {
-    "message": "Conversa sem título"
-  },
-  "toastBackupFailed": {
-    "message": "Falha no backup. Tente novamente."
-  },
   "toastProjectCreated": {
     "message": "Projeto criado"
   },
   "toastProjectCreatedMoveFailed": {
     "message": "Projeto criado, mas não foi possível mover a conversa. Tente novamente."
+  },
+  "toastProjectDeleted": {
+    "message": "Projeto excluído — as conversas continuam no Gemini"
   },
   "toastProjectPinFailed": {
     "message": "Não foi possível atualizar a fixação do projeto. Tente novamente."
@@ -400,7 +358,13 @@
   "toastProjectUnpinned": {
     "message": "Projeto desafixado"
   },
+  "toastRemovedFromProject": {
+    "message": "Removido do projeto"
+  },
   "toastSyncedWithDrive": {
     "message": "Sincronizado com o Google Drive"
+  },
+  "untitledChat": {
+    "message": "Conversa sem título"
   }
 }

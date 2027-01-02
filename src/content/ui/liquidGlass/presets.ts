@@ -31,36 +31,37 @@ export const NEUTRAL_CONTROL_GLASS_OPTICS: GlassOptics = {
   }
 };
 
-// 主确认圆形按钮（✓）启用态液态玻璃参数：与开关统一采用清爽液态蓝，深浅色均配纯白图标。
+// 主确认圆形按钮（✓）启用态液态玻璃参数：单层通透液态蓝，收窄倒角与内描边避免小尺寸圆形出现双重套圈。
 export const PRIMARY_ACTION_GLASS_OPTICS: GlassOptics = {
   tintColor: '#3187f8',
   borderColor: '#ffffff',
-  borderAlpha: 0.38,
+  borderAlpha: 0.16,
   outlineColor: '#1a5cc8',
-  outlineAlpha: 0.18,
-  outlineWidth: 0.85,
-  frostMix: 0.62,
-  inner: 0.2,
-  reflection: 0.36,
+  outlineAlpha: 0.08,
+  outlineWidth: 0.75,
+  bevel: 0.52,
+  frostMix: 0.72,
+  inner: 0.1,
+  reflection: 0.16,
   caustic: 0,
-  rim: 0.94,
-  mirror: 0.22,
-  refraction: 1.18,
-  magnify: 0.08,
-  dispersion: 0.12,
-  saturation: 1.18,
+  rim: 0.42,
+  mirror: 0.14,
+  refraction: 0.85,
+  magnify: 0.04,
+  dispersion: 0.04,
+  saturation: 1.12,
   cursorLight: true,
-  shadow: 0.45,
-  shadowSoftness: 1.5,
-  shadowOffset: 0.8,
+  shadow: 0.38,
+  shadowSoftness: 1.35,
+  shadowOffset: 0.7,
   shadowFlush: true,
   dark: {
     tintColor: '#3b8eff',
-    tint: 0.82,
+    tint: 0.84,
     borderColor: '#ffffff',
-    borderAlpha: 0.28,
+    borderAlpha: 0.14,
     outlineColor: '#000000',
-    outlineAlpha: 0.22
+    outlineAlpha: 0.16
   }
 };
 

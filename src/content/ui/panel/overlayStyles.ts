@@ -502,11 +502,28 @@ export const OVERLAY_STYLES_CSS = `
   }
   .gp-menu-item:hover { background: var(--gp-hover); transform: none; }
   .gp-menu-item.danger { color: var(--gp-danger); }
-  .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-chat-menu, .gp-submenu {
+  .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-submenu {
     --gp-hover: light-dark(rgb(38 48 64 / .07), rgb(255 255 255 / .1));
     background: light-dark(rgb(252 253 255 / .84), rgb(32 33 36 / .88));
     backdrop-filter: blur(24px) saturate(120%);
     box-shadow: inset 0 1px 0 var(--gp-glass-rim), 0 10px 32px rgb(10 18 32 / .14), 0 2px 6px rgb(10 18 32 / .06);
+  }
+  /* 父菜单内部挂载 position: fixed 子菜单：禁止在 .gp-chat-menu 自身设置 backdrop-filter/transform，改由伪元素承载磨砂玻璃以免劫持子菜单包含块。 */
+  .gp-chat-menu {
+    --gp-hover: light-dark(rgb(38 48 64 / .07), rgb(255 255 255 / .1));
+    background: transparent;
+    box-shadow: inset 0 1px 0 var(--gp-glass-rim), 0 10px 32px rgb(10 18 32 / .14), 0 2px 6px rgb(10 18 32 / .06);
+  }
+  .gp-chat-menu::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    corner-shape: inherit;
+    background: light-dark(rgb(252 253 255 / .84), rgb(32 33 36 / .88));
+    backdrop-filter: blur(24px) saturate(120%);
+    pointer-events: none;
   }
   .gp-project-menu[data-gp-motion="menu"]:not([data-gp-motion-state="open"]) { transform: scale(.86); }
   .gp-project-menu {
@@ -616,7 +633,7 @@ export const OVERLAY_STYLES_CSS = `
   .gp-menu-switch.checked .gp-menu-switch-knob { transform: translateX(var(--gp-knob-shift)); }
   .gp-menu-item:active .gp-menu-switch-knob { scale: 1.08; background: rgb(255 255 255 / .92); }
   @media (prefers-reduced-transparency: reduce) {
-    .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-chat-menu, .gp-submenu { background: var(--gp-surface); backdrop-filter: none; }
+    .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-submenu, .gp-chat-menu::before { background: var(--gp-surface); backdrop-filter: none; }
   }
   .gp-sync-row-wrap { display: flex; align-items: center; gap: 2px; }
   .gp-sync-row-wrap .gp-sync-row, .gp-sync-row-wrap .gp-sync-header { flex: 1 1 auto; min-width: 0; width: auto; }

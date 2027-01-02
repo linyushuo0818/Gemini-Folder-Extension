@@ -1,9 +1,5 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  buildQuickSearchEntries,
-  createQuickSearchPalette
-} from '../src/content/ui/quickSearchPalette';
 import { createConversationOutline } from '../src/content/ui/conversationOutline';
 import {
   disposeGeminiResponseFolding,
@@ -12,15 +8,11 @@ import {
   setAllResponsesFolded,
   setResponseFoldingAccountContext
 } from '../src/content/gemini/responseFolding';
-import type { Project, RuntimeState } from '../src/shared/types';
+import { OVERLAY_STYLES_CSS } from '../src/content/ui/panel/overlayStyles';
 import {
   addElement,
   createDomFixture,
   FixtureButtonElement,
-  FixtureElement,
-  FixtureEvent,
-  FixtureInputElement,
-  FixtureKeyboardEvent,
   restoreDomGlobals
 } from './helpers/domFixture';
 
@@ -31,100 +23,10 @@ afterEach(() => {
   restoreDomGlobals();
 });
 
-function makeProject(id: string, name: string, isPinned = false): Project {
-  return {
-    id,
-    name,
-    icon: 'default',
-    iconStyle: 'duotone',
-    isPinned,
-    createdAt: 1000,
-    updatedAt: 1000,
-    sortIndex: 0
-  };
-}
-
-function makeState(): RuntimeState {
-  const p1 = makeProject('p1', 'Research', true);
-  const p2 = makeProject('p2', 'Engineering', false);
-  return {
-    projects: [p1, p2],
-    chatIndex: new Map([
-      ['c1', { conversationId: 'c1', title: 'WebGL2 Refraction Notes', projectId: 'p2', updatedAt: 3000, lastUrl: '/app/c1' }],
-      ['c2', { conversationId: 'c2', title: 'Literature Review Plan', projectId: 'p1', updatedAt: 2000, lastUrl: '/app/c2' }],
-      ['c3', { conversationId: 'c3', title: 'Unassigned Chat', projectId: null, updatedAt: 4000, lastUrl: '/app/c3' }]
-    ]),
-    expandedProjectIds: new Set(),
-    nativeConversationIds: new Set(['c1', 'c2', 'c3']),
-    unreadConversationIds: new Set(),
-    activeConversationId: 'c1',
-    uiPrefs: { projectsCollapsed: false, iconMotionEnabled: true }
-  };
-}
-
-test('buildQuickSearchEntries ranks matching projects and project chats without leaking unassigned chats', () => {
-  const state = makeState();
-
-  const defaultEntries = buildQuickSearchEntries(state, '');
-  assert.equal(defaultEntries.filter((e) => e.kind === 'project').length, 2);
-  assert.equal(defaultEntries.filter((e) => e.kind === 'chat').length, 2);
-  assert.equal(defaultEntries.some((e) => e.kind === 'chat' && e.chat.conversationId === 'c3'), false);
-
-  const webglEntries = buildQuickSearchEntries(state, 'webgl');
-  assert.equal(webglEntries.length, 1);
-  assert.equal(webglEntries[0].kind, 'chat');
-  assert.equal(webglEntries[0].kind === 'chat' && webglEntries[0].chat.conversationId, 'c1');
-});
-
-test('QuickSearchPalette opens on Alt+K (leaving Cmd/Ctrl+K to Gemini), filters projects/chats, and invokes callbacks', () => {
-  const dom = createDomFixture({ lang: 'en', reducedMotion: true });
-  const state = makeState();
-  const openedChats: string[] = [];
-  const newChatProjects: string[] = [];
-  const selectedProjects: string[] = [];
-  let accountConfirmed = true;
-
-  const palette = createQuickSearchPalette(dom.document as unknown as Document, dom.window as unknown as Window, {
-    getState: () => state,
-    isAccountConfirmed: () => accountConfirmed,
-    onSelectProject: (id) => selectedProjects.push(id),
-    onNewChatInProject: (id) => newChatProjects.push(id),
-    onOpenChat: (id) => openedChats.push(id)
-  });
-  cleanups.push(() => palette.dispose());
-
-  // Cmd+K must NOT hijack Gemini native search
-  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
-  assert.equal(palette.isOpen(), false);
-
-  // Alt+K opens palette
-  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'k', altKey: true, bubbles: true, cancelable: true }));
-  assert.equal(palette.isOpen(), true);
-
-  const host = dom.document.getElementById('gp-quick-search-root')!;
-  const shadow = host.shadowRoot!;
-  const input = shadow.querySelector<FixtureInputElement>('#qs-input')!;
-
-  // Filter for "research", Shift+Enter starts new chat in that project
-  input.value = 'research';
-  input.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
-  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
-  assert.deepEqual(newChatProjects, ['p1']);
-  assert.equal(palette.isOpen(), false);
-
-  // Reopen, filter for "refraction", press Enter to open chat
-  palette.open();
-  input.value = 'refraction';
-  input.dispatchEvent(new FixtureEvent('input', { bubbles: true }));
-  dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  assert.deepEqual(openedChats, ['c1']);
-  assert.equal(palette.isOpen(), false);
-
-  // Unconfirmed account refuses to open
-  accountConfirmed = false;
-  palette.open();
-  assert.equal(palette.isOpen(), false);
-  assert.deepEqual(selectedProjects, []);
+test('chat menu does not apply backdrop-filter directly to .gp-chat-menu so fixed Move to Project submenu stays viewport-positioned', () => {
+  const directBackdropRules = OVERLAY_STYLES_CSS.match(/[^{}]*\.gp-chat-menu\b(?!::before)[^{}]*\{[^}]*backdrop-filter\s*:/g);
+  assert.equal(directBackdropRules, null, 'Applying backdrop-filter directly to .gp-chat-menu breaks position:fixed .gp-submenu');
+  assert.ok(OVERLAY_STYLES_CSS.includes('.gp-chat-menu::before'), 'Frosted glass layer should live on .gp-chat-menu::before');
 });
 
 test('ConversationOutline appears for long chats (>= 3 turns) and folds/expands all responses cleanly', async () => {

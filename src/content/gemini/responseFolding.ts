@@ -27,7 +27,7 @@ const ROOT_KEY_ATTR = 'data-gp-rf-key';
 const BUTTON_BOUND_ATTR = 'data-gp-rf-bound';
 
 const EXCLUDED_ROOT_SELECTOR =
-  '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root, #gp-quick-search-root, #gp-conversation-outline-root';
+  '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root, #gp-conversation-outline-root';
 const IGNORED_MUTATION_SELECTOR =
   `${EXCLUDED_ROOT_SELECTOR}, [${UI_ATTR}], nav, aside, bard-sidenav, input-area-v2, [data-node-type="input-area"], .input-area, rich-textarea`;
 const DEFAULT_MIN_TEXT = 140;

@@ -28,12 +28,10 @@ import { getConversationId } from '../dom/anchors';
 import { navigateToNativeConversation } from '../dom/chatDom';
 import {
   disposeGeminiResponseFolding,
-  getObservedResponseCount,
   initGeminiResponseFolding,
   isResponseFoldingEnabled,
   RESPONSE_FOLDING_ENABLED_KEY,
   type ResponseFoldingAccountContext,
-  setAllResponsesFolded,
   setResponseFoldingAccountContext,
   setResponseFoldingEnabled
 } from '../gemini/responseFolding';
@@ -52,7 +50,6 @@ import {
 } from '../prompts/store';
 import { prefersReducedMotion } from '../ui/motion';
 import { createConversationOutline, type ConversationOutlineHandle } from '../ui/conversationOutline';
-import { createQuickSearchPalette, type QuickSearchPalette } from '../ui/quickSearchPalette';
 import type { ConnectGoogleDriveResult, LegacyDriveChoiceResponse } from '../ui/projectsPanel';
 import { showReviewPromptCard } from '../ui/reviewPromptCard';
 import { createDeletedChatOpenTracker } from './deletedChatOpenTracker';
@@ -160,7 +157,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
   let promptStoreInstance: PromptStore | null = null;
   let promptsHandle: { dispose(): void } | null = null;
   let disposeResponseFolding: (() => void) | null = null;
-  let quickSearchPalette: QuickSearchPalette | null = null;
   let conversationOutline: ConversationOutlineHandle | null = null;
 
   function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -282,7 +278,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     }
     dragCoordinator.clearDragFeedback();
     nativeChatSync.onAccountContextChanged(null, prevScopeKey);
-    quickSearchPalette?.close(false);
     conversationOutline?.setVisible(false);
     sidebarLifecycle.getPanel()?.closeAllOverlays();
     sidebarLifecycle.getPanel()?.setSyncStatus(syncStatus);
@@ -347,7 +342,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     return Boolean(
       sidebarLifecycle.hasActiveOverlay() ||
       prompts.isUiOpen() ||
-      quickSearchPalette?.isOpen() ||
       doc.querySelector('[role="dialog"][aria-modal="true"]')
     );
   }
@@ -1299,44 +1293,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       promptStoreInstance.onUsage = () => scheduleReviewPromptCheck(2000);
       promptsHandle = prompts.bootstrap({ store: promptStoreInstance });
     });
-    runStage('quickSearch', () => {
-      quickSearchPalette = createQuickSearchPalette(doc, win, {
-        getState: () => state,
-        isAccountConfirmed,
-        isBlockedByOtherModal: () =>
-          Boolean(
-            sidebarLifecycle.hasActiveOverlay() ||
-            prompts.isUiOpen() ||
-            doc.querySelector('[role="dialog"][aria-modal="true"]')
-          ),
-        onSelectProject: (projectId) => {
-          if (!isAccountConfirmed() || !activeEmail) return;
-          if (state.uiPrefs.projectsCollapsed) {
-            handleToggleCollapse(false);
-          }
-          if (!state.expandedProjectIds.has(projectId)) {
-            state.expandedProjectIds.add(projectId);
-            persistExpandedProjectsForScope(activeEmail, state.expandedProjectIds);
-            sidebarLifecycle.getPanel()?.render(state);
-          }
-        },
-        onNewChatInProject: (projectId) => newChatCoordinator.handleNewChatInProject(projectId),
-        onOpenChat: (conversationId, projectId, fallbackHref) => {
-          if (projectId && activeEmail) {
-            if (state.uiPrefs.projectsCollapsed) {
-              handleToggleCollapse(false);
-            }
-            if (!state.expandedProjectIds.has(projectId)) {
-              state.expandedProjectIds.add(projectId);
-              persistExpandedProjectsForScope(activeEmail, state.expandedProjectIds);
-              sidebarLifecycle.getPanel()?.render(state);
-            }
-          }
-          deletedChatOpenTracker.recordOpenChatAttempt(conversationId);
-          navigateToNativeConversation(conversationId, fallbackHref);
-        }
-      });
-    });
     runStage('conversationOutline', () => {
       conversationOutline = createConversationOutline({
         doc,
@@ -1391,8 +1347,6 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
     nativeChatSync.dispose();
     promptsHandle?.dispose();
     promptsHandle = null;
-    quickSearchPalette?.dispose();
-    quickSearchPalette = null;
     conversationOutline?.dispose();
     conversationOutline = null;
     promptStoreInstance?.dispose();
