@@ -4,6 +4,8 @@ export interface Prompt {
   id: string;
   title: string;
   content: string;
+  isPinned?: boolean;
+  sortIndex?: number;
   createdAt: number;
   updatedAt: number;
   usageCount: number;
@@ -78,7 +80,7 @@ export function sanitizePrompt(
   if (!isSafeId(id) || (strict && (!title.trim() || !content.trim()))) return null;
 
   const now = Date.now();
-  return {
+  const prompt: Prompt = {
     id,
     title: title || 'Untitled',
     content,
@@ -87,6 +89,58 @@ export function sanitizePrompt(
     usageCount: typeof entry.usageCount === 'number' && Number.isFinite(entry.usageCount) ? entry.usageCount : 0,
     lastUsedAt: typeof entry.lastUsedAt === 'number' && Number.isFinite(entry.lastUsedAt) ? entry.lastUsedAt : 0
   };
+  if (entry.isPinned === true) {
+    prompt.isPinned = true;
+  }
+  if (typeof entry.sortIndex === 'number' && Number.isFinite(entry.sortIndex)) {
+    prompt.sortIndex = entry.sortIndex;
+  }
+  return prompt;
+}
+
+const PROMPT_VAR_PATTERN = /\{\{([^{}\r\n]+)\}\}/g;
+
+/** 按首次出现顺序提取提示词中的唯一 {{variable}} 变量名。 */
+export function extractPromptVariables(content: string): string[] {
+  const seen = new Set<string>();
+  const vars: string[] = [];
+  PROMPT_VAR_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PROMPT_VAR_PATTERN.exec(content)) !== null) {
+    const name = match[1].trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    vars.push(name);
+  }
+  return vars;
+}
+
+/** 将用户填写的变量值替换进提示词正文；留空的变量保留原占位符以免误删。 */
+export function fillPromptVariables(content: string, values: Record<string, string>): string {
+  return content.replace(PROMPT_VAR_PATTERN, (raw, rawName: string) => {
+    const name = rawName.trim();
+    if (!name || !Object.hasOwn(values, name)) return raw;
+    const replacement = values[name];
+    return replacement !== '' ? replacement : raw;
+  });
+}
+
+/** 置顶优先，同组内有自定义顺序按 sortIndex 升序，否则按最近使用与更新时间降序。 */
+export function sortPrompts(prompts: Prompt[]): Prompt[] {
+  return [...prompts].sort((a, b) => {
+    const aPinned = a.isPinned === true ? 1 : 0;
+    const bPinned = b.isPinned === true ? 1 : 0;
+    if (aPinned !== bPinned) return bPinned - aPinned;
+    const aHasSort = typeof a.sortIndex === 'number' && Number.isFinite(a.sortIndex);
+    const bHasSort = typeof b.sortIndex === 'number' && Number.isFinite(b.sortIndex);
+    if (aHasSort && bHasSort && a.sortIndex !== b.sortIndex) {
+      return a.sortIndex! - b.sortIndex!;
+    }
+    if (aHasSort !== bHasSort) return aHasSort ? -1 : 1;
+    if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 }
 
 // 兼容旧版数据结构，平滑忽略已下线的 tags / tagMeta / isFavorite 字段。

@@ -57,6 +57,8 @@ export interface SyncPrompt {
   id: string;
   title: string;
   content: string;
+  isPinned?: boolean;
+  sortIndex?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -214,13 +216,18 @@ export function chatToSync(chat: ChatRef): SyncChat | null {
 }
 
 export function promptToSync(prompt: Prompt): SyncPrompt {
-  return {
+  const out: SyncPrompt = {
     id: prompt.id,
     title: prompt.title,
     content: prompt.content,
     createdAt: prompt.createdAt,
     updatedAt: prompt.updatedAt
   };
+  if (prompt.isPinned === true) out.isPinned = true;
+  if (typeof prompt.sortIndex === 'number' && Number.isFinite(prompt.sortIndex)) {
+    out.sortIndex = prompt.sortIndex;
+  }
+  return out;
 }
 
 export function sortSyncProjects(projects: SyncProject[]): SyncProject[] {
@@ -594,7 +601,7 @@ function canonicalChatKey(c: SyncChat): string {
 }
 
 function canonicalPromptKey(p: SyncPrompt): string {
-  return JSON.stringify([p.id, p.title, p.content, p.createdAt, p.updatedAt]);
+  return JSON.stringify([p.id, p.title, p.content, p.isPinned === true, p.sortIndex ?? null, p.createdAt, p.updatedAt]);
 }
 
 function syncProjectContentEquals(a: SyncProject, b: SyncProject): boolean {
@@ -627,6 +634,8 @@ function syncPromptEquals(a: SyncPrompt, b: SyncPrompt): boolean {
     a.id === b.id &&
     a.title === b.title &&
     a.content === b.content &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    (a.sortIndex ?? undefined) === (b.sortIndex ?? undefined) &&
     a.createdAt === b.createdAt &&
     a.updatedAt === b.updatedAt
   );
@@ -666,6 +675,8 @@ function promptEquals(a: Prompt, b: Prompt): boolean {
     a.id === b.id &&
     a.title === b.title &&
     a.content === b.content &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    (a.sortIndex ?? undefined) === (b.sortIndex ?? undefined) &&
     a.createdAt === b.createdAt &&
     a.updatedAt === b.updatedAt &&
     a.usageCount === b.usageCount &&
@@ -996,7 +1007,7 @@ export function mergeSyncData(
     if (tombstone >= winner.updatedAt) {
       mergedTombstones.prompts[id] = tombstone;
     } else {
-      mergedPromptsMap[id] = {
+      const mergedPrompt: Prompt = {
         id: winner.id,
         title: winner.title,
         content: winner.content,
@@ -1005,6 +1016,11 @@ export function mergeSyncData(
         usageCount: localFull?.usageCount ?? 0,
         lastUsedAt: localFull?.lastUsedAt ?? 0
       };
+      if (winner.isPinned === true) mergedPrompt.isPinned = true;
+      if (typeof winner.sortIndex === 'number' && Number.isFinite(winner.sortIndex)) {
+        mergedPrompt.sortIndex = winner.sortIndex;
+      }
+      mergedPromptsMap[id] = mergedPrompt;
     }
   }
 
@@ -1129,7 +1145,7 @@ export function mergeLegacySnapshotAdditive(
     ) {
       continue;
     }
-    promptsMap[legacyPrompt.id] = {
+    const migratedPrompt: Prompt = {
       id: legacyPrompt.id,
       title: legacyPrompt.title,
       content: legacyPrompt.content,
@@ -1138,6 +1154,11 @@ export function mergeLegacySnapshotAdditive(
       usageCount: 0,
       lastUsedAt: 0
     };
+    if (legacyPrompt.isPinned === true) migratedPrompt.isPinned = true;
+    if (typeof legacyPrompt.sortIndex === 'number' && Number.isFinite(legacyPrompt.sortIndex)) {
+      migratedPrompt.sortIndex = legacyPrompt.sortIndex;
+    }
+    promptsMap[legacyPrompt.id] = migratedPrompt;
     if (seedId) existingSeedIds.add(seedId);
   }
 

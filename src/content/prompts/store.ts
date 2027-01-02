@@ -1,4 +1,4 @@
-import { PROMPTS_KEY, Prompt, PromptsData } from '../../shared/prompts';
+import { PROMPTS_KEY, Prompt, PromptsData, sortPrompts } from '../../shared/prompts';
 import { BackgroundRequest, BackgroundResponse } from '../../shared/types';
 import { getWebext, runtimeSendMessage } from '../../shared/webext';
 
@@ -161,15 +161,22 @@ export class PromptStore {
 
   public getAll(): Prompt[] {
     if (this.accountContext.status !== 'resolved' || !this.cache) return [];
-    return Object.values(this.cache.prompts).sort((a, b) => {
-      if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
-      return b.updatedAt - a.updatedAt;
-    });
+    return sortPrompts(Object.values(this.cache.prompts));
   }
 
   public async save(prompt: Pick<Prompt, 'title' | 'content'> & { id?: string }): Promise<void> {
     const detectedEmail = this.requireResolvedEmail();
     await this.send({ type: 'savePrompt', detectedEmail, prompt });
+  }
+
+  public async setPinned(id: string, isPinned: boolean): Promise<void> {
+    const detectedEmail = this.requireResolvedEmail();
+    await this.send({ type: 'setPromptPinned', detectedEmail, id, isPinned });
+  }
+
+  public async reorder(orderedIds: string[], pinnedGroup: boolean): Promise<void> {
+    const detectedEmail = this.requireResolvedEmail();
+    await this.send({ type: 'reorderPrompts', detectedEmail, orderedIds, pinnedGroup });
   }
 
   public async delete(id: string): Promise<void> {

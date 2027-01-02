@@ -1,3 +1,4 @@
+import { extractPromptVariables } from '../../shared/prompts';
 import {
   clearAdaptReader,
   clearDomSnapshotScratch,
@@ -342,7 +343,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
           <div class="form-group content-group">
             <textarea class="form-textarea" id="prompt-content" aria-label="Prompt" placeholder="Prompt">${safeContent}</textarea>
             <div class="content-meta">
-              <div class="form-hint"><code>{{variable}}</code></div>
+              <div class="content-vars" id="content-vars" hidden></div>
               <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
             </div>
           </div>
@@ -364,11 +365,30 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
 
     const titleInput = overlay.querySelector('#prompt-title') as HTMLInputElement | null;
     const contentInput = overlay.querySelector('#prompt-content') as HTMLTextAreaElement | null;
+    const contentVarsEl = overlay.querySelector('#content-vars') as HTMLElement | null;
     const tokenEstimateEl = overlay.querySelector('#content-token-estimate') as HTMLElement | null;
     const saveBtn = overlay.querySelector('#modal-save') as HTMLButtonElement | null;
     const updateContentMeta = () => {
+      const value = contentInput?.value || '';
       if (tokenEstimateEl) {
-        tokenEstimateEl.textContent = `~${estimateTokens(contentInput?.value || '')} tokens`;
+        tokenEstimateEl.textContent = `~${estimateTokens(value)} tokens`;
+      }
+      if (contentVarsEl) {
+        const vars = extractPromptVariables(value);
+        contentVarsEl.replaceChildren();
+        contentVarsEl.hidden = vars.length === 0;
+        for (const name of vars.slice(0, 6)) {
+          const chip = document.createElement('code');
+          chip.className = 'content-var-chip';
+          chip.textContent = `{{${name}}}`;
+          contentVarsEl.appendChild(chip);
+        }
+        if (vars.length > 6) {
+          const more = document.createElement('span');
+          more.className = 'content-var-more';
+          more.textContent = `+${vars.length - 6}`;
+          contentVarsEl.appendChild(more);
+        }
       }
     };
     const updateSaveEnabled = () => {

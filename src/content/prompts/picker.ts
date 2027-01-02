@@ -1,3 +1,4 @@
+import { extractPromptVariables, fillPromptVariables } from '../../shared/prompts';
 import { Prompt, PromptStore, promptStore } from './store';
 import {
   captureComposer,
@@ -18,6 +19,7 @@ import {
   clearDomSnapshotScratch,
   mountGlassLayer,
   NEUTRAL_CONTROL_GLASS_OPTICS,
+  PRIMARY_ACTION_GLASS_OPTICS,
   SHADOW_GLASS_CSS,
   type GlassLayerHandle
 } from '../ui/liquidGlass';
@@ -33,7 +35,11 @@ const FLOATING_CONTROL_SIZE = 34;
 const ICONS = {
   search: renderUiIcon('search', 18),
   plus: renderUiIcon('plus', 20),
-  edit: renderUiIcon('pencilLine', 18)
+  edit: renderUiIcon('pencilLine', 18),
+  pin: renderUiIcon('pin', 14),
+  pinFilled: renderUiIcon('pinFilled', 14),
+  back: renderUiIcon('chevronRight', 18),
+  check: renderUiIcon('check', 18)
 };
 
 export class PromptPicker {
@@ -69,8 +75,15 @@ export class PromptPicker {
   private refreshAttemptSeq = 0;
   private searchGlass: GlassLayerHandle | null = null;
   private createGlass: GlassLayerHandle | null = null;
+  private varRawGlass: GlassLayerHandle | null = null;
+  private varInsertGlass: GlassLayerHandle | null = null;
   private glassRepaintFrame = 0;
   private currentTheme: GeminiTheme = 'light';
+  private pendingVariableFill: { prompt: Prompt; variables: string[]; keepOpen: boolean } | null = null;
+  private draggedPromptId: string | null = null;
+  private draggedPinnedGroup: boolean | null = null;
+  private dropTargetId: string | null = null;
+  private dropPosition: 'before' | 'after' | null = null;
 
   constructor(store: PromptStore = promptStore) {
     this.store = store;
@@ -107,6 +120,9 @@ export class PromptPicker {
         // 账号切换或失联时关闭旧账号的编辑弹窗，防止误保存到新账号。
         this.editorModal.close(false, true);
       }
+      if (scopeChanged && this.pendingVariableFill) {
+        this.exitVariableFill(false);
+      }
       this.loadError = false;
       if (this.searchQuery === '') this.lockedHeight = null;
       if (this.isOpen) {
@@ -132,6 +148,8 @@ export class PromptPicker {
         event.stopPropagation();
         if (editing) {
           this.editorModal.requestClose('escape');
+        } else if (this.pendingVariableFill) {
+          this.exitVariableFill(true);
         } else if (this.searchQuery) {
           this.clearSearch(true);
         } else {
@@ -141,7 +159,9 @@ export class PromptPicker {
       }
       if (!event.composedPath().includes(this.host)) return;
       if (event.key === 'Tab') {
-        const scope = this.shadow.querySelector(editing ? '#modal-overlay' : '.picker')!;
+        const scope = this.shadow.querySelector(
+          editing ? '#modal-overlay' : this.pendingVariableFill ? '#var-fill-view' : '.picker'
+        )!;
         const controls = Array.from(scope.querySelectorAll<HTMLElement>('button:not(:disabled), input, textarea'))
           .filter((control) => control.getClientRects().length > 0);
         const active = this.shadow.activeElement as HTMLElement;
@@ -154,17 +174,17 @@ export class PromptPicker {
         }
         return;
       }
-      if (editing) return;
+      if (editing || this.pendingVariableFill) return;
       const target = event.composedPath()[0];
       if (!(target instanceof HTMLElement) || !target.matches('.search-input, .item-insert')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         this.setKeyboardNavigating(true);
         this.moveSelection(event.key === 'ArrowDown' ? 1 : -1);
-      } else if (event.key === 'Enter' && (target.matches('.search-input') || event.ctrlKey || event.metaKey)) {
+      } else if (event.key === 'Enter' && (target.matches('.search-input') || event.ctrlKey || event.metaKey || event.shiftKey)) {
         event.preventDefault();
         if (target.matches('.item-insert')) this.selectedPromptId = target.closest<HTMLElement>('.item')?.dataset.id ?? null;
-        this.insertSelectedPrompt(event.ctrlKey || event.metaKey);
+        this.insertSelectedPrompt(event.ctrlKey || event.metaKey, event.shiftKey);
       }
     }, { capture: true, signal });
   }
@@ -192,6 +212,8 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.pendingVariableFill = null;
+    this.clearPromptDragState();
     this.unmountGlass();
     this.stopPositionTracking();
     this.editorModal.dispose();
@@ -231,6 +253,8 @@ export class PromptPicker {
     this.visiblePromptIds = [];
     this.searchQuery = '';
     this.loadError = false;
+    this.exitVariableFill(false);
+    this.clearPromptDragState();
     this.setKeyboardNavigating(false);
     this.hasPointerSample = false;
     const account = this.store.getAccountContext();
@@ -273,6 +297,8 @@ export class PromptPicker {
     this.isOpen = false;
     this.session = null;
     this.opener = null;
+    this.exitVariableFill(false);
+    this.clearPromptDragState();
     this.unmountGlass();
     this.stopPositionTracking();
     if (this.isEditing()) this.editorModal.close(false, true);
@@ -494,11 +520,19 @@ export class PromptPicker {
     }
   }
 
+  private unmountVarGlass() {
+    this.varRawGlass?.destroy();
+    this.varRawGlass = null;
+    this.varInsertGlass?.destroy();
+    this.varInsertGlass = null;
+  }
+
   private unmountGlass() {
     if (this.glassRepaintFrame) {
       cancelAnimationFrame(this.glassRepaintFrame);
       this.glassRepaintFrame = 0;
     }
+    this.unmountVarGlass();
     this.createGlass?.destroy();
     this.createGlass = null;
     this.searchGlass?.destroy();
@@ -510,6 +544,8 @@ export class PromptPicker {
   private syncGlassTheme(theme: GeminiTheme) {
     this.searchGlass?.update({ theme });
     this.createGlass?.update({ theme });
+    this.varRawGlass?.update({ theme });
+    this.varInsertGlass?.update({ theme });
   }
 
   private clearSearch(keepFocus = true) {
@@ -537,6 +573,15 @@ export class PromptPicker {
   }
 
   private measureDesiredHeight(picker: HTMLElement): number {
+    if (this.pendingVariableFill) {
+      const varView = picker.querySelector<HTMLElement>('#var-fill-view');
+      const borders = picker.offsetHeight - picker.clientHeight;
+      if (varView) {
+        const measured = varView.scrollHeight || varView.offsetHeight;
+        if (measured > 0) return Math.max(180, measured + borders);
+      }
+      return Math.min(360, 132 + this.pendingVariableFill.variables.length * 64);
+    }
     if (this.searchQuery !== '' && this.lockedHeight !== null) {
       return this.lockedHeight;
     }
@@ -633,20 +678,51 @@ export class PromptPicker {
       .item { position: relative; border-radius: var(--gp-radius-library-item); corner-shape: round; transition: background var(--gp-transition); }
       .item:not(:last-child) { margin-bottom: 2px; }
       .item:hover, .item.selected, .item:focus-within { background: var(--gp-bg-active); }
+      .item.dragging { opacity: .45; }
+      .item.item-drop-before::before, .item.item-drop-after::after {
+        content: ''; position: absolute; left: 10px; right: 10px; height: 2px; border-radius: 999px;
+        background: var(--gp-accent); pointer-events: none; z-index: 2;
+      }
+      .item.item-drop-before::before { top: -1px; }
+      .item.item-drop-after::after { bottom: -1px; }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) { background: transparent; }
       .list[data-gp-keyboard-nav] .item:hover:not(.selected):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) { background: transparent; }
       .list:not([data-gp-keyboard-nav]):has(.item:hover) .item.selected:not(:hover):not(:focus-within) .item-actions { opacity: 0; pointer-events: none; }
-      .item-insert { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 0; background: transparent; text-align: start; padding: 8px 44px 8px 12px; border-radius: inherit; corner-shape: inherit; }
+      .item-insert { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: 0; background: transparent; text-align: start; padding: 8px 66px 8px 12px; border-radius: inherit; corner-shape: inherit; }
       .item-content { flex: 1; min-width: 0; }
       .item-title { font-size: 14px; line-height: 19.6px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .item-preview { font-size: 13px; line-height: 19px; color: color-mix(in srgb, var(--gp-fg-secondary) 75%, var(--gp-fg-tertiary)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .item-var { padding: 0 5px; border-radius: 5px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: .5px solid var(--gp-control-border); }
-      .item-actions { position: absolute; top: 50%; transform: translateY(-50%); right: 8px; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
+      .item-pin-indicator { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); display: grid; place-items: center; color: var(--gp-fg-tertiary); pointer-events: none; transition: opacity var(--gp-transition); }
+      .item-pin-indicator svg { width: 13px; height: 13px; }
+      .item:hover .item-pin-indicator, .item:focus-within .item-pin-indicator { opacity: 0; }
+      .item-actions { position: absolute; top: 50%; transform: translateY(-50%); right: 8px; display: flex; gap: 2px; opacity: 0; pointer-events: none; transition: opacity var(--gp-transition); }
       .item:hover .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
       .item-action-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
       .item-action-btn:hover { background: var(--gp-control-border); color: var(--gp-fg); }
+      .item-action-btn.pinned { color: var(--gp-fg); }
       .item-action-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
+      .picker[data-gp-var-fill="true"] .header,
+      .picker[data-gp-var-fill="true"] .list { display: none; }
+      .var-fill-view { display: none; flex-direction: column; min-height: 0; max-height: 100%; padding: 12px 12px 12px; gap: 10px; }
+      .picker[data-gp-var-fill="true"] .var-fill-view { display: flex; }
+      .var-fill-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .var-fill-back { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--gp-radius-circle); background: transparent; color: var(--gp-fg-secondary); }
+      .var-fill-back:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
+      .var-fill-back svg { transform: rotate(180deg); display: block; }
+      .var-fill-title { font-size: 14px; font-weight: 600; color: var(--gp-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+      .var-fill-fields { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 2px 4px; max-height: 240px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
+      .var-field { display: flex; flex-direction: column; gap: 4px; }
+      .var-field-label { font-size: 12px; font-weight: 500; color: var(--gp-fg-secondary); padding-left: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .var-field-input { width: 100%; height: 36px; padding: 0 14px; border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-pill); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 13.5px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
+      .var-field-input:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
+      .var-field-input::placeholder { color: var(--gp-fg-tertiary); }
+      .var-fill-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
+      .var-btn-raw { height: 34px; padding: 0 14px; border-radius: var(--gp-radius-pill); border: 1px solid var(--gp-control-border); background: var(--gp-surface-sunken); color: var(--gp-fg-secondary); font-size: 13px; font-weight: 500; }
+      .var-btn-raw:hover { background: var(--gp-bg-hover); color: var(--gp-fg); }
+      .var-btn-insert { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: var(--gp-radius-circle); border: 1px solid var(--gp-accent); background: var(--gp-accent); color: var(--gp-accent-fg); }
+      .var-btn-insert:hover { opacity: .9; }
       .modal-footer { flex-shrink: 0; background: var(--gp-surface); }
       .modal-overlay { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--gp-backdrop); backdrop-filter: var(--gp-backdrop-blur); }
       .modal { --gp-panel-inset: 16px; width: min(560px, 100%); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--gp-surface); border: .5px solid var(--gp-border); border-radius: var(--gp-radius-prompt-modal); corner-shape: round; box-shadow: var(--gp-shadow); font: 14px var(--gp-font-sans); color: var(--gp-fg); }
@@ -659,10 +735,12 @@ export class PromptPicker {
       .form-input:focus, .form-textarea:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
       .form-textarea { display: block; height: clamp(132px, 28vh, 260px); resize: none; padding: 14px 18px; border-radius: var(--gp-radius-prompt-textarea); corner-shape: round; }
-      .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 4px; }
-      .textarea-token { color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-      .form-hint { font-size: 12px; line-height: 16.8px; color: var(--gp-fg-tertiary); }
-      .form-hint code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
+      .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 4px; min-height: 20px; }
+      .content-vars { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+      .content-vars[hidden] { display: none; }
+      .content-var-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--gp-fg-secondary); background: var(--gp-surface-sunken); padding: 1px 7px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
+      .content-var-more { font-size: 11.5px; color: var(--gp-fg-tertiary); }
+      .textarea-token { margin-left: auto; color: var(--gp-fg-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .modal-footer { padding: 8px var(--gp-prompt-footer-inset) var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
       .modal-footer-left, .modal-footer-right { display: flex; align-items: center; gap: 8px; }
       .modal-footer-right { margin-left: auto; }
@@ -709,6 +787,7 @@ export class PromptPicker {
           <button class="btn-new" type="button" data-gp-press id="btn-primary-action" title="New Prompt" aria-label="New Prompt">${ICONS.plus}</button>
         </div>
         <div class="list" id="list-container" role="listbox" aria-label="Prompts"></div>
+        <div class="var-fill-view" id="var-fill-view" role="region" aria-label="Fill prompt variables"></div>
       </div>
       <div class="modal-overlay" id="modal-overlay" style="display:none;"></div>
     `;
@@ -796,11 +875,191 @@ export class PromptPicker {
     }
   }
 
-  private insertSelectedPrompt(keepOpen: boolean) {
+  private insertSelectedPrompt(keepOpen: boolean, skipVariableFill = false) {
     if (!this.selectedPromptId) return;
     const prompt = this.store.getAll().find((item) => item.id === this.selectedPromptId);
     if (!prompt) return;
-    void this.onSelect(prompt, keepOpen);
+    void this.onSelect(prompt, keepOpen, skipVariableFill);
+  }
+
+  private clearPromptDragState() {
+    this.draggedPromptId = null;
+    this.draggedPinnedGroup = null;
+    this.dropTargetId = null;
+    this.dropPosition = null;
+    const list = this.shadow.getElementById('list-container');
+    list?.querySelectorAll('.item').forEach((el) => {
+      el.classList.remove('dragging', 'item-drop-before', 'item-drop-after');
+    });
+  }
+
+  private commitPromptDrop() {
+    const draggedId = this.draggedPromptId;
+    const pinnedGroup = this.draggedPinnedGroup;
+    const targetId = this.dropTargetId;
+    const position = this.dropPosition;
+    this.clearPromptDragState();
+    if (!draggedId || pinnedGroup === null || !targetId || !position || draggedId === targetId) return;
+    const groupIds = this.store
+      .getAll()
+      .filter((p) => (p.isPinned === true) === pinnedGroup)
+      .map((p) => p.id);
+    const fromIdx = groupIds.indexOf(draggedId);
+    const targetIdx = groupIds.indexOf(targetId);
+    if (fromIdx < 0 || targetIdx < 0) return;
+    const nextOrder = groupIds.filter((id) => id !== draggedId);
+    const insertBase = nextOrder.indexOf(targetId);
+    if (insertBase < 0) return;
+    nextOrder.splice(position === 'after' ? insertBase + 1 : insertBase, 0, draggedId);
+    if (nextOrder.every((id, i) => id === groupIds[i])) return;
+    void this.store.reorder(nextOrder, pinnedGroup).catch((error) =>
+      console.warn('[Gemini Projects] Could not reorder prompts', error)
+    );
+  }
+
+  private exitVariableFill(restoreSearchFocus: boolean) {
+    if (!this.pendingVariableFill) return;
+    this.pendingVariableFill = null;
+    this.unmountVarGlass();
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    const view = this.shadow.getElementById('var-fill-view');
+    picker?.removeAttribute('data-gp-var-fill');
+    if (view) view.replaceChildren();
+    if (this.isOpen) {
+      this.geometry = '';
+      this.updatePosition();
+      if (restoreSearchFocus) {
+        this.shadow.querySelector<HTMLInputElement>('.search-input')?.focus({ preventScroll: true });
+      }
+      this.repaintControlGlass();
+    }
+  }
+
+  private enterVariableFill(prompt: Prompt, variables: string[], keepOpen: boolean) {
+    const picker = this.shadow.querySelector<HTMLElement>('.picker');
+    const view = this.shadow.getElementById('var-fill-view');
+    if (!picker || !view) return;
+    this.pendingVariableFill = { prompt, variables, keepOpen };
+    this.unmountVarGlass();
+    picker.setAttribute('data-gp-var-fill', 'true');
+    view.replaceChildren();
+
+    const header = document.createElement('div');
+    header.className = 'var-fill-header';
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'var-fill-back';
+    backBtn.setAttribute('aria-label', 'Back to prompts');
+    backBtn.title = 'Back';
+    backBtn.innerHTML = ICONS.back;
+    backBtn.addEventListener('click', () => this.exitVariableFill(true));
+    const titleEl = document.createElement('div');
+    titleEl.className = 'var-fill-title';
+    titleEl.textContent = prompt.title;
+    header.appendChild(backBtn);
+    header.appendChild(titleEl);
+
+    const fields = document.createElement('div');
+    fields.className = 'var-fill-fields';
+    const inputs: Array<{ name: string; input: HTMLInputElement }> = [];
+
+    const submitFilled = (raw: boolean) => {
+      if (!this.pendingVariableFill) return;
+      const values: Record<string, string> = {};
+      if (!raw) {
+        for (const item of inputs) values[item.name] = item.input.value;
+      }
+      const text = raw ? prompt.content : fillPromptVariables(prompt.content, values);
+      const nextKeepOpen = this.pendingVariableFill.keepOpen;
+      this.exitVariableFill(false);
+      this.commitPromptInsert(prompt, text, nextKeepOpen);
+    };
+
+    variables.forEach((name, index) => {
+      const field = document.createElement('label');
+      field.className = 'var-field';
+      const labelText = document.createElement('span');
+      labelText.className = 'var-field-label';
+      labelText.textContent = name;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'var-field-input';
+      input.dataset.gpVarName = name;
+      input.placeholder = `{{${name}}}`;
+      input.setAttribute('aria-label', name);
+      input.addEventListener('keydown', (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.metaKey || event.ctrlKey || index === variables.length - 1) {
+            submitFilled(false);
+          } else {
+            inputs[index + 1]?.input.focus({ preventScroll: true });
+          }
+        }
+      });
+      field.appendChild(labelText);
+      field.appendChild(input);
+      fields.appendChild(field);
+      inputs.push({ name, input });
+    });
+
+    const footer = document.createElement('div');
+    footer.className = 'var-fill-footer';
+    const rawBtn = document.createElement('button');
+    rawBtn.type = 'button';
+    rawBtn.className = 'var-btn-raw';
+    rawBtn.dataset.gpPress = '';
+    rawBtn.textContent = 'Insert raw';
+    rawBtn.addEventListener('click', () => submitFilled(true));
+
+    const insertBtn = document.createElement('button');
+    insertBtn.type = 'button';
+    insertBtn.className = 'var-btn-insert';
+    insertBtn.dataset.gpPress = '';
+    insertBtn.setAttribute('aria-label', 'Insert prompt');
+    insertBtn.title = 'Insert';
+    insertBtn.innerHTML = ICONS.check;
+    insertBtn.addEventListener('click', () => submitFilled(false));
+
+    footer.appendChild(rawBtn);
+    footer.appendChild(insertBtn);
+
+    view.appendChild(header);
+    view.appendChild(fields);
+    view.appendChild(footer);
+
+    this.varRawGlass = mountGlassLayer(rawBtn, {
+      surface: 'liquid',
+      theme: this.currentTheme,
+      tint: 0.72,
+      blur: 2.0,
+      restHeight: FLOATING_CONTROL_SIZE,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropStatic: true,
+      backdropRoot: () => picker,
+      optics: NEUTRAL_CONTROL_GLASS_OPTICS
+    });
+    this.varInsertGlass = mountGlassLayer(insertBtn, {
+      surface: 'liquid',
+      theme: this.currentTheme,
+      tint: 0.84,
+      blur: 1.6,
+      restHeight: FLOATING_CONTROL_SIZE,
+      swell: true,
+      pull: true,
+      button: true,
+      backdropStatic: true,
+      backdropRoot: () => picker,
+      optics: PRIMARY_ACTION_GLASS_OPTICS
+    });
+
+    this.geometry = '';
+    this.updatePosition();
+    inputs[0]?.input.focus({ preventScroll: true });
   }
 
   private updateList() {
@@ -911,9 +1170,11 @@ export class PromptPicker {
     }
 
     let activeOptionId = '';
+    const canDragReorder = this.searchQuery === '' && displayPrompts.length > 1;
     displayPrompts.forEach((prompt, index) => {
       const item = document.createElement('div');
       const isSelected = this.selectedPromptId === prompt.id;
+      const isPinned = prompt.isPinned === true;
       item.id = `gp-prompt-opt-${index}`;
       item.className = 'item library';
       item.setAttribute('role', 'option');
@@ -922,7 +1183,46 @@ export class PromptPicker {
         item.classList.add('selected');
         activeOptionId = item.id;
       }
+      if (isPinned) {
+        item.classList.add('is-pinned');
+        item.dataset.pinned = 'true';
+      }
       item.dataset.id = prompt.id;
+      if (canDragReorder) {
+        item.draggable = true;
+        item.addEventListener('dragstart', (event) => {
+          this.draggedPromptId = prompt.id;
+          this.draggedPinnedGroup = isPinned;
+          item.classList.add('dragging');
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', prompt.id);
+          }
+        });
+        item.addEventListener('dragover', (event) => {
+          if (!this.draggedPromptId || this.draggedPromptId === prompt.id || this.draggedPinnedGroup !== isPinned) return;
+          event.preventDefault();
+          const rect = item.getBoundingClientRect();
+          const midY = rect.top + rect.height / 2;
+          const pos: 'before' | 'after' = event.clientY >= midY ? 'after' : 'before';
+          if (this.dropTargetId !== prompt.id || this.dropPosition !== pos) {
+            list.querySelectorAll('.item-drop-before, .item-drop-after').forEach((el) => {
+              el.classList.remove('item-drop-before', 'item-drop-after');
+            });
+            this.dropTargetId = prompt.id;
+            this.dropPosition = pos;
+            item.classList.add(pos === 'before' ? 'item-drop-before' : 'item-drop-after');
+          }
+        });
+        item.addEventListener('drop', (event) => {
+          if (!this.draggedPromptId || this.draggedPinnedGroup !== isPinned) return;
+          event.preventDefault();
+          this.commitPromptDrop();
+        });
+        item.addEventListener('dragend', () => {
+          this.clearPromptDragState();
+        });
+      }
 
       const content = document.createElement('div');
       content.className = 'item-content';
@@ -952,8 +1252,32 @@ export class PromptPicker {
       insertButton.appendChild(content);
       item.appendChild(insertButton);
 
+      if (isPinned) {
+        const pinIndicator = document.createElement('span');
+        pinIndicator.className = 'item-pin-indicator';
+        pinIndicator.setAttribute('aria-hidden', 'true');
+        pinIndicator.innerHTML = ICONS.pinFilled;
+        item.appendChild(pinIndicator);
+      }
+
       const actions = document.createElement('div');
       actions.className = 'item-actions';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.className = `item-action-btn${isPinned ? ' pinned' : ''}`;
+      pinBtn.dataset.action = 'pin';
+      pinBtn.dataset.id = prompt.id;
+      pinBtn.title = isPinned ? 'Unpin' : 'Pin';
+      pinBtn.setAttribute('aria-label', `${isPinned ? 'Unpin' : 'Pin'} ${prompt.title}`);
+      pinBtn.setAttribute('aria-pressed', String(isPinned));
+      pinBtn.type = 'button';
+      pinBtn.innerHTML = isPinned ? ICONS.pinFilled : ICONS.pin;
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void this.store.setPinned(prompt.id, !isPinned).catch((error) =>
+          console.warn('[Gemini Projects] Could not toggle prompt pin', error)
+        );
+      });
 
       const editBtn = document.createElement('button');
       editBtn.className = 'item-action-btn';
@@ -968,6 +1292,7 @@ export class PromptPicker {
         this.editorModal.open(prompt);
       });
 
+      actions.appendChild(pinBtn);
       actions.appendChild(editBtn);
       item.appendChild(actions);
 
@@ -975,7 +1300,7 @@ export class PromptPicker {
         const target = e.target as HTMLElement;
         if (target.closest('.item-actions')) return;
         this.selectedPromptId = prompt.id;
-        void this.onSelect(prompt, false);
+        void this.onSelect(prompt, false, e.shiftKey);
       });
       item.addEventListener('mouseenter', () => {
         if (this.keyboardNavigating || this.selectedPromptId === prompt.id) return;
@@ -985,7 +1310,9 @@ export class PromptPicker {
 
       list.appendChild(item);
       if (focusedId === prompt.id) {
-        (focused?.classList.contains('item-action-btn') ? editBtn : insertButton).focus({ preventScroll: true });
+        const focusAction = focused?.dataset.action;
+        const targetBtn = focusAction === 'pin' ? pinBtn : focusAction === 'edit' ? editBtn : insertButton;
+        targetBtn.focus({ preventScroll: true });
       } else if (focusedRemoved && index === fallbackFocusIndex) {
         insertButton.focus({ preventScroll: true });
       }
@@ -1003,9 +1330,9 @@ export class PromptPicker {
     this.repaintControlGlass();
   }
 
-  private onSelect(prompt: Prompt, keepOpen: boolean) {
+  private commitPromptInsert(prompt: Prompt, text: string, keepOpen: boolean) {
     if (!this.session || this.isEditing()) return;
-    if (!insertPrompt(this.session, prompt.content)) {
+    if (!insertPrompt(this.session, text)) {
       this.close();
       return;
     }
@@ -1017,5 +1344,15 @@ export class PromptPicker {
     } else {
       this.close();
     }
+  }
+
+  private onSelect(prompt: Prompt, keepOpen: boolean, skipVariableFill = false) {
+    if (!this.session || this.isEditing()) return;
+    const variables = skipVariableFill ? [] : extractPromptVariables(prompt.content);
+    if (variables.length > 0) {
+      this.enterVariableFill(prompt, variables, keepOpen);
+      return;
+    }
+    this.commitPromptInsert(prompt, prompt.content, keepOpen);
   }
 }
