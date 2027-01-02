@@ -82,6 +82,7 @@ export class PromptPicker {
   private pendingVariableFill: { prompt: Prompt; variables: string[]; keepOpen: boolean } | null = null;
   private draggedPromptId: string | null = null;
   private draggedPinnedGroup: boolean | null = null;
+  private draggedScopeKey: string | null = null;
   private dropTargetId: string | null = null;
   private dropPosition: 'before' | 'after' | null = null;
 
@@ -122,6 +123,9 @@ export class PromptPicker {
       }
       if (scopeChanged && this.pendingVariableFill) {
         this.exitVariableFill(false);
+      }
+      if (scopeChanged) {
+        this.clearPromptDragState();
       }
       this.loadError = false;
       if (this.searchQuery === '') this.lockedHeight = null;
@@ -715,7 +719,7 @@ export class PromptPicker {
       .var-fill-fields { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 2px 4px; max-height: 240px; scrollbar-width: thin; scrollbar-color: var(--gp-border) transparent; }
       .var-field { display: flex; flex-direction: column; gap: 4px; }
       .var-field-label { font-size: 12px; font-weight: 500; color: var(--gp-fg-secondary); padding-left: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .var-field-input { width: 100%; height: 36px; padding: 0 14px; border: 1px solid var(--gp-control-border); border-radius: var(--gp-radius-pill); background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 13.5px; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
+      .var-field-input { width: 100%; min-height: 36px; max-height: 112px; padding: 7px 14px; border: 1px solid var(--gp-control-border); border-radius: 18px; background: var(--gp-surface-sunken); color: var(--gp-fg); font-size: 13.5px; line-height: 20px; resize: none; overflow-y: auto; transition: background-color var(--gp-transition), border-color var(--gp-transition), box-shadow var(--gp-transition); }
       .var-field-input:focus { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .var-field-input::placeholder { color: var(--gp-fg-tertiary); }
       .var-fill-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
@@ -885,6 +889,7 @@ export class PromptPicker {
   private clearPromptDragState() {
     this.draggedPromptId = null;
     this.draggedPinnedGroup = null;
+    this.draggedScopeKey = null;
     this.dropTargetId = null;
     this.dropPosition = null;
     const list = this.shadow.getElementById('list-container');
@@ -896,9 +901,13 @@ export class PromptPicker {
   private commitPromptDrop() {
     const draggedId = this.draggedPromptId;
     const pinnedGroup = this.draggedPinnedGroup;
+    const originScopeKey = this.draggedScopeKey;
     const targetId = this.dropTargetId;
     const position = this.dropPosition;
     this.clearPromptDragState();
+    const account = this.store.getAccountContext();
+    const currentScopeKey = account.status === 'resolved' ? account.scopeKey : null;
+    if (!originScopeKey || currentScopeKey !== originScopeKey) return;
     if (!draggedId || pinnedGroup === null || !targetId || !position || draggedId === targetId) return;
     const groupIds = this.store
       .getAll()
@@ -961,11 +970,11 @@ export class PromptPicker {
 
     const fields = document.createElement('div');
     fields.className = 'var-fill-fields';
-    const inputs: Array<{ name: string; input: HTMLInputElement }> = [];
+    const inputs: Array<{ name: string; input: HTMLTextAreaElement }> = [];
 
     const submitFilled = (raw: boolean) => {
       if (!this.pendingVariableFill) return;
-      const values: Record<string, string> = {};
+      const values: Record<string, string> = Object.create(null);
       if (!raw) {
         for (const item of inputs) values[item.name] = item.input.value;
       }
@@ -981,21 +990,27 @@ export class PromptPicker {
       const labelText = document.createElement('span');
       labelText.className = 'var-field-label';
       labelText.textContent = name;
-      const input = document.createElement('input');
-      input.type = 'text';
+      const input = document.createElement('textarea');
+      input.rows = 1;
       input.className = 'var-field-input';
       input.dataset.gpVarName = name;
       input.placeholder = `{{${name}}}`;
       input.setAttribute('aria-label', name);
+      input.addEventListener('input', () => {
+        input.style.height = 'auto';
+        if (input.scrollHeight > 0) {
+          input.style.height = `${Math.min(112, Math.max(36, input.scrollHeight))}px`;
+        }
+      });
       input.addEventListener('keydown', (event) => {
         if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === 'Enter') {
+        if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
           event.stopPropagation();
           if (event.metaKey || event.ctrlKey || index === variables.length - 1) {
             submitFilled(false);
           } else {
-            inputs[index + 1]?.input.focus({ preventScroll: true });
+            inputs[index + 1]?.input.focus();
           }
         }
       });
@@ -1191,8 +1206,11 @@ export class PromptPicker {
       if (canDragReorder) {
         item.draggable = true;
         item.addEventListener('dragstart', (event) => {
+          const account = this.store.getAccountContext();
+          if (account.status !== 'resolved') return;
           this.draggedPromptId = prompt.id;
           this.draggedPinnedGroup = isPinned;
+          this.draggedScopeKey = account.scopeKey;
           item.classList.add('dragging');
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'move';

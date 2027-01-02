@@ -283,3 +283,129 @@ test('PromptPicker enters interactive variable fill for {{var}} prompts and Prom
   shadow.querySelector<FixtureButtonElement>('.var-btn-raw')!.click();
   assert.equal(insertedTexts.at(-1), 'Explain {{topic}} to a {{audience}} audience.');
 });
+
+test('Prompt reorder/pin never clobbers remote body edits or revives deleted prompts, handles __proto__ and multiline values, and resets drag on account switch', async () => {
+  let clock = 20_000;
+  const local = new InMemoryStorageArea();
+  const service = createBackgroundService({ local, now: () => (clock += 100) });
+  const scopeA = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'a@example.com' });
+  const scopeB = await service.handleMessage({ type: 'resolveAccountScope', detectedEmail: 'b@example.com' });
+  const scopeAKey = scopeA.scopeKey!;
+  const scopeBKey = scopeB.scopeKey!;
+
+  const store = createPromptStore({
+    sendMessage: (msg) => service.handleMessage(msg),
+    storageChanged: local.onChanged,
+    accountContext: {
+      status: 'resolved',
+      email: 'a@example.com',
+      scopeKey: scopeAKey,
+      promptsKey: getScopeKeySet(scopeAKey).promptsKey
+    }
+  });
+  cleanups.push(() => store.dispose());
+  await store.refresh();
+
+  const initialPrompts = store.getAll();
+  const p0 = initialPrompts[0];
+  const p1 = initialPrompts[1];
+  const p2 = initialPrompts[2];
+  const originalP1UpdatedAt = p1.updatedAt;
+  const originalP2UpdatedAt = p2.updatedAt;
+
+  // Reorder and pin locally at a later timestamp
+  await store.reorder([p1.id, p0.id, p2.id], false);
+  await store.setPinned(p0.id, true);
+
+  const afterLocal = (await service.handleMessage({ type: 'getPrompts', detectedEmail: 'a@example.com' })).prompts!;
+  // Body updatedAt must stay untouched so remote edits/deletes win cleanly
+  assert.equal(afterLocal.prompts[p1.id].updatedAt, originalP1UpdatedAt);
+  assert.equal(afterLocal.prompts[p2.id].updatedAt, originalP2UpdatedAt);
+
+  // Remote edited p1 body at an earlier time than local reorder, and deleted p2 earlier than local reorder
+  const remoteSnapshot = extractSyncSnapshot(createEmptyState(), afterLocal, createEmptyTombstones());
+  const remoteP1 = remoteSnapshot.prompts.find((p) => p.id === p1.id)!;
+  remoteP1.content = 'Remote edited body';
+  remoteP1.updatedAt = originalP1UpdatedAt + 5;
+  remoteSnapshot.prompts = remoteSnapshot.prompts.filter((p) => p.id !== p2.id);
+  remoteSnapshot.tombstones.prompts[p2.id] = originalP2UpdatedAt + 5;
+
+  const merged = mergeSyncData(
+    createEmptyState(),
+    afterLocal,
+    createEmptyTombstones(),
+    remoteSnapshot,
+    clock + 500
+  );
+  // Remote body edit preserved alongside local sortIndex; deleted p2 stays deleted
+  assert.equal(merged.prompts.prompts[p1.id].content, 'Remote edited body');
+  assert.equal(merged.prompts.prompts[p1.id].sortIndex, 0);
+  assert.equal(merged.prompts.prompts[p2.id], undefined);
+  assert.equal(merged.prompts.prompts[p0.id].isPinned, true);
+
+  // Test __proto__ and multiline values + cross-account drag guard in PromptPicker
+  const dom = createDomFixture({ lang: 'en', reducedMotion: true });
+  const composer = addElement(dom.body, 'textarea', { 'aria-label': 'Message' }) as unknown as FixtureTextAreaElement & {
+    selectionStart: number;
+    selectionEnd: number;
+    setSelectionRange: (s: number, e: number) => void;
+    select: () => void;
+  };
+  composer.style.setProperty('display', 'block');
+  composer.setBoundingClientRect({ left: 200, top: 240, width: 520, height: 64 });
+  composer.selectionStart = 0;
+  composer.selectionEnd = 0;
+  composer.setSelectionRange = (s, e) => { composer.selectionStart = s; composer.selectionEnd = e; };
+  composer.select = () => { composer.selectionStart = 0; composer.selectionEnd = composer.value.length; };
+  const insertedTexts: string[] = [];
+  (dom.document as unknown as { execCommand: (cmd: string, ui: boolean, val?: string) => boolean }).execCommand = (
+    cmd,
+    _ui,
+    val
+  ) => {
+    if (cmd === 'insertText' && typeof val === 'string') {
+      insertedTexts.push(val);
+      composer.value += val;
+      return true;
+    }
+    return false;
+  };
+
+  await store.save({ title: 'Proto & Multi', content: 'Key={{__proto__}}\nCode:\n{{code}}' });
+  const picker = new PromptPicker(store);
+  cleanups.push(() => picker.dispose());
+  const shadow = dom.document.getElementById('gp-prompt-picker-root')!.shadowRoot!;
+  shadow.querySelector<FixtureElement>('.header')!.setBoundingClientRect({ left: 0, top: 0, width: 400, height: 42 });
+
+  picker.toggle(composer as unknown as HTMLElement, null);
+  const specialPrompt = store.getAll().find((p) => p.title === 'Proto & Multi')!;
+  shadow.querySelector<FixtureElement>(`.item[data-id="${specialPrompt.id}"]`)!.click();
+
+  const inputs = shadow.querySelectorAll<FixtureTextAreaElement>('.var-field-input');
+  assert.equal(inputs.length, 2);
+  inputs[0].value = 'safe-value';
+  inputs[1].value = 'line1\nline2';
+  inputs[1].dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  assert.equal(insertedTexts.at(-1), 'Key=safe-value\nCode:\nline1\nline2');
+
+  // Cross-account drag guard: start drag under A, switch to B, drop must NOT reorder B
+  picker.toggle(composer as unknown as HTMLElement, null);
+  const firstItemA = shadow.querySelector<FixtureElement>('.item:not(.is-pinned)')!;
+  firstItemA.dispatchEvent(new FixtureEvent('dragstart', { bubbles: true }));
+
+  store.setAccountContext({
+    status: 'resolved',
+    email: 'b@example.com',
+    scopeKey: scopeBKey,
+    promptsKey: getScopeKeySet(scopeBKey).promptsKey
+  });
+  await store.refresh();
+  const orderBeforeDropB = store.getAll().map((p) => p.id);
+  const targetItemB = shadow.querySelectorAll<FixtureElement>('.item')[1];
+  targetItemB.setBoundingClientRect({ left: 0, top: 50, width: 300, height: 40 });
+  targetItemB.dispatchEvent(new FixtureEvent('dragover', { bubbles: true, cancelable: true }));
+  targetItemB.dispatchEvent(new FixtureEvent('drop', { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  const orderAfterDropB = store.getAll().map((p) => p.id);
+  assert.deepEqual(orderAfterDropB, orderBeforeDropB);
+});

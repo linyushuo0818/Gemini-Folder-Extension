@@ -62,9 +62,9 @@ export async function handlePromptsRequest(
         const target = prompts[promptId];
         if (!target) continue;
         if (target.sortIndex === index) continue;
-        const baseNow = Math.max(now, target.updatedAt + 1);
-        const updatedAt = await ctx.cloudSync.recordPromptAlive(promptId, baseNow);
-        prompts[promptId] = { ...target, sortIndex: index, updatedAt };
+        // 仅递增独立的 sortUpdatedAt，严禁改动正文 updatedAt 或清除远端删除墓碑。
+        const nextSortUpdatedAt = Math.max(now, (target.sortUpdatedAt ?? 0) + 1);
+        prompts[promptId] = { ...target, sortIndex: index, sortUpdatedAt: nextSortUpdatedAt };
         changed = true;
       }
       if (!changed) return { ok: true };
@@ -97,24 +97,33 @@ export async function handlePromptsRequest(
         lastUsedAt: existingPrompt?.lastUsedAt ?? 0
       };
       if (existingPrompt?.isPinned === true) saved.isPinned = true;
+      if (typeof existingPrompt?.pinnedUpdatedAt === 'number' && Number.isFinite(existingPrompt.pinnedUpdatedAt)) {
+        saved.pinnedUpdatedAt = existingPrompt.pinnedUpdatedAt;
+      }
       if (typeof existingPrompt?.sortIndex === 'number' && Number.isFinite(existingPrompt.sortIndex)) {
         saved.sortIndex = existingPrompt.sortIndex;
+      }
+      if (typeof existingPrompt?.sortUpdatedAt === 'number' && Number.isFinite(existingPrompt.sortUpdatedAt)) {
+        saved.sortUpdatedAt = existingPrompt.sortUpdatedAt;
       }
       prompts[id] = saved;
     } else if (message.type === 'setPromptPinned') {
       if (!existingPrompt) return { ok: true };
       const nextPinned = message.isPinned === true;
       if ((existingPrompt.isPinned === true) === nextPinned) return { ok: true };
-      const baseNow = Math.max(now, existingPrompt.updatedAt + 1);
-      const updatedAt = await ctx.cloudSync.recordPromptAlive(id, baseNow);
+      // 置顶切换仅更新独立时间戳（pinnedUpdatedAt / sortUpdatedAt），保留正文 updatedAt 避免覆盖远端编辑或复活墓碑。
+      const nextPinnedUpdatedAt = Math.max(now, (existingPrompt.pinnedUpdatedAt ?? 0) + 1);
+      const nextSortUpdatedAt = Math.max(now, (existingPrompt.sortUpdatedAt ?? 0) + 1);
       const updated: typeof prompts[string] = {
         id: existingPrompt.id,
         title: existingPrompt.title,
         content: existingPrompt.content,
         createdAt: existingPrompt.createdAt,
-        updatedAt,
+        updatedAt: existingPrompt.updatedAt,
         usageCount: existingPrompt.usageCount,
-        lastUsedAt: existingPrompt.lastUsedAt
+        lastUsedAt: existingPrompt.lastUsedAt,
+        pinnedUpdatedAt: nextPinnedUpdatedAt,
+        sortUpdatedAt: nextSortUpdatedAt
       };
       if (nextPinned) updated.isPinned = true;
       prompts[id] = updated;

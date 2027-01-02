@@ -5,7 +5,9 @@ export interface Prompt {
   title: string;
   content: string;
   isPinned?: boolean;
+  pinnedUpdatedAt?: number;
   sortIndex?: number;
+  sortUpdatedAt?: number;
   createdAt: number;
   updatedAt: number;
   usageCount: number;
@@ -92,8 +94,14 @@ export function sanitizePrompt(
   if (entry.isPinned === true) {
     prompt.isPinned = true;
   }
+  if (typeof entry.pinnedUpdatedAt === 'number' && Number.isFinite(entry.pinnedUpdatedAt) && entry.pinnedUpdatedAt >= 0) {
+    prompt.pinnedUpdatedAt = entry.pinnedUpdatedAt;
+  }
   if (typeof entry.sortIndex === 'number' && Number.isFinite(entry.sortIndex)) {
     prompt.sortIndex = entry.sortIndex;
+  }
+  if (typeof entry.sortUpdatedAt === 'number' && Number.isFinite(entry.sortUpdatedAt) && entry.sortUpdatedAt >= 0) {
+    prompt.sortUpdatedAt = entry.sortUpdatedAt;
   }
   return prompt;
 }
