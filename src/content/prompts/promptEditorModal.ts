@@ -369,7 +369,14 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     showSurface(overlay, 'modal', 'flex');
 
     const titleInput = overlay.querySelector('#prompt-title') as HTMLInputElement | null;
+    const contentShell = overlay.querySelector('.textarea-shell') as HTMLElement | null;
     const contentInput = overlay.querySelector('#prompt-content') as HTMLTextAreaElement | null;
+    contentShell?.addEventListener('mousedown', (event) => {
+      if (event.target !== contentInput) {
+        event.preventDefault();
+        contentInput?.focus({ preventScroll: true });
+      }
+    });
     const contentVarsEl = overlay.querySelector('#content-vars') as HTMLElement | null;
     const tokenEstimateEl = overlay.querySelector('#content-token-estimate') as HTMLElement | null;
     const saveBtn = overlay.querySelector('#modal-save') as HTMLButtonElement | null;

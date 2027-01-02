@@ -739,13 +739,13 @@ export class PromptPicker {
       .form-input { height: 36px; padding: 0 16px; border-radius: var(--gp-radius-pill); corner-shape: round; }
       .form-input:focus, .textarea-shell:focus-within { outline: none; background: var(--gp-input-focus-bg); border-color: var(--gp-input-focus-border); box-shadow: var(--gp-input-focus-shadow); }
       .form-input::placeholder, .form-textarea::placeholder { color: var(--gp-fg-tertiary); }
-      .textarea-shell { display: flex; flex-direction: column; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); overflow: hidden; }
+      .textarea-shell { display: flex; flex-direction: column; border-radius: var(--gp-radius-prompt-textarea); corner-shape: var(--gp-corner-shape); overflow: hidden; cursor: text; }
       .form-textarea { display: block; width: 100%; height: clamp(132px, 28vh, 240px); border: 0; background: transparent; color: inherit; font: inherit; resize: none; padding: 13px 16px 6px; }
       .form-textarea:focus { outline: none; }
       .content-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 14px 9px; min-height: 24px; pointer-events: none; }
-      .content-vars { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+      .content-vars { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; overflow: hidden; }
       .content-vars[hidden] { display: none; }
-      .content-var-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--gp-fg-secondary); background: var(--gp-surface); padding: 1px 6px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
+      .content-var-chip { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--gp-fg-secondary); background: var(--gp-surface); padding: 1px 6px; border-radius: var(--gp-radius-pill); border: .5px solid var(--gp-control-border); }
       .content-var-more { font-size: 11px; color: var(--gp-fg-tertiary); }
       .textarea-token { margin-left: auto; color: var(--gp-fg-tertiary); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .modal-footer { padding: 2px var(--gp-prompt-footer-inset) var(--gp-prompt-footer-inset); display: flex; justify-content: space-between; align-items: center; gap: 8px; }

@@ -711,10 +711,8 @@ export const OVERLAY_STYLES_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     box-sizing: border-box;
-    background: var(--gp-surface);
     border-radius: var(--gp-radius-menu);
     corner-shape: var(--gp-corner-shape);
-    box-shadow: var(--gp-shadow-menu);
     border: .5px solid var(--gp-border);
     padding: var(--gp-menu-inset);
     display: none;

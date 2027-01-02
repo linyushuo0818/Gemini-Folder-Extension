@@ -7,7 +7,7 @@ export const CONTINUOUS_OFFSET_FACTOR = '1.268';
 
 // 弹窗与面板外圆角遵循 Apple HIG 严格同心圆 + 连续曲率（superellipse）规范 R_outer = R_inner + inset：
 // - Modal（Project / Prompt）：36px 输入框与底部胶囊按钮（半径 18px）+ 18px 文本域圆角 + 14px 控件内边距 = 32px 外圆角；标题内收 20px 避免受大圆角压迫；
-// - Prompt Library / Quick Search：34px 顶部液态玻璃控件（半径 17px）+ 10px 内边距 = 27px 外圆角，列表项同步取 17px。
+// - Prompt Library：34px 顶部液态玻璃控件（半径 17px）+ 10px 内边距 = 27px 外圆角，列表项同步取 17px。
 export const RADIUS_TOKENS_CSS = `
   :host {
     --gp-corner-shape: round;
