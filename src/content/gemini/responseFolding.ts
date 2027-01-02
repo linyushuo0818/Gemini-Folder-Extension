@@ -191,18 +191,19 @@ function notifyResponseFoldingUpdated(): void {
 export function getObservedResponseCount(): number {
   let count = 0;
   for (const root of runtime.observedRoots) {
-    if (root.isConnected) count += 1;
+    if (root.isConnected && root.classList.contains(ROOT_CLASS)) count += 1;
   }
   return count;
 }
 
 export function setAllResponsesFolded(collapsed: boolean): number {
   if (!runtime.active || runtime.tripped) return 0;
+  if (runtime.accountManaged && runtime.accountContext.status !== 'resolved') return 0;
   let changed = 0;
   const newlyCollapsed: HTMLElement[] = [];
 
   for (const root of Array.from(runtime.observedRoots)) {
-    if (!root.isConnected) continue;
+    if (!root.isConnected || !root.classList.contains(ROOT_CLASS)) continue;
     const key = root.getAttribute(ROOT_KEY_ATTR);
     const content = runtime.contentByRoot.get(root);
     if (!key || !content) continue;
@@ -238,6 +239,20 @@ export function setAllResponsesFolded(collapsed: boolean): number {
   return changed;
 }
 
+function isNodeAfter(reference: Node, target: Node): boolean {
+  if (typeof reference.compareDocumentPosition === 'function') {
+    return (reference.compareDocumentPosition(target) & 4) !== 0; // DOCUMENT_POSITION_FOLLOWING
+  }
+  return false;
+}
+
+function isNodeBefore(reference: Node, target: Node): boolean {
+  if (typeof reference.compareDocumentPosition === 'function') {
+    return (reference.compareDocumentPosition(target) & 2) !== 0; // DOCUMENT_POSITION_PRECEDING
+  }
+  return false;
+}
+
 export function getConversationOutline(doc: Document = document): ConversationOutlineItem[] {
   const main = doc.querySelector<HTMLElement>('main, [role="main"]');
   if (!main) return [];
@@ -250,13 +265,38 @@ export function getConversationOutline(doc: Document = document): ConversationOu
     (node) => !rawQueries.some((other) => other !== node && other.contains(node))
   );
 
-  const responseRoots = Array.from(runtime.observedRoots).filter((root) => root.isConnected);
+  // 仅收集当前对话内真正可折叠的回复节点，并按 DOM 区间（位于本轮提问之后且下一轮提问之前）精准关联。
+  const foldableRoots = Array.from(runtime.observedRoots).filter(
+    (root) => root.isConnected && root.classList.contains(ROOT_CLASS) && main.contains(root)
+  );
+  const canCompareDomOrder =
+    topQueries.length > 0 && typeof topQueries[0].compareDocumentPosition === 'function';
+
   const items: ConversationOutlineItem[] = [];
   topQueries.forEach((queryEl, idx) => {
     const clean = normalizeText(queryEl.textContent || '');
     if (!clean) return;
     const label = clean.length > 72 ? `${clean.slice(0, 72).trimEnd()}…` : clean;
-    const matchedRoot = responseRoots[idx] ?? null;
+    const nextQueryEl = topQueries[idx + 1] ?? null;
+    let matchedRoot: HTMLElement | null = null;
+    if (canCompareDomOrder) {
+      matchedRoot =
+        foldableRoots.find(
+          (root) =>
+            isNodeAfter(queryEl, root) &&
+            (!nextQueryEl || isNodeBefore(nextQueryEl, root))
+        ) ?? null;
+    } else {
+      // 极简测试 DOM 若无 compareDocumentPosition，回退至同父级顺序区间匹配。
+      const allChildren = Array.from(main.querySelectorAll<HTMLElement>('*'));
+      const qPos = allChildren.indexOf(queryEl);
+      const nextQPos = nextQueryEl ? allChildren.indexOf(nextQueryEl) : Number.POSITIVE_INFINITY;
+      matchedRoot =
+        foldableRoots.find((root) => {
+          const rPos = allChildren.indexOf(root);
+          return rPos > qPos && rPos < nextQPos;
+        }) ?? null;
+    }
     const responseKey = matchedRoot?.getAttribute(ROOT_KEY_ATTR) ?? null;
     const content = matchedRoot ? runtime.contentByRoot.get(matchedRoot) : null;
     const isFolded = Boolean(content?.classList.contains(COLLAPSED_CLASS));
@@ -618,6 +658,7 @@ function renderResponseFolding(): void {
     isTall: candidate.content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT
   }));
 
+  let stateChanged = false;
   for (const { candidate, foldable, isTall } of measured) {
     seenRoots.add(candidate.root);
     runtime.observedRoots.add(candidate.root);
@@ -625,6 +666,7 @@ function renderResponseFolding(): void {
     if (previous && previous !== candidate.content) {
       previous.classList.remove(COLLAPSED_CLASS);
       restoreClippedTabStops(previous);
+      stateChanged = true;
     }
     runtime.contentByRoot.set(candidate.root, candidate.content);
     if (candidate.root.getAttribute(ROOT_KEY_ATTR) !== candidate.key) {
@@ -632,19 +674,24 @@ function renderResponseFolding(): void {
     }
 
     if (!foldable) {
+      if (candidate.root.classList.contains(ROOT_CLASS)) stateChanged = true;
       clearRootUi(candidate.root);
       continue;
     }
 
+    if (!candidate.root.classList.contains(ROOT_CLASS)) stateChanged = true;
     candidate.root.classList.add(ROOT_CLASS);
     const controls = ensureFoldControls(candidate.root);
+    const wasCollapsed = candidate.content.classList.contains(COLLAPSED_CLASS);
     const collapsed = runtime.foldState.has(candidate.key);
+    if (wasCollapsed !== collapsed) stateChanged = true;
     applyCollapsedState(candidate.content, controls, collapsed, isTall);
     if (collapsed) collapsedContents.push(candidate.content);
   }
 
   for (const root of roots ?? runtime.observedRoots) {
     if (!seenRoots.has(root) && runtime.observedRoots.has(root)) {
+      if (root.classList.contains(ROOT_CLASS)) stateChanged = true;
       clearRootUi(root);
       runtime.observedRoots.delete(root);
       runtime.idKeyByRoot.delete(root);
@@ -652,6 +699,9 @@ function renderResponseFolding(): void {
     }
   }
   syncClippedTabStops(collapsedContents);
+  if (stateChanged) {
+    notifyResponseFoldingUpdated();
+  }
 }
 
 function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[] {

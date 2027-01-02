@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "未命名對話"
+  },
+  "toastBackupFailed": {
+    "message": "備份失敗，請重試。"
+  },
+  "toastProjectCreated": {
+    "message": "已建立專案"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "已建立專案，但無法移動對話，請重試。"
+  },
+  "toastProjectPinFailed": {
+    "message": "無法更新專案釘選狀態，請重試。"
+  },
+  "toastProjectPinned": {
+    "message": "專案已釘選"
+  },
+  "toastProjectSaved": {
+    "message": "專案已儲存"
+  },
+  "toastProjectUnpinned": {
+    "message": "已取消釘選"
+  },
+  "toastSyncedWithDrive": {
+    "message": "已與 Google Drive 同步"
   }
 }

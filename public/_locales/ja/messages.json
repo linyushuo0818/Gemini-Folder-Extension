@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "無題のチャット"
+  },
+  "toastBackupFailed": {
+    "message": "バックアップに失敗しました。もう一度お試しください。"
+  },
+  "toastProjectCreated": {
+    "message": "プロジェクトを作成しました"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "プロジェクトは作成されましたが、チャットを移動できませんでした。もう一度お試しください。"
+  },
+  "toastProjectPinFailed": {
+    "message": "プロジェクトのピン留めを更新できませんでした。もう一度お試しください。"
+  },
+  "toastProjectPinned": {
+    "message": "プロジェクトをピン留めしました"
+  },
+  "toastProjectSaved": {
+    "message": "プロジェクトを保存しました"
+  },
+  "toastProjectUnpinned": {
+    "message": "プロジェクトのピン留めを外しました"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Google Drive と同期しました"
   }
 }

@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "Conversa sem título"
+  },
+  "toastBackupFailed": {
+    "message": "Falha no backup. Tente novamente."
+  },
+  "toastProjectCreated": {
+    "message": "Projeto criado"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Projeto criado, mas não foi possível mover a conversa. Tente novamente."
+  },
+  "toastProjectPinFailed": {
+    "message": "Não foi possível atualizar a fixação do projeto. Tente novamente."
+  },
+  "toastProjectPinned": {
+    "message": "Projeto fixado"
+  },
+  "toastProjectSaved": {
+    "message": "Projeto salvo"
+  },
+  "toastProjectUnpinned": {
+    "message": "Projeto desafixado"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Sincronizado com o Google Drive"
   }
 }

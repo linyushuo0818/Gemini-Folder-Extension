@@ -9,7 +9,8 @@ import {
   disposeGeminiResponseFolding,
   getConversationOutline,
   initGeminiResponseFolding,
-  setAllResponsesFolded
+  setAllResponsesFolded,
+  setResponseFoldingAccountContext
 } from '../src/content/gemini/responseFolding';
 import type { Project, RuntimeState } from '../src/shared/types';
 import {
@@ -183,4 +184,58 @@ test('ConversationOutline appears for long chats (>= 3 turns) and folds/expands 
   // Clicking first outline item scrolls to first user query
   shadow.querySelector<FixtureButtonElement>('.co-item')!.click();
   assert.equal(scrolledTo.length, 1);
+});
+
+test('setAllResponsesFolded fails closed when account is unconfirmed and skips non-foldable short turns without shifting outline markers', async () => {
+  const dom = createDomFixture({ lang: 'en', reducedMotion: true });
+  const main = addElement(dom.body, 'main');
+
+  // Turn 1: short non-foldable response (text meets minTextLength, but height <= collapsedHeight)
+  addElement(main, 'user-query', {}, 'Short turn 1');
+  const resp1 = addElement(main, 'model-response', { 'data-message-id': 'resp-short-1' });
+  const md1 = addElement(resp1, 'div', { class: 'markdown' }, 'B'.repeat(220));
+  md1.setBoundingClientRect({ left: 0, top: 100, width: 600, height: 120 });
+  Object.defineProperty(md1, 'scrollHeight', { value: 120, configurable: true });
+  Object.defineProperty(md1, 'clientHeight', { value: 120, configurable: true });
+
+  // Turn 2: tall foldable response
+  addElement(main, 'user-query', {}, 'Tall turn 2');
+  const resp2 = addElement(main, 'model-response', { 'data-message-id': 'resp-tall-2' });
+  const md2 = addElement(resp2, 'div', { class: 'markdown' }, 'C'.repeat(300));
+  md2.setBoundingClientRect({ left: 0, top: 300, width: 600, height: 420 });
+  Object.defineProperty(md2, 'scrollHeight', { value: 680, configurable: true });
+  Object.defineProperty(md2, 'clientHeight', { value: 420, configurable: true });
+
+  initGeminiResponseFolding({
+    minTextLength: 100,
+    accountContext: { status: 'resolving' },
+    sendMessage: async (msg) => {
+      if (msg.type === 'getResponseFoldingState') {
+        return { ok: true, responseFoldingEnabled: true, foldedKeys: [] };
+      }
+      return { ok: true };
+    }
+  });
+  cleanups.push(() => disposeGeminiResponseFolding());
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Unconfirmed account must fail closed on batch fold
+  assert.equal(setAllResponsesFolded(true), 0);
+
+  // Confirm account and verify only Turn 2 folds, and outline marks Turn 2 (NOT Turn 1)
+  setResponseFoldingAccountContext({
+    status: 'resolved',
+    email: 'outline@example.com',
+    scopeKey: 'scope_outline',
+    responseFoldsKey: 'gp_response_folds_v1:scope_outline'
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(setAllResponsesFolded(true), 1);
+  const outline = getConversationOutline(dom.document as unknown as Document);
+  assert.equal(outline.length, 2);
+  assert.equal(outline[0].isFolded, false);
+  assert.equal(outline[0].responseKey, null);
+  assert.equal(outline[1].isFolded, true);
+  assert.match(outline[1].responseKey ?? '', /id:resp-tall-2$/);
 });

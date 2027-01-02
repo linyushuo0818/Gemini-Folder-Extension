@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "Unbenannter Chat"
+  },
+  "toastBackupFailed": {
+    "message": "Sicherung fehlgeschlagen. Bitte erneut versuchen."
+  },
+  "toastProjectCreated": {
+    "message": "Projekt erstellt"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Projekt erstellt, aber der Chat konnte nicht verschoben werden. Bitte erneut versuchen."
+  },
+  "toastProjectPinFailed": {
+    "message": "Projekt-Anheftung konnte nicht aktualisiert werden. Bitte erneut versuchen."
+  },
+  "toastProjectPinned": {
+    "message": "Projekt angeheftet"
+  },
+  "toastProjectSaved": {
+    "message": "Projekt gespeichert"
+  },
+  "toastProjectUnpinned": {
+    "message": "Projekt gelöst"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Mit Google Drive synchronisiert"
   }
 }

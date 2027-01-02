@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "未命名对话"
+  },
+  "toastBackupFailed": {
+    "message": "备份失败，请重试。"
+  },
+  "toastProjectCreated": {
+    "message": "项目已创建"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "项目已创建，但无法移动对话，请重试。"
+  },
+  "toastProjectPinFailed": {
+    "message": "无法更新项目置顶状态，请重试。"
+  },
+  "toastProjectPinned": {
+    "message": "项目已置顶"
+  },
+  "toastProjectSaved": {
+    "message": "项目已保存"
+  },
+  "toastProjectUnpinned": {
+    "message": "已取消置顶"
+  },
+  "toastSyncedWithDrive": {
+    "message": "已与 Google Drive 同步"
   }
 }

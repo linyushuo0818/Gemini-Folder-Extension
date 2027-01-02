@@ -544,6 +544,22 @@ export function createQuickSearchPalette(
       } else {
         close(true);
       }
+    } else if (event.key === 'Tab') {
+      const focusable = Array.from(
+        card.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')
+      ).filter((el) => el.getClientRects().length > 0);
+      if (focusable.length === 0) return;
+      const active = shadow.activeElement as HTMLElement | null;
+      const idx = active ? focusable.indexOf(active) : -1;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.shiftKey) {
+        const prev = idx <= 0 ? focusable.length - 1 : idx - 1;
+        focusable[prev]?.focus({ preventScroll: true });
+      } else {
+        const next = idx < 0 || idx >= focusable.length - 1 ? 0 : idx + 1;
+        focusable[next]?.focus({ preventScroll: true });
+      }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       event.stopPropagation();
@@ -559,6 +575,11 @@ export function createQuickSearchPalette(
         updateSelectionUi();
       }
     } else if (event.key === 'Enter') {
+      const composedTarget = typeof event.composedPath === 'function' ? event.composedPath()[0] : event.target;
+      if (composedTarget instanceof HTMLElement && composedTarget.closest('button')) {
+        // 焦点位于行内按钮（如“在项目中新建对话”）时放行原生点击，避免误触发整行激活。
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       const target = entries[selectedIndex];

@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "Cuộc trò chuyện chưa đặt tên"
+  },
+  "toastBackupFailed": {
+    "message": "Sao lưu thất bại. Vui lòng thử lại."
+  },
+  "toastProjectCreated": {
+    "message": "Đã tạo dự án"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Đã tạo dự án nhưng không thể chuyển cuộc trò chuyện. Vui lòng thử lại."
+  },
+  "toastProjectPinFailed": {
+    "message": "Không thể cập nhật trạng thái ghim dự án. Vui lòng thử lại."
+  },
+  "toastProjectPinned": {
+    "message": "Đã ghim dự án"
+  },
+  "toastProjectSaved": {
+    "message": "Đã lưu dự án"
+  },
+  "toastProjectUnpinned": {
+    "message": "Đã bỏ ghim dự án"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Đã đồng bộ với Google Drive"
   }
 }

@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "제목 없는 채팅"
+  },
+  "toastBackupFailed": {
+    "message": "백업에 실패했습니다. 다시 시도해 주세요."
+  },
+  "toastProjectCreated": {
+    "message": "프로젝트가 생성되었습니다"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "프로젝트는 생성되었지만 채팅을 이동할 수 없습니다. 다시 시도해 주세요."
+  },
+  "toastProjectPinFailed": {
+    "message": "프로젝트 고정 상태를 업데이트할 수 없습니다. 다시 시도해 주세요."
+  },
+  "toastProjectPinned": {
+    "message": "프로젝트가 고정되었습니다"
+  },
+  "toastProjectSaved": {
+    "message": "프로젝트가 저장되었습니다"
+  },
+  "toastProjectUnpinned": {
+    "message": "프로젝트 고정이 해제되었습니다"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Google Drive와 동기화됨"
   }
 }

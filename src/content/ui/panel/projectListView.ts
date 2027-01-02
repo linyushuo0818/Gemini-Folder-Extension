@@ -453,7 +453,7 @@ export function createProjectListView(options: ProjectListViewOptions) {
         if (!existingEmpty) {
           const empty = document.createElement('div');
           empty.className = 'gp-chat-empty';
-          empty.textContent = 'No chats yet';
+          empty.textContent = t('noChatsYet', 'No chats yet');
           chatsContainer.appendChild(empty);
         }
       } else {

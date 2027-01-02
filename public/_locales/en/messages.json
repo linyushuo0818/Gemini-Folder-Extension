@@ -378,5 +378,29 @@
   },
   "untitledChat": {
     "message": "Untitled chat"
+  },
+  "toastBackupFailed": {
+    "message": "Backup failed. Please try again."
+  },
+  "toastProjectCreated": {
+    "message": "Project created"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Project created, but could not move chat. Please try again."
+  },
+  "toastProjectPinFailed": {
+    "message": "Could not update project pin. Please try again."
+  },
+  "toastProjectPinned": {
+    "message": "Project pinned"
+  },
+  "toastProjectSaved": {
+    "message": "Project saved"
+  },
+  "toastProjectUnpinned": {
+    "message": "Project unpinned"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Synced with Google Drive"
   }
 }

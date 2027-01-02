@@ -579,6 +579,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       nativeChatSync.onAccountContextChanged(scopeKey, prevScopeKey);
       sidebarLifecycle.getPanel()?.setSyncStatus(syncStatus);
       pushAccountContextToConsumers();
+      conversationOutline?.refresh();
       updateDrivePolling();
       sidebarLifecycle.scheduleRescan(0);
       requestSyncIfStale();
@@ -1302,7 +1303,12 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       quickSearchPalette = createQuickSearchPalette(doc, win, {
         getState: () => state,
         isAccountConfirmed,
-        isBlockedByOtherModal: () => Boolean(sidebarLifecycle.hasActiveOverlay() || prompts.isUiOpen()),
+        isBlockedByOtherModal: () =>
+          Boolean(
+            sidebarLifecycle.hasActiveOverlay() ||
+            prompts.isUiOpen() ||
+            doc.querySelector('[role="dialog"][aria-modal="true"]')
+          ),
         onSelectProject: (projectId) => {
           if (!isAccountConfirmed() || !activeEmail) return;
           if (state.uiPrefs.projectsCollapsed) {
@@ -1340,7 +1346,7 @@ export function createContentRuntime(deps: ContentRuntimeDeps = {}): ContentRunt
       conversationOutline = createConversationOutline({
         doc,
         win,
-        isEnabled: () => responseFoldingEnabled
+        isEnabled: () => responseFoldingEnabled && isAccountConfirmed()
       });
     });
 
