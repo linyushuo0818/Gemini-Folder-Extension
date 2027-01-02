@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import type { Project } from '../../../shared/types';
 import { moveMenuFocus } from '../../dom/menus';
 import { hideSurface, setSurfaceOrigin, showSurface } from '../motion';
@@ -27,7 +28,7 @@ export function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
   const menu = document.createElement('div');
   menu.className = 'gp-menu gp-project-menu';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'Project actions');
+  menu.setAttribute('aria-label', t('projectActionsAria', 'Project actions'));
   menu.tabIndex = -1;
   layer.appendChild(menu);
 
@@ -45,7 +46,7 @@ export function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     const deleteButton = menu.querySelector<HTMLElement>('[data-gp-menu="delete"]');
     deleteButton?.classList.remove('confirming');
     const deleteSpan = deleteButton?.querySelector<HTMLElement>('span');
-    if (deleteSpan) deleteSpan.textContent = 'Delete';
+    if (deleteSpan) deleteSpan.textContent = t('actionDelete', 'Delete');
     const hint = menu.querySelector<HTMLElement>('[data-gp-menu-confirm-hint]');
     if (hint) hint.hidden = true;
   }
@@ -56,11 +57,11 @@ export function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     opener = anchor;
     const anchorRect = anchor.getBoundingClientRect();
     menu.innerHTML = `
-      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="pin">${renderProjectActionIcon(project.isPinned ? 'unpin' : 'pin')}<span>${project.isPinned ? 'Unpin' : 'Pin'}</span></button>
-      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="edit">${renderProjectActionIcon('edit')}<span>Edit</span></button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="pin">${renderProjectActionIcon(project.isPinned ? 'unpin' : 'pin')}<span>${project.isPinned ? t('actionUnpin', 'Unpin') : t('actionPin', 'Pin')}</span></button>
+      <button type="button" role="menuitem" class="gp-menu-item" data-gp-menu="edit">${renderProjectActionIcon('edit')}<span>${t('actionEdit', 'Edit')}</span></button>
       <div class="gp-menu-divider" role="separator"></div>
-      <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-menu="delete">${renderProjectActionIcon('delete')}<span>Delete</span></button>
-      <div class="gp-menu-confirm-hint" data-gp-menu-confirm-hint hidden>Chats stay in Gemini</div>
+      <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-menu="delete">${renderProjectActionIcon('delete')}<span>${t('actionDelete', 'Delete')}</span></button>
+      <div class="gp-menu-confirm-hint" data-gp-menu-confirm-hint hidden>${t('projectDeleteChatsRemainHint', 'Chats stay in Gemini')}</div>
     `;
     showSurface(menu, 'menu', 'block', () => {
       const width = menu.offsetWidth;
@@ -110,7 +111,7 @@ export function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
         deleteConfirming = true;
         target.classList.add('confirming');
         const label = target.querySelector('span');
-        if (label) label.textContent = 'Confirm Delete';
+        if (label) label.textContent = t('actionConfirmDelete', 'Confirm Delete');
         const hint = menu.querySelector<HTMLElement>('[data-gp-menu-confirm-hint]');
         if (hint) hint.hidden = false;
         if (menu.getBoundingClientRect().bottom > window.innerHeight - 8) {

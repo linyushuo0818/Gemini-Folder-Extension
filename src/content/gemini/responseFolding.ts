@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { mergeFoldDelta, RESPONSE_FOLDING_ENABLED_KEY, RESPONSE_FOLDS_KEY } from '../../shared/responseFolding';
 import { isSafeId } from '../../shared/storage';
 import type { BackgroundRequest, BackgroundResponse } from '../../shared/types';
@@ -25,7 +26,8 @@ const UI_ATTR = 'data-gp-rf-ui';
 const ROOT_KEY_ATTR = 'data-gp-rf-key';
 const BUTTON_BOUND_ATTR = 'data-gp-rf-bound';
 
-const EXCLUDED_ROOT_SELECTOR = '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root';
+const EXCLUDED_ROOT_SELECTOR =
+  '#gemini-projects-host, #gemini-projects-overlay, #gp-overlay-layer, #gp-prompt-picker-root, #gp-conversation-outline-root';
 const IGNORED_MUTATION_SELECTOR =
   `${EXCLUDED_ROOT_SELECTOR}, [${UI_ATTR}], nav, aside, bard-sidenav, input-area-v2, [data-node-type="input-area"], .input-area, rich-textarea`;
 const DEFAULT_MIN_TEXT = 140;
@@ -166,6 +168,148 @@ const runtime: RuntimeState = {
 };
 
 // 保留纯函数导出以便测试与复用，具体实现位于 shared/responseFolding.ts。
+
+export const RESPONSE_FOLDING_UPDATED_EVENT = 'gp-response-folding-updated';
+
+export interface ConversationOutlineItem {
+  index: number;
+  label: string;
+  element: HTMLElement;
+  responseKey: string | null;
+  isFolded: boolean;
+}
+
+function notifyResponseFoldingUpdated(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(new CustomEvent(RESPONSE_FOLDING_UPDATED_EVENT));
+  } catch {
+    window.dispatchEvent(new Event(RESPONSE_FOLDING_UPDATED_EVENT));
+  }
+}
+
+export function getObservedResponseCount(): number {
+  let count = 0;
+  for (const root of runtime.observedRoots) {
+    if (root.isConnected && root.classList.contains(ROOT_CLASS)) count += 1;
+  }
+  return count;
+}
+
+export function setAllResponsesFolded(collapsed: boolean): number {
+  if (!runtime.active || runtime.tripped) return 0;
+  if (runtime.accountManaged && runtime.accountContext.status !== 'resolved') return 0;
+  let changed = 0;
+  const newlyCollapsed: HTMLElement[] = [];
+
+  for (const root of Array.from(runtime.observedRoots)) {
+    if (!root.isConnected || !root.classList.contains(ROOT_CLASS)) continue;
+    const key = root.getAttribute(ROOT_KEY_ATTR);
+    const content = runtime.contentByRoot.get(root);
+    if (!key || !content) continue;
+
+    const currentlyCollapsed = content.classList.contains(COLLAPSED_CLASS);
+    if (currentlyCollapsed === collapsed) continue;
+
+    runtime.keyOpSeq.set(key, ++runtime.opSeq);
+    if (collapsed) {
+      rememberFoldedKey(key);
+      runtime.pendingDeletes.delete(key);
+      runtime.pendingAdds.add(key);
+      newlyCollapsed.push(content);
+    } else {
+      runtime.foldState.delete(key);
+      runtime.pendingAdds.delete(key);
+      runtime.pendingDeletes.add(key);
+    }
+
+    const isTall = !collapsed && content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT;
+    const controls = ensureFoldControls(root);
+    applyCollapsedState(content, controls, collapsed, isTall);
+    changed += 1;
+  }
+
+  if (newlyCollapsed.length > 0) {
+    syncClippedTabStops(newlyCollapsed);
+  }
+  if (changed > 0) {
+    schedulePersist();
+    notifyResponseFoldingUpdated();
+  }
+  return changed;
+}
+
+function isNodeAfter(reference: Node, target: Node): boolean {
+  if (typeof reference.compareDocumentPosition === 'function') {
+    return (reference.compareDocumentPosition(target) & 4) !== 0; // DOCUMENT_POSITION_FOLLOWING
+  }
+  return false;
+}
+
+function isNodeBefore(reference: Node, target: Node): boolean {
+  if (typeof reference.compareDocumentPosition === 'function') {
+    return (reference.compareDocumentPosition(target) & 2) !== 0; // DOCUMENT_POSITION_PRECEDING
+  }
+  return false;
+}
+
+export function getConversationOutline(doc: Document = document): ConversationOutlineItem[] {
+  const main = doc.querySelector<HTMLElement>('main, [role="main"]');
+  if (!main) return [];
+  const userSelector = USER_ROOT_SELECTORS.join(', ');
+  const rawQueries = Array.from(main.querySelectorAll<HTMLElement>(userSelector)).filter(
+    (node) => node.isConnected && !isExcluded(node)
+  );
+  // 去掉嵌套命中的子节点，仅保留每轮提问最外层容器。
+  const topQueries = rawQueries.filter(
+    (node) => !rawQueries.some((other) => other !== node && other.contains(node))
+  );
+
+  // 仅收集当前对话内真正可折叠的回复节点，并按 DOM 区间（位于本轮提问之后且下一轮提问之前）精准关联。
+  const foldableRoots = Array.from(runtime.observedRoots).filter(
+    (root) => root.isConnected && root.classList.contains(ROOT_CLASS) && main.contains(root)
+  );
+  const canCompareDomOrder =
+    topQueries.length > 0 && typeof topQueries[0].compareDocumentPosition === 'function';
+
+  const items: ConversationOutlineItem[] = [];
+  topQueries.forEach((queryEl, idx) => {
+    const clean = normalizeText(queryEl.textContent || '');
+    if (!clean) return;
+    const label = clean.length > 72 ? `${clean.slice(0, 72).trimEnd()}…` : clean;
+    const nextQueryEl = topQueries[idx + 1] ?? null;
+    let matchedRoot: HTMLElement | null = null;
+    if (canCompareDomOrder) {
+      matchedRoot =
+        foldableRoots.find(
+          (root) =>
+            isNodeAfter(queryEl, root) &&
+            (!nextQueryEl || isNodeBefore(nextQueryEl, root))
+        ) ?? null;
+    } else {
+      // 极简测试 DOM 若无 compareDocumentPosition，回退至同父级顺序区间匹配。
+      const allChildren = Array.from(main.querySelectorAll<HTMLElement>('*'));
+      const qPos = allChildren.indexOf(queryEl);
+      const nextQPos = nextQueryEl ? allChildren.indexOf(nextQueryEl) : Number.POSITIVE_INFINITY;
+      matchedRoot =
+        foldableRoots.find((root) => {
+          const rPos = allChildren.indexOf(root);
+          return rPos > qPos && rPos < nextQPos;
+        }) ?? null;
+    }
+    const responseKey = matchedRoot?.getAttribute(ROOT_KEY_ATTR) ?? null;
+    const content = matchedRoot ? runtime.contentByRoot.get(matchedRoot) : null;
+    const isFolded = Boolean(content?.classList.contains(COLLAPSED_CLASS));
+    items.push({
+      index: items.length + 1,
+      label,
+      element: queryEl,
+      responseKey,
+      isFolded
+    });
+  });
+  return items;
+}
 
 export function isResponseFoldingEnabled(
   sendMessage: (message: BackgroundRequest) => Promise<BackgroundResponse> = runtime.sendMessage
@@ -514,6 +658,7 @@ function renderResponseFolding(): void {
     isTall: candidate.content.scrollHeight > TALL_RESPONSE_MIN_HEIGHT
   }));
 
+  let stateChanged = false;
   for (const { candidate, foldable, isTall } of measured) {
     seenRoots.add(candidate.root);
     runtime.observedRoots.add(candidate.root);
@@ -521,6 +666,7 @@ function renderResponseFolding(): void {
     if (previous && previous !== candidate.content) {
       previous.classList.remove(COLLAPSED_CLASS);
       restoreClippedTabStops(previous);
+      stateChanged = true;
     }
     runtime.contentByRoot.set(candidate.root, candidate.content);
     if (candidate.root.getAttribute(ROOT_KEY_ATTR) !== candidate.key) {
@@ -528,19 +674,24 @@ function renderResponseFolding(): void {
     }
 
     if (!foldable) {
+      if (candidate.root.classList.contains(ROOT_CLASS)) stateChanged = true;
       clearRootUi(candidate.root);
       continue;
     }
 
+    if (!candidate.root.classList.contains(ROOT_CLASS)) stateChanged = true;
     candidate.root.classList.add(ROOT_CLASS);
     const controls = ensureFoldControls(candidate.root);
+    const wasCollapsed = candidate.content.classList.contains(COLLAPSED_CLASS);
     const collapsed = runtime.foldState.has(candidate.key);
+    if (wasCollapsed !== collapsed) stateChanged = true;
     applyCollapsedState(candidate.content, controls, collapsed, isTall);
     if (collapsed) collapsedContents.push(candidate.content);
   }
 
   for (const root of roots ?? runtime.observedRoots) {
     if (!seenRoots.has(root) && runtime.observedRoots.has(root)) {
+      if (root.classList.contains(ROOT_CLASS)) stateChanged = true;
       clearRootUi(root);
       runtime.observedRoots.delete(root);
       runtime.idKeyByRoot.delete(root);
@@ -548,6 +699,9 @@ function renderResponseFolding(): void {
     }
   }
   syncClippedTabStops(collapsedContents);
+  if (stateChanged) {
+    notifyResponseFoldingUpdated();
+  }
 }
 
 function collectCandidates(changed: Set<HTMLElement> | null): ResponseCandidate[] {
@@ -736,6 +890,7 @@ function bindToggleControl(control: HTMLButtonElement, root: HTMLElement): void 
         });
       }
       schedulePersist();
+      notifyResponseFoldingUpdated();
     });
   });
 }
@@ -1256,16 +1411,10 @@ function fnv1a(input: string): string {
 
 function getLabels(): { collapse: string; expand: string } {
   const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
-  if (lang.startsWith('zh')) {
-    return {
-      collapse: '\u6298\u53e0\u56de\u590d',
-      expand: '\u5c55\u5f00\u56de\u590d'
-    };
-  }
-
+  const isZh = lang.startsWith('zh');
   return {
-    collapse: 'Collapse response',
-    expand: 'Expand response'
+    collapse: t('responseFoldCollapse', isZh ? '\u6298\u53e0\u56de\u590d' : 'Collapse response'),
+    expand: t('responseFoldExpand', isZh ? '\u5c55\u5f00\u56de\u590d' : 'Expand response')
   };
 }
 
@@ -1314,10 +1463,10 @@ function ensureStyles(): void {
       height: 26px;
       padding: 0;
       border-radius: ${PILL_RADIUS};
-      border: .5px solid rgb(31 30 29 / .18);
+      border: .5px solid rgb(0 0 0 / .12);
       background: rgb(255 255 255 / .92);
-      color: #3d3d3a;
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .72), 0 2px 6px rgb(20 20 19 / .08);
+      color: #48484c;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 2px 6px rgb(0 0 0 / .08);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -1364,15 +1513,15 @@ function ensureStyles(): void {
     .${BOTTOM_BUTTON_CLASS}:hover,
     .${BOTTOM_BUTTON_CLASS}:focus-visible {
       opacity: 1;
-      background: #faf9f5;
-      color: #141413;
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 4px 12px rgb(20 20 19 / .14);
+      background: #f5f5f7;
+      color: #141416;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .9), 0 4px 12px rgb(0 0 0 / .12);
     }
 
     .${BUTTON_CLASS}:focus-visible,
     .${BOTTOM_BUTTON_CLASS}:focus-visible,
     .${EXPAND_PILL_CLASS}:focus-visible {
-      outline: 2px solid rgb(31 30 29 / .38);
+      outline: 2px solid rgb(0 0 0 / .36);
       outline-offset: 2px;
     }
 
@@ -1390,10 +1539,10 @@ function ensureStyles(): void {
       height: 28px;
       padding: 0 12px 0 10px;
       border-radius: ${PILL_RADIUS};
-      border: .5px solid rgb(31 30 29 / .18);
-      background: rgb(250 249 245 / .94);
-      color: #3d3d3a;
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .72), 0 2px 8px rgb(20 20 19 / .1);
+      border: .5px solid rgb(0 0 0 / .12);
+      background: rgb(255 255 255 / .94);
+      color: #48484c;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .85), 0 2px 8px rgb(0 0 0 / .1);
       font-family: ${UI_FONT_STACK};
       font-size: 12px;
       font-weight: 500;
@@ -1416,9 +1565,9 @@ function ensureStyles(): void {
     .${EXPAND_PILL_CLASS}:hover,
     .${EXPAND_PILL_CLASS}:focus-visible {
       background: #ffffff;
-      color: #141413;
-      border-color: rgb(31 30 29 / .24);
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .85), 0 4px 12px rgb(20 20 19 / .14);
+      color: #141416;
+      border-color: rgb(0 0 0 / .2);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .95), 0 4px 12px rgb(0 0 0 / .14);
     }
 
     .${EXPAND_PILL_CLASS}:active {
@@ -1427,39 +1576,39 @@ function ensureStyles(): void {
 
     :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS},
     :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS} {
-      border-color: rgb(222 220 209 / .18);
-      background: rgb(44 44 42 / .92);
-      color: #c2c0b6;
-      box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 2px 8px rgb(0 0 0 / .32);
+      border-color: rgb(255 255 255 / .14);
+      background: rgb(41 42 45 / .92);
+      color: #c4c5ca;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 2px 8px rgb(0 0 0 / .34);
     }
 
     :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:hover,
     :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:focus-visible,
     :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:hover,
     :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:focus-visible {
-      background: #373734;
-      color: #faf9f5;
+      background: #323338;
+      color: #f5f5f7;
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 4px 14px rgb(0 0 0 / .44);
     }
 
     :root[data-gp-rf-theme="dark"] .${BUTTON_CLASS}:focus-visible,
     :root[data-gp-rf-theme="dark"] .${BOTTOM_BUTTON_CLASS}:focus-visible,
     :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:focus-visible {
-      outline-color: rgb(250 249 245 / .42);
+      outline-color: rgb(255 255 255 / .42);
     }
 
     :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS} {
-      border-color: rgb(222 220 209 / .18);
-      background: rgb(44 44 42 / .94);
-      color: #c2c0b6;
+      border-color: rgb(255 255 255 / .14);
+      background: rgb(41 42 45 / .94);
+      color: #c4c5ca;
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), 0 2px 10px rgb(0 0 0 / .36);
     }
 
     :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:hover,
     :root[data-gp-rf-theme="dark"] .${EXPAND_PILL_CLASS}:focus-visible {
-      background: #373734;
-      color: #faf9f5;
-      border-color: rgb(222 220 209 / .26);
+      background: #323338;
+      color: #f5f5f7;
+      border-color: rgb(255 255 255 / .22);
       box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 4px 14px rgb(0 0 0 / .46);
     }
 

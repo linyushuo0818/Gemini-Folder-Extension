@@ -551,6 +551,8 @@ export function createBackgroundService(deps: BackgroundServiceDeps): Background
         return handlePrefsAndFoldsRequest(ctx, message);
       case 'getPrompts':
       case 'savePrompt':
+      case 'setPromptPinned':
+      case 'reorderPrompts':
       case 'deletePrompt':
       case 'trackPromptUsage':
         return handlePromptsRequest(ctx, message);

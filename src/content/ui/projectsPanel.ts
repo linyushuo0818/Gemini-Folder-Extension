@@ -1,4 +1,5 @@
 import { exportAllData, triggerImport } from '../../shared/backup';
+import { t } from '../../shared/i18n';
 import { CloudSyncStatus, createDefaultSyncStatus } from '../../shared/sync';
 import type {
   AccountUiState,
@@ -292,17 +293,17 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         try {
           await chatActions.onMoveChatToProject(assignChatId, projectData.id);
           showToast(`Created "${projectData.name}" & moved chat`, {
-            label: 'Undo',
+            label: t('actionUndo', 'Undo'),
             onAction: () => {
               void chatActions.onUndoMoveChat(assignChatId, projectData.id, previousProjectId).catch(showMoveError);
             }
           });
         } catch (moveError) {
           console.warn('[Gemini Projects] Project created but could not move chat', moveError);
-          showToast('Project created, but could not move chat. Please try again.');
+          showToast(t('toastProjectCreatedMoveFailed', 'Project created, but could not move chat. Please try again.'));
         }
       } else {
-        showToast(editing ? 'Project saved' : 'Project created');
+        showToast(editing ? t('toastProjectSaved', 'Project saved') : t('toastProjectCreated', 'Project created'));
       }
     }
   });
@@ -430,12 +431,12 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       },
       onTogglePin: () => {
         const isPinned = !project.isPinned;
-        showToast(isPinned ? 'Project pinned' : 'Project unpinned');
+        showToast(isPinned ? t('toastProjectPinned', 'Project pinned') : t('toastProjectUnpinned', 'Project unpinned'));
         return projectActions.onToggleProjectPin(project.id, isPinned);
       },
       onPinError: (error) => {
         console.warn('[Gemini Projects] Pin update failed', error);
-        showToast('Could not update project pin. Please try again.');
+        showToast(t('toastProjectPinFailed', 'Could not update project pin. Please try again.'));
       },
       onEdit: () => openEditModal(project),
       onDelete: () => projectActions.onDeleteProject(project.id)
@@ -454,7 +455,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
       console.error('[Gemini Projects] Backup failed', error);
       const message = error instanceof Error && /account changed/i.test(error.message)
         ? error.message
-        : 'Backup failed. Please try again.';
+        : t('toastBackupFailed', 'Backup failed. Please try again.');
       showToast(message);
     }
   }
@@ -496,7 +497,7 @@ export function createProjectsPanel(rawOptions: ProjectsPanelOptions) {
         const next = await syncActions.onSyncNow();
         if (gen !== accountGeneration) return;
         setSyncStatus(next);
-        showToast('Synced with Google Drive');
+        showToast(t('toastSyncedWithDrive', 'Synced with Google Drive'));
       },
       onConnectGoogleDrive: async () => {
         const gen = accountGeneration;

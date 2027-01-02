@@ -8,11 +8,13 @@ import {
   drawDom,
   faceOf,
   getGlassEngine,
+  isScrollRelevantToBackdrop,
   mountGlassLayer,
   NEUTRAL_CONTROL_GLASS_OPTICS,
   PRIMARY_ACTION_GLASS_OPTICS,
   resetGlassEngineCache,
   SHADOW_GLASS_CSS,
+  shouldAgeBackdropSnapshot,
   surfaceColorOf
 } from '../src/content/ui/liquidGlass';
 import { createBackgroundService } from '../src/background/service';
@@ -272,4 +274,45 @@ test('PromptPicker preserves CSS fallback, floating search/create controls, shor
   // Escape while search query is empty closes picker cleanly
   dom.document.dispatchEvent(new FixtureKeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   assert.equal(picker.isVisible(), false);
+});
+
+test('isScrollRelevantToBackdrop skips unrelated external scrollers and shouldAgeBackdropSnapshot respects backdropStatic', () => {
+  const dom = createDomFixture({ lang: 'en', reducedMotion: true });
+  const mainChatScroller = addElement(dom.body, 'div', { id: 'gemini-main-scroller' });
+  const modalBackdrop = addElement(dom.body, 'div', { class: 'modal' });
+  const innerList = addElement(modalBackdrop, 'div', { class: 'list' });
+  const glassBtn = addElement(modalBackdrop, 'button', { type: 'button' });
+
+  // 弹窗外部的主页面滚动不会影响局部 modal backdropRoot，应当直接跳过避免回流。
+  assert.equal(
+    isScrollRelevantToBackdrop(
+      mainChatScroller as unknown as Element,
+      modalBackdrop as unknown as Element,
+      glassBtn as unknown as Element
+    ),
+    false
+  );
+  // 弹窗内部列表滚动或包含弹窗的祖先滚动需要触发刷新。
+  assert.equal(
+    isScrollRelevantToBackdrop(
+      innerList as unknown as Element,
+      modalBackdrop as unknown as Element,
+      glassBtn as unknown as Element
+    ),
+    true
+  );
+  assert.equal(
+    isScrollRelevantToBackdrop(
+      dom.body as unknown as Element,
+      modalBackdrop as unknown as Element,
+      glassBtn as unknown as Element
+    ),
+    true
+  );
+
+  // 静态局部 backdrop 不应因 120ms 老化而重复执行 DOM 快照；live 仍按 12ms 刷新。
+  assert.equal(shouldAgeBackdropSnapshot(500, false, true), false);
+  assert.equal(shouldAgeBackdropSnapshot(500, false, false), true);
+  assert.equal(shouldAgeBackdropSnapshot(50, false, false), false);
+  assert.equal(shouldAgeBackdropSnapshot(20, true, true), true);
 });

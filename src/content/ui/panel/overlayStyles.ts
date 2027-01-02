@@ -104,7 +104,7 @@ export const OVERLAY_STYLES_CSS = `
     --gp-icon-columns: 10;
     --gp-action-width: 124px;
     --gp-action-height: var(--gp-project-action-height);
-    --gp-panel-inset: 16px;
+    --gp-panel-inset: 14px;
     background: var(--gp-surface);
     box-sizing: border-box;
     width: 600px;
@@ -113,7 +113,7 @@ export const OVERLAY_STYLES_CSS = `
     box-shadow: var(--gp-shadow);
     border: .5px solid var(--gp-border);
     border-radius: var(--gp-radius-project-modal);
-    corner-shape: round;
+    corner-shape: var(--gp-corner-shape);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -192,11 +192,11 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     gap: 10px;
     width: 100%;
-    height: 40px;
+    height: 36px;
     border: 1px solid var(--gp-control-border);
     border-radius: var(--gp-radius-pill);
     corner-shape: round;
-    padding: 0 18px 0 8px;
+    padding: 0 16px 0 6px;
     position: relative;
     background: var(--gp-surface-sunken);
     box-shadow: inset 0 1px 0 var(--gp-glass-rim);
@@ -371,7 +371,7 @@ export const OVERLAY_STYLES_CSS = `
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    padding: 10px var(--gp-project-footer-inset) var(--gp-project-footer-inset);
+    padding: 6px var(--gp-project-footer-inset) var(--gp-project-footer-inset);
     background: var(--gp-surface);
   }
   .gp-project-actions { justify-content: space-between; }
@@ -502,11 +502,28 @@ export const OVERLAY_STYLES_CSS = `
   }
   .gp-menu-item:hover { background: var(--gp-hover); transform: none; }
   .gp-menu-item.danger { color: var(--gp-danger); }
-  .gp-color-row, .gp-project-menu, .gp-section-menu {
+  .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-submenu {
     --gp-hover: light-dark(rgb(38 48 64 / .07), rgb(255 255 255 / .1));
     background: light-dark(rgb(252 253 255 / .84), rgb(32 33 36 / .88));
     backdrop-filter: blur(24px) saturate(120%);
     box-shadow: inset 0 1px 0 var(--gp-glass-rim), 0 10px 32px rgb(10 18 32 / .14), 0 2px 6px rgb(10 18 32 / .06);
+  }
+  /* 父菜单内部挂载 position: fixed 子菜单：禁止在 .gp-chat-menu 自身设置 backdrop-filter/transform，改由伪元素承载磨砂玻璃以免劫持子菜单包含块。 */
+  .gp-chat-menu {
+    --gp-hover: light-dark(rgb(38 48 64 / .07), rgb(255 255 255 / .1));
+    background: transparent;
+    box-shadow: inset 0 1px 0 var(--gp-glass-rim), 0 10px 32px rgb(10 18 32 / .14), 0 2px 6px rgb(10 18 32 / .06);
+  }
+  .gp-chat-menu::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    corner-shape: inherit;
+    background: light-dark(rgb(252 253 255 / .84), rgb(32 33 36 / .88));
+    backdrop-filter: blur(24px) saturate(120%);
+    pointer-events: none;
   }
   .gp-project-menu[data-gp-motion="menu"]:not([data-gp-motion-state="open"]) { transform: scale(.86); }
   .gp-project-menu {
@@ -602,7 +619,7 @@ export const OVERLAY_STYLES_CSS = `
     transition: background-color 200ms ease;
   }
   .gp-menu-switch:dir(rtl) { --gp-knob-shift: -16px; }
-  .gp-menu-switch.checked { background: #3187f8; }
+  .gp-menu-switch.checked { background: var(--gp-accent); }
   .gp-menu-switch-knob {
     display: block;
     flex: 0 0 18px;
@@ -616,7 +633,7 @@ export const OVERLAY_STYLES_CSS = `
   .gp-menu-switch.checked .gp-menu-switch-knob { transform: translateX(var(--gp-knob-shift)); }
   .gp-menu-item:active .gp-menu-switch-knob { scale: 1.08; background: rgb(255 255 255 / .92); }
   @media (prefers-reduced-transparency: reduce) {
-    .gp-color-row, .gp-project-menu, .gp-section-menu { background: var(--gp-surface); backdrop-filter: none; }
+    .gp-color-row, .gp-project-menu, .gp-section-menu, .gp-submenu, .gp-chat-menu::before { background: var(--gp-surface); backdrop-filter: none; }
   }
   .gp-sync-row-wrap { display: flex; align-items: center; gap: 2px; }
   .gp-sync-row-wrap .gp-sync-row, .gp-sync-row-wrap .gp-sync-header { flex: 1 1 auto; min-width: 0; width: auto; }
@@ -624,7 +641,7 @@ export const OVERLAY_STYLES_CSS = `
     width: 28px;
     height: 28px;
     flex: 0 0 28px;
-    margin-right: 4px;
+    margin-right: 6px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -694,10 +711,8 @@ export const OVERLAY_STYLES_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     box-sizing: border-box;
-    background: var(--gp-surface);
     border-radius: var(--gp-radius-menu);
     corner-shape: var(--gp-corner-shape);
-    box-shadow: var(--gp-shadow-menu);
     border: .5px solid var(--gp-border);
     padding: var(--gp-menu-inset);
     display: none;

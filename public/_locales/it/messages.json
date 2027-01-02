@@ -1,23 +1,262 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Cartelle Chat e Gestore Prompt",
-    "description": "Extension name in Italian."
+  "accountConfirming": {
+    "message": "Conferma del tuo account Google in corso..."
+  },
+  "accountUnavailable": {
+    "message": "Impossibile confermare il tuo account Google."
+  },
+  "actionBack": {
+    "message": "Indietro"
+  },
+  "actionBackup": {
+    "message": "Backup"
+  },
+  "actionCancel": {
+    "message": "Annulla"
+  },
+  "actionClose": {
+    "message": "Chiudi"
+  },
+  "actionConfirm": {
+    "message": "Conferma"
+  },
+  "actionConfirmDelete": {
+    "message": "Conferma eliminazione"
+  },
+  "actionDelete": {
+    "message": "Elimina"
+  },
+  "actionDone": {
+    "message": "Fine"
+  },
+  "actionEdit": {
+    "message": "Modifica"
+  },
+  "actionInsert": {
+    "message": "Inserisci"
+  },
+  "actionPin": {
+    "message": "Fissa"
+  },
+  "actionReloadGemini": {
+    "message": "Ricarica Gemini"
+  },
+  "actionRename": {
+    "message": "Rinomina"
+  },
+  "actionRestore": {
+    "message": "Ripristina"
+  },
+  "actionSave": {
+    "message": "Salva"
+  },
+  "actionSaving": {
+    "message": "Salvataggio…"
+  },
+  "actionShare": {
+    "message": "Condividi"
+  },
+  "actionTryAgain": {
+    "message": "Riprova"
+  },
+  "actionUndo": {
+    "message": "Annulla"
+  },
+  "actionUnpin": {
+    "message": "Rimuovi fissaggio"
+  },
+  "chatMenuAria": {
+    "message": "Menu chat"
+  },
+  "colorMulticolor": {
+    "message": "Multicolore"
+  },
+  "createProjectTitle": {
+    "message": "Crea progetto"
+  },
+  "editProjectTitle": {
+    "message": "Modifica progetto"
+  },
+  "editPromptTitle": {
+    "message": "Modifica prompt"
   },
   "extDescription": {
     "message": "Organizza le chat di Gemini in cartelle e progetti con libreria prompt /. Privacy locale e sincronizzazione opzionale su Drive.",
     "description": "Short description in Italian."
   },
-  "reviewPromptTitle": {
-    "message": "Ti trovi bene con Projects for Gemini?",
-    "description": "Heading of the gentle in-app rating prompt."
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Cartelle Chat e Gestore Prompt",
+    "description": "Extension name in Italian."
+  },
+  "iconStyleDuotone": {
+    "message": "Bicolore"
+  },
+  "iconStyleOutline": {
+    "message": "Contorno"
+  },
+  "iconStyleSolid": {
+    "message": "Pieno"
+  },
+  "legacyDriveBody": {
+    "message": "Sono stati trovati dati di sincronizzazione Google Drive precedenti per $1. Scegli se copiarli in questo account prima di connetterti."
+  },
+  "legacyDriveCopy": {
+    "message": "Copia dati precedenti e connetti"
+  },
+  "legacyDriveError": {
+    "message": "Impossibile completare la migrazione di Google Drive. Riprova."
+  },
+  "legacyDriveSkip": {
+    "message": "Connetti senza copiare"
+  },
+  "legacyDriveTitle": {
+    "message": "Copiare i dati di sincronizzazione Drive precedenti?"
+  },
+  "moveToProject": {
+    "message": "Sposta nel progetto"
+  },
+  "newChatInProject": {
+    "message": "Nuova chat nel progetto"
+  },
+  "newProject": {
+    "message": "Nuovo progetto"
+  },
+  "newPromptTitle": {
+    "message": "Nuovo prompt"
+  },
+  "noChatsYet": {
+    "message": "Nessuna chat"
+  },
+  "outlineExpandAll": {
+    "message": "Espandi tutte le risposte"
+  },
+  "outlineFoldAll": {
+    "message": "Comprimi tutte le risposte"
+  },
+  "outlineFoldedBadge": {
+    "message": "Compressa"
+  },
+  "outlineTitle": {
+    "message": "Indice"
+  },
+  "outlineToggleAria": {
+    "message": "Indice della conversazione"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "Annulla nuova chat nel progetto"
+  },
+  "pendingNewChatPrefix": {
+    "message": "Nuova chat in"
+  },
+  "prefIconMotion": {
+    "message": "Animazione icone"
+  },
+  "prefResponseFolding": {
+    "message": "Comprimi risposte"
+  },
+  "projectActionsAria": {
+    "message": "Azioni progetto"
+  },
+  "projectCreatePlaceholder": {
+    "message": "Crea"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "Le chat restano in Gemini"
+  },
+  "projectMenuAria": {
+    "message": "Menu progetto"
+  },
+  "projectNamePlaceholder": {
+    "message": "Nome"
+  },
+  "projectSaveError": {
+    "message": "Impossibile salvare questo progetto. Le modifiche sono ancora qui. Riprova."
+  },
+  "projectsHeading": {
+    "message": "Progetti"
+  },
+  "projectsOptionsAria": {
+    "message": "Opzioni progetti"
+  },
+  "projectsUnreadAria": {
+    "message": "Progetti (Non letti)"
+  },
+  "promptBackToList": {
+    "message": "Torna ai prompt"
+  },
+  "promptContentPlaceholder": {
+    "message": "Prompt"
+  },
+  "promptDeleteError": {
+    "message": "Impossibile eliminare questo prompt. Riprova."
+  },
+  "promptEmptyLibrary": {
+    "message": "La libreria è vuota. Aggiungi il tuo primo prompt."
+  },
+  "promptFillVarsAria": {
+    "message": "Compila variabili del prompt"
+  },
+  "promptInsertAria": {
+    "message": "Inserisci prompt"
+  },
+  "promptInsertRaw": {
+    "message": "Inserisci originale"
+  },
+  "promptLibraryTitle": {
+    "message": "Libreria Prompt"
+  },
+  "promptLoadError": {
+    "message": "Impossibile caricare i prompt. Riapri per riprovare."
+  },
+  "promptLoading": {
+    "message": "Caricamento prompt..."
+  },
+  "promptNamePlaceholder": {
+    "message": "Nome"
+  },
+  "promptNoMatch": {
+    "message": "Nessun prompt corrispondente"
+  },
+  "promptRequiredFields": {
+    "message": "Compila sia il Nome che il contenuto del Prompt."
+  },
+  "promptSaveError": {
+    "message": "Impossibile salvare questo prompt. La bozza è ancora qui; riprova."
+  },
+  "promptSearchAria": {
+    "message": "Cerca prompt"
+  },
+  "promptSearchPlaceholder": {
+    "message": "Cerca"
+  },
+  "promptsListAria": {
+    "message": "Prompt"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "Modifiche non salvate — clicca di nuovo fuori per annullare."
+  },
+  "promptUnsavedButton": {
+    "message": "Modifiche non salvate — clicca di nuovo per annullare."
+  },
+  "promptUnsavedEsc": {
+    "message": "Modifiche non salvate — premi di nuovo Esc per annullare."
+  },
+  "removeFromProjectNamed": {
+    "message": "Rimuovi da $1"
+  },
+  "responseFoldCollapse": {
+    "message": "Comprimi risposta"
+  },
+  "responseFoldExpand": {
+    "message": "Espandi risposta"
   },
   "reviewPromptBody": {
     "message": "Una breve valutazione aiuta altri utenti a scoprire l'estensione, oppure scrivici se hai suggerimenti o problemi.",
     "description": "Body copy of the gentle in-app rating prompt."
   },
-  "reviewPromptRateCta": {
-    "message": "Lascia una recensione",
-    "description": "Primary CTA button opening the extension store reviews page."
+  "reviewPromptCloseAria": {
+    "message": "Chiudi",
+    "description": "Accessible label for closing the rating prompt."
   },
   "reviewPromptFeedbackCta": {
     "message": "Invia feedback",
@@ -27,8 +266,105 @@
     "message": "Non chiedere più",
     "description": "Link button to permanently dismiss the rating prompt."
   },
-  "reviewPromptCloseAria": {
-    "message": "Chiudi",
-    "description": "Accessible label for closing the rating prompt."
+  "reviewPromptRateCta": {
+    "message": "Lascia una recensione",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Ti trovi bene con Projects for Gemini?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "syncConnect": {
+    "message": "Connetti"
+  },
+  "syncConnecting": {
+    "message": "Connessione…"
+  },
+  "syncDisconnect": {
+    "message": "Disconnetti"
+  },
+  "syncErrorGeneric": {
+    "message": "Errore sincronizzazione Google Drive"
+  },
+  "syncHelpAria": {
+    "message": "Informazioni su sincronizzazione Google Drive"
+  },
+  "syncHelpDisabled": {
+    "message": "Sincronizza tra browser (Chrome, Aside, Edge, Brave) tramite una cartella Drive nascosta riservata all'app. Non accede mai ai tuoi file Drive. Disattivata per impostazione predefinita."
+  },
+  "syncHelpEnabled": {
+    "message": "Sincronizzazione attiva tramite cartella Drive nascosta riservata all'app. Connettiti anche su altri dispositivi — sincronizza automaticamente ogni ~15s o con Sincronizza ora."
+  },
+  "syncNow": {
+    "message": "Sincronizza ora"
+  },
+  "syncReconnect": {
+    "message": "Riconnetti"
+  },
+  "syncReconnecting": {
+    "message": "Riconnessione…"
+  },
+  "syncSessionExpired": {
+    "message": "Sessione Google Drive scaduta. Clicca per riconnetterti."
+  },
+  "syncStatusError": {
+    "message": "Errore"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "Riconnessione richiesta"
+  },
+  "syncStatusSynced": {
+    "message": "Sincronizzato"
+  },
+  "syncStatusSyncing": {
+    "message": "Sincronizzazione…"
+  },
+  "syncStatusUnavailable": {
+    "message": "Non disponibile"
+  },
+  "toastAddedToProject": {
+    "message": "Aggiunta a $1"
+  },
+  "toastBackupFailed": {
+    "message": "Backup non riuscito. Riprova."
+  },
+  "toastChatAlreadyMoved": {
+    "message": "La chat è già stata spostata altrove"
+  },
+  "toastMovedToProject": {
+    "message": "Spostata in $1"
+  },
+  "toastMoveFailed": {
+    "message": "Impossibile spostare la chat. Riprova."
+  },
+  "toastProjectCreated": {
+    "message": "Progetto creato"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Progetto creato, ma impossibile spostare la chat. Riprova."
+  },
+  "toastProjectDeleted": {
+    "message": "Progetto eliminato — le chat restano in Gemini"
+  },
+  "toastProjectPinFailed": {
+    "message": "Impossibile aggiornare il fissaggio del progetto. Riprova."
+  },
+  "toastProjectPinned": {
+    "message": "Progetto fissato"
+  },
+  "toastProjectSaved": {
+    "message": "Progetto salvato"
+  },
+  "toastProjectUnpinned": {
+    "message": "Fissaggio progetto rimosso"
+  },
+  "toastRemovedFromProject": {
+    "message": "Rimossa dal progetto"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Sincronizzato con Google Drive"
+  },
+  "untitledChat": {
+    "message": "Chat senza titolo"
   }
 }

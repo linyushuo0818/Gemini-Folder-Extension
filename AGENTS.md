@@ -29,7 +29,11 @@ Engineering invariants and contributor guidelines for **Projects & Folders for G
 
 ## UI, Icons & Documentation Rules
 
-- **Shadow DOM UI only**: All extension panels, menus, and confirmation flows live inside the Shadow DOM using the warm neutral surface system (`surfaceTheme.ts`, `theme.ts`, `radii.ts`, `typography.ts`). Do not use native browser `window.alert()`, `window.confirm()`, or `window.prompt()`.
+- **Shadow DOM UI only**: All extension panels, menus, and confirmation flows live inside the Shadow DOM using the pure neutral surface system (`surfaceTheme.ts`, `theme.ts`, `radii.ts`, `typography.ts`). Do not use native browser `window.alert()`, `window.confirm()`, or `window.prompt()`.
+- **Continuous-curvature concentric geometry (`radii.ts`)**: Floating dialogs and overlays follow Apple HIG concentric corner math (`R_outer = R_inner + inset`) with continuous squircle curvature (`corner-shape: var(--gp-corner-shape)` -> `superellipse(1.4)` where supported):
+  - **Modals (Create/Edit Project, New/Edit Prompt)**: `36px` inputs and pill/circle footer buttons (`18px` radius), `18px` multiline textarea shell radius, and `14px` control inset yielding a `32px` outer modal radius; modal titles stay inset `20px` from top/left so large outer corners never crowd headings. Inline metadata (token estimate, detected variable chips) lives inside the textarea container rather than adding a blank row above footer actions.
+  - **Prompt Library**: `34px` floating liquid-glass header controls (`17px` radius) + `10px` inset yielding a `27px` outer radius with `17px` list items.
+  - **Menus with fixed submenus**: Never apply `backdrop-filter` or `transform` directly to `.gp-chat-menu` (which contains a `position: fixed` `.gp-submenu`); render frosted glass on `.gp-chat-menu::before` so the submenu stays viewport-positioned.
 - **Kubai Icons & attribution**: Keep project icons (`outline`, `solid`, `duotone`) and UI control icons (`uiIcons.ts`) aligned with **Kubai Icons** (`stroke-width="1.75"` for line/solid/UI) with `__K__` per-instance SVG mask/clipPath ID replacement. Update `THIRD_PARTY_NOTICES.md` whenever icon sources or commits change; `scripts/build.mjs` prepends `THIRD_PARTY_NOTICES.md` to `dist/content.js`.
 - **Public repository hygiene**: Keep `README.md` English-only and user-facing. Put release notes in `CHANGELOG.md`. Do not commit local developer paths, store listing drafts, or private operational notes.
 

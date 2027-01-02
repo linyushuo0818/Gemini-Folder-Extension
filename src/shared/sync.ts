@@ -57,6 +57,10 @@ export interface SyncPrompt {
   id: string;
   title: string;
   content: string;
+  isPinned?: boolean;
+  pinnedUpdatedAt?: number;
+  sortIndex?: number;
+  sortUpdatedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -214,13 +218,24 @@ export function chatToSync(chat: ChatRef): SyncChat | null {
 }
 
 export function promptToSync(prompt: Prompt): SyncPrompt {
-  return {
+  const out: SyncPrompt = {
     id: prompt.id,
     title: prompt.title,
     content: prompt.content,
     createdAt: prompt.createdAt,
     updatedAt: prompt.updatedAt
   };
+  if (prompt.isPinned === true) out.isPinned = true;
+  if (typeof prompt.pinnedUpdatedAt === 'number' && Number.isFinite(prompt.pinnedUpdatedAt) && prompt.pinnedUpdatedAt >= 0) {
+    out.pinnedUpdatedAt = prompt.pinnedUpdatedAt;
+  }
+  if (typeof prompt.sortIndex === 'number' && Number.isFinite(prompt.sortIndex)) {
+    out.sortIndex = prompt.sortIndex;
+  }
+  if (typeof prompt.sortUpdatedAt === 'number' && Number.isFinite(prompt.sortUpdatedAt) && prompt.sortUpdatedAt >= 0) {
+    out.sortUpdatedAt = prompt.sortUpdatedAt;
+  }
+  return out;
 }
 
 export function sortSyncProjects(projects: SyncProject[]): SyncProject[] {
@@ -666,6 +681,10 @@ function promptEquals(a: Prompt, b: Prompt): boolean {
     a.id === b.id &&
     a.title === b.title &&
     a.content === b.content &&
+    (a.isPinned === true) === (b.isPinned === true) &&
+    (a.pinnedUpdatedAt ?? undefined) === (b.pinnedUpdatedAt ?? undefined) &&
+    (a.sortIndex ?? undefined) === (b.sortIndex ?? undefined) &&
+    (a.sortUpdatedAt ?? undefined) === (b.sortUpdatedAt ?? undefined) &&
     a.createdAt === b.createdAt &&
     a.updatedAt === b.updatedAt &&
     a.usageCount === b.usageCount &&
@@ -986,7 +1005,9 @@ export function mergeSyncData(
       Object.hasOwn(remote.tombstones.prompts, id) ? remote.tombstones.prompts[id] : 0
     );
     const localFull = Object.hasOwn(localPrompts.prompts, id) ? localPrompts.prompts[id] : undefined;
-    const winner = pickWinner(localPromptMap.get(id), remotePromptMap.get(id), syncPromptEquals, canonicalPromptKey);
+    const localEntry = localPromptMap.get(id);
+    const remoteEntry = remotePromptMap.get(id);
+    const winner = pickWinner(localEntry, remoteEntry, syncPromptEquals, canonicalPromptKey);
 
     if (!winner) {
       if (tombstone > 0) mergedTombstones.prompts[id] = tombstone;
@@ -996,7 +1017,28 @@ export function mergeSyncData(
     if (tombstone >= winner.updatedAt) {
       mergedTombstones.prompts[id] = tombstone;
     } else {
-      mergedPromptsMap[id] = {
+      // 置顶态与排序元数据独立按各自时间戳做 LWW 合并，避免排序/置顶覆盖另一设备的正文编辑或复活已删除条目。
+      const pickMeta = <T>(
+        aVal: T | undefined,
+        aTs: number,
+        bVal: T | undefined,
+        bTs: number
+      ): { value: T | undefined; ts: number } => {
+        if (aTs !== bTs) return aTs > bTs ? { value: aVal, ts: aTs } : { value: bVal, ts: bTs };
+        if (aVal === bVal) return { value: aVal, ts: aTs };
+        return JSON.stringify(aVal ?? null) >= JSON.stringify(bVal ?? null)
+          ? { value: aVal, ts: aTs }
+          : { value: bVal, ts: bTs };
+      };
+      const localPinTs = localEntry?.pinnedUpdatedAt ?? (localEntry?.isPinned ? localEntry.updatedAt : 0);
+      const remotePinTs = remoteEntry?.pinnedUpdatedAt ?? (remoteEntry?.isPinned ? remoteEntry.updatedAt : 0);
+      const mergedPin = pickMeta(localEntry?.isPinned === true, localPinTs, remoteEntry?.isPinned === true, remotePinTs);
+
+      const localSortTs = localEntry?.sortUpdatedAt ?? (typeof localEntry?.sortIndex === 'number' ? localEntry.updatedAt : 0);
+      const remoteSortTs = remoteEntry?.sortUpdatedAt ?? (typeof remoteEntry?.sortIndex === 'number' ? remoteEntry.updatedAt : 0);
+      const mergedSort = pickMeta(localEntry?.sortIndex, localSortTs, remoteEntry?.sortIndex, remoteSortTs);
+
+      const mergedPrompt: Prompt = {
         id: winner.id,
         title: winner.title,
         content: winner.content,
@@ -1005,6 +1047,13 @@ export function mergeSyncData(
         usageCount: localFull?.usageCount ?? 0,
         lastUsedAt: localFull?.lastUsedAt ?? 0
       };
+      if (mergedPin.value === true) mergedPrompt.isPinned = true;
+      if (mergedPin.ts > 0) mergedPrompt.pinnedUpdatedAt = mergedPin.ts;
+      if (typeof mergedSort.value === 'number' && Number.isFinite(mergedSort.value)) {
+        mergedPrompt.sortIndex = mergedSort.value;
+      }
+      if (mergedSort.ts > 0) mergedPrompt.sortUpdatedAt = mergedSort.ts;
+      mergedPromptsMap[id] = mergedPrompt;
     }
   }
 
@@ -1129,7 +1178,7 @@ export function mergeLegacySnapshotAdditive(
     ) {
       continue;
     }
-    promptsMap[legacyPrompt.id] = {
+    const migratedPrompt: Prompt = {
       id: legacyPrompt.id,
       title: legacyPrompt.title,
       content: legacyPrompt.content,
@@ -1138,6 +1187,17 @@ export function mergeLegacySnapshotAdditive(
       usageCount: 0,
       lastUsedAt: 0
     };
+    if (legacyPrompt.isPinned === true) migratedPrompt.isPinned = true;
+    if (typeof legacyPrompt.pinnedUpdatedAt === 'number' && Number.isFinite(legacyPrompt.pinnedUpdatedAt)) {
+      migratedPrompt.pinnedUpdatedAt = legacyPrompt.pinnedUpdatedAt;
+    }
+    if (typeof legacyPrompt.sortIndex === 'number' && Number.isFinite(legacyPrompt.sortIndex)) {
+      migratedPrompt.sortIndex = legacyPrompt.sortIndex;
+    }
+    if (typeof legacyPrompt.sortUpdatedAt === 'number' && Number.isFinite(legacyPrompt.sortUpdatedAt)) {
+      migratedPrompt.sortUpdatedAt = legacyPrompt.sortUpdatedAt;
+    }
+    promptsMap[legacyPrompt.id] = migratedPrompt;
     if (seedId) existingSeedIds.add(seedId);
   }
 

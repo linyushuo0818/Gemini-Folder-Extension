@@ -1,23 +1,262 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Thư mục Chat & Quản lý Prompt",
-    "description": "Extension name in Vietnamese."
+  "accountConfirming": {
+    "message": "Đang xác nhận tài khoản Google của bạn..."
+  },
+  "accountUnavailable": {
+    "message": "Không thể xác nhận tài khoản Google của bạn."
+  },
+  "actionBack": {
+    "message": "Quay lại"
+  },
+  "actionBackup": {
+    "message": "Sao lưu"
+  },
+  "actionCancel": {
+    "message": "Hủy"
+  },
+  "actionClose": {
+    "message": "Đóng"
+  },
+  "actionConfirm": {
+    "message": "Xác nhận"
+  },
+  "actionConfirmDelete": {
+    "message": "Xác nhận xóa"
+  },
+  "actionDelete": {
+    "message": "Xóa"
+  },
+  "actionDone": {
+    "message": "Xong"
+  },
+  "actionEdit": {
+    "message": "Chỉnh sửa"
+  },
+  "actionInsert": {
+    "message": "Chèn"
+  },
+  "actionPin": {
+    "message": "Ghim"
+  },
+  "actionReloadGemini": {
+    "message": "Tải lại Gemini"
+  },
+  "actionRename": {
+    "message": "Đổi tên"
+  },
+  "actionRestore": {
+    "message": "Khôi phục"
+  },
+  "actionSave": {
+    "message": "Lưu"
+  },
+  "actionSaving": {
+    "message": "Đang lưu…"
+  },
+  "actionShare": {
+    "message": "Chia sẻ"
+  },
+  "actionTryAgain": {
+    "message": "Thử lại"
+  },
+  "actionUndo": {
+    "message": "Hoàn tác"
+  },
+  "actionUnpin": {
+    "message": "Bỏ ghim"
+  },
+  "chatMenuAria": {
+    "message": "Menu cuộc trò chuyện"
+  },
+  "colorMulticolor": {
+    "message": "Đa sắc"
+  },
+  "createProjectTitle": {
+    "message": "Tạo dự án"
+  },
+  "editProjectTitle": {
+    "message": "Chỉnh sửa dự án"
+  },
+  "editPromptTitle": {
+    "message": "Chỉnh sửa lời nhắc"
   },
   "extDescription": {
     "message": "Sắp xếp chat Gemini vào thư mục & dự án kèm thư viện prompt /. Ưu tiên lưu trữ cục bộ riêng tư, tùy chọn đồng bộ Google Drive.",
     "description": "Short description in Vietnamese."
   },
-  "reviewPromptTitle": {
-    "message": "Bạn thấy Projects for Gemini hữu ích chứ?",
-    "description": "Heading of the gentle in-app rating prompt."
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Thư mục Chat & Quản lý Prompt",
+    "description": "Extension name in Vietnamese."
+  },
+  "iconStyleDuotone": {
+    "message": "Hai tông màu"
+  },
+  "iconStyleOutline": {
+    "message": "Viền nét"
+  },
+  "iconStyleSolid": {
+    "message": "Đậm đặc"
+  },
+  "legacyDriveBody": {
+    "message": "Đã tìm thấy dữ liệu đồng bộ Google Drive trước đây cho $1. Chọn xem bạn có muốn sao chép vào tài khoản này trước khi kết nối không."
+  },
+  "legacyDriveCopy": {
+    "message": "Sao chép dữ liệu cũ và kết nối"
+  },
+  "legacyDriveError": {
+    "message": "Không thể hoàn tất di chuyển dữ liệu Google Drive. Vui lòng thử lại."
+  },
+  "legacyDriveSkip": {
+    "message": "Kết nối không sao chép"
+  },
+  "legacyDriveTitle": {
+    "message": "Sao chép dữ liệu đồng bộ Drive cũ?"
+  },
+  "moveToProject": {
+    "message": "Chuyển vào dự án"
+  },
+  "newChatInProject": {
+    "message": "Trò chuyện mới trong dự án"
+  },
+  "newProject": {
+    "message": "Dự án mới"
+  },
+  "newPromptTitle": {
+    "message": "Lời nhắc mới"
+  },
+  "noChatsYet": {
+    "message": "Chưa có cuộc trò chuyện nào"
+  },
+  "outlineExpandAll": {
+    "message": "Mở rộng tất cả phản hồi"
+  },
+  "outlineFoldAll": {
+    "message": "Thu gọn tất cả phản hồi"
+  },
+  "outlineFoldedBadge": {
+    "message": "Đã thu gọn"
+  },
+  "outlineTitle": {
+    "message": "Mục lục"
+  },
+  "outlineToggleAria": {
+    "message": "Mục lục cuộc trò chuyện"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "Hủy trò chuyện mới trong dự án"
+  },
+  "pendingNewChatPrefix": {
+    "message": "Trò chuyện mới trong"
+  },
+  "prefIconMotion": {
+    "message": "Chuyển động biểu tượng"
+  },
+  "prefResponseFolding": {
+    "message": "Thu gọn phản hồi"
+  },
+  "projectActionsAria": {
+    "message": "Thao tác dự án"
+  },
+  "projectCreatePlaceholder": {
+    "message": "Tạo"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "Các cuộc trò chuyện vẫn giữ nguyên trên Gemini"
+  },
+  "projectMenuAria": {
+    "message": "Menu dự án"
+  },
+  "projectNamePlaceholder": {
+    "message": "Tên"
+  },
+  "projectSaveError": {
+    "message": "Không thể lưu dự án này. Thay đổi của bạn vẫn được giữ nguyên. Vui lòng thử lại."
+  },
+  "projectsHeading": {
+    "message": "Dự án"
+  },
+  "projectsOptionsAria": {
+    "message": "Tùy chọn dự án"
+  },
+  "projectsUnreadAria": {
+    "message": "Dự án (Chưa đọc)"
+  },
+  "promptBackToList": {
+    "message": "Quay lại danh sách lời nhắc"
+  },
+  "promptContentPlaceholder": {
+    "message": "Lời nhắc"
+  },
+  "promptDeleteError": {
+    "message": "Không thể xóa lời nhắc này. Vui lòng thử lại."
+  },
+  "promptEmptyLibrary": {
+    "message": "Thư viện trống. Hãy thêm lời nhắc đầu tiên của bạn."
+  },
+  "promptFillVarsAria": {
+    "message": "Điền biến cho lời nhắc"
+  },
+  "promptInsertAria": {
+    "message": "Chèn lời nhắc"
+  },
+  "promptInsertRaw": {
+    "message": "Chèn nguyên bản"
+  },
+  "promptLibraryTitle": {
+    "message": "Thư viện lời nhắc"
+  },
+  "promptLoadError": {
+    "message": "Không thể tải lời nhắc. Mở lại để thử lại."
+  },
+  "promptLoading": {
+    "message": "Đang tải lời nhắc..."
+  },
+  "promptNamePlaceholder": {
+    "message": "Tên"
+  },
+  "promptNoMatch": {
+    "message": "Không có lời nhắc phù hợp"
+  },
+  "promptRequiredFields": {
+    "message": "Vui lòng nhập cả Tên và Nội dung lời nhắc."
+  },
+  "promptSaveError": {
+    "message": "Không thể lưu lời nhắc này. Bản nháp của bạn vẫn còn đây; vui lòng thử lại."
+  },
+  "promptSearchAria": {
+    "message": "Tìm kiếm lời nhắc"
+  },
+  "promptSearchPlaceholder": {
+    "message": "Tìm kiếm"
+  },
+  "promptsListAria": {
+    "message": "Lời nhắc"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "Có thay đổi chưa lưu — nhấp ra ngoài lần nữa để hủy bỏ."
+  },
+  "promptUnsavedButton": {
+    "message": "Có thay đổi chưa lưu — nhấp lần nữa để hủy bỏ."
+  },
+  "promptUnsavedEsc": {
+    "message": "Có thay đổi chưa lưu — nhấn Esc lần nữa để hủy bỏ."
+  },
+  "removeFromProjectNamed": {
+    "message": "Xóa khỏi $1"
+  },
+  "responseFoldCollapse": {
+    "message": "Thu gọn phản hồi"
+  },
+  "responseFoldExpand": {
+    "message": "Mở rộng phản hồi"
   },
   "reviewPromptBody": {
     "message": "Một đánh giá ngắn giúp nhiều người biết đến tiện ích hơn — hoặc góp ý cho chúng tôi nếu bạn gặp vấn đề.",
     "description": "Body copy of the gentle in-app rating prompt."
   },
-  "reviewPromptRateCta": {
-    "message": "Đánh giá ngay",
-    "description": "Primary CTA button opening the extension store reviews page."
+  "reviewPromptCloseAria": {
+    "message": "Đóng",
+    "description": "Accessible label for closing the rating prompt."
   },
   "reviewPromptFeedbackCta": {
     "message": "Gửi góp ý",
@@ -27,8 +266,105 @@
     "message": "Không hỏi lại",
     "description": "Link button to permanently dismiss the rating prompt."
   },
-  "reviewPromptCloseAria": {
-    "message": "Đóng",
-    "description": "Accessible label for closing the rating prompt."
+  "reviewPromptRateCta": {
+    "message": "Đánh giá ngay",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "Bạn thấy Projects for Gemini hữu ích chứ?",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "syncConnect": {
+    "message": "Kết nối"
+  },
+  "syncConnecting": {
+    "message": "Đang kết nối…"
+  },
+  "syncDisconnect": {
+    "message": "Ngắt kết nối"
+  },
+  "syncErrorGeneric": {
+    "message": "Lỗi đồng bộ Google Drive"
+  },
+  "syncHelpAria": {
+    "message": "Giới thiệu về đồng bộ Google Drive"
+  },
+  "syncHelpDisabled": {
+    "message": "Đồng bộ giữa các trình duyệt (Chrome, Aside, Edge, Brave) qua thư mục Drive ẩn dành riêng cho ứng dụng. Không bao giờ truy cập tệp Drive của bạn. Mặc định tắt."
+  },
+  "syncHelpEnabled": {
+    "message": "Đang đồng bộ qua thư mục Drive ẩn dành riêng cho ứng dụng. Kết nối trên các thiết bị khác — tự động đồng bộ mỗi ~15 giây hoặc bất cứ lúc nào bằng Đồng bộ ngay."
+  },
+  "syncNow": {
+    "message": "Đồng bộ ngay"
+  },
+  "syncReconnect": {
+    "message": "Kết nối lại"
+  },
+  "syncReconnecting": {
+    "message": "Đang kết nối lại…"
+  },
+  "syncSessionExpired": {
+    "message": "Phiên Google Drive đã hết hạn. Nhấp để kết nối lại."
+  },
+  "syncStatusError": {
+    "message": "Lỗi"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "Cần kết nối lại"
+  },
+  "syncStatusSynced": {
+    "message": "Đã đồng bộ"
+  },
+  "syncStatusSyncing": {
+    "message": "Đang đồng bộ…"
+  },
+  "syncStatusUnavailable": {
+    "message": "Không khả dụng"
+  },
+  "toastAddedToProject": {
+    "message": "Đã thêm vào $1"
+  },
+  "toastBackupFailed": {
+    "message": "Sao lưu thất bại. Vui lòng thử lại."
+  },
+  "toastChatAlreadyMoved": {
+    "message": "Cuộc trò chuyện đã được chuyển sang nơi khác"
+  },
+  "toastMovedToProject": {
+    "message": "Đã chuyển vào $1"
+  },
+  "toastMoveFailed": {
+    "message": "Không thể chuyển cuộc trò chuyện. Vui lòng thử lại."
+  },
+  "toastProjectCreated": {
+    "message": "Đã tạo dự án"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "Đã tạo dự án nhưng không thể chuyển cuộc trò chuyện. Vui lòng thử lại."
+  },
+  "toastProjectDeleted": {
+    "message": "Đã xóa dự án — cuộc trò chuyện vẫn ở Gemini"
+  },
+  "toastProjectPinFailed": {
+    "message": "Không thể cập nhật trạng thái ghim dự án. Vui lòng thử lại."
+  },
+  "toastProjectPinned": {
+    "message": "Đã ghim dự án"
+  },
+  "toastProjectSaved": {
+    "message": "Đã lưu dự án"
+  },
+  "toastProjectUnpinned": {
+    "message": "Đã bỏ ghim dự án"
+  },
+  "toastRemovedFromProject": {
+    "message": "Đã xóa khỏi dự án"
+  },
+  "toastSyncedWithDrive": {
+    "message": "Đã đồng bộ với Google Drive"
+  },
+  "untitledChat": {
+    "message": "Cuộc trò chuyện chưa đặt tên"
   }
 }

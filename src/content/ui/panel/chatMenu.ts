@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import type { Project, RuntimeState } from '../../../shared/types';
 import { moveMenuFocus } from '../../dom/menus';
 import type { NativeChatAction } from '../../dom/nativeChatActions';
@@ -67,30 +68,31 @@ export function createChatMenu(
       <div class="gp-menu-divider" role="separator"></div>
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="native-share">
         ${renderUiIcon('share', 18)}
-        <span>Share</span>
+        <span>${escapeHtml(t('actionShare', 'Share'))}</span>
       </button>
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="native-rename">
         ${renderUiIcon('pencil', 18)}
-        <span>Rename</span>
+        <span>${escapeHtml(t('actionRename', 'Rename'))}</span>
       </button>
       <button type="button" role="menuitem" class="gp-menu-item danger" data-gp-chat-action="native-delete">
         ${renderUiIcon('trash', 18)}
-        <span>Delete</span>
+        <span>${escapeHtml(t('actionDelete', 'Delete'))}</span>
       </button>
     ` : '';
 
+    const moveToProjectLabel = t('moveToProject', 'Move to Project');
     menu.innerHTML = `
       <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="remove">
         ${renderUiIcon('logOut', 18)}
-        <span>Remove from ${escapeHtml(projectName)}</span>
+        <span>${escapeHtml(t('removeFromProjectNamed', 'Remove from $1', projectName))}</span>
       </button>
       ${otherProjects.length > 0 ? `
         <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" class="gp-menu-item gp-submenu-trigger" data-gp-chat-action="move-trigger">
           ${renderUiIcon('folderPlus', 18)}
-          <span>Move to Project</span>
+          <span>${escapeHtml(moveToProjectLabel)}</span>
           ${renderUiIcon('chevronRight', 16, 'gp-submenu-arrow')}
         </button>
-        <div class="gp-submenu" role="menu" aria-label="Move to Project">
+        <div class="gp-submenu" role="menu" aria-label="${escapeAttr(moveToProjectLabel)}">
           ${otherProjects.map(p => `
             <button type="button" role="menuitem" class="gp-menu-item" data-gp-chat-action="move" data-gp-target-project="${escapeAttr(p.id)}">
               ${renderIconSvg(p.icon, p.iconStyle, p.color)}

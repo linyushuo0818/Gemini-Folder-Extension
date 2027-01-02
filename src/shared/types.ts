@@ -135,6 +135,8 @@ export type BackgroundRequest =
   | { type: 'updateUiPrefs'; detectedEmail?: string; prefs: Partial<UiPrefs> }
   | { type: 'getPrompts'; detectedEmail?: string }
   | { type: 'savePrompt'; detectedEmail?: string; prompt: Pick<Prompt, 'title' | 'content'> & { id?: string } }
+  | { type: 'setPromptPinned'; detectedEmail?: string; id: string; isPinned: boolean }
+  | { type: 'reorderPrompts'; detectedEmail?: string; orderedIds: string[]; pinnedGroup: boolean }
   | { type: 'deletePrompt' | 'trackPromptUsage'; detectedEmail?: string; id: string }
   | { type: 'exportBackupSnapshot'; detectedEmail?: string }
   | { type: 'restoreBackup'; detectedEmail?: string; data: unknown }

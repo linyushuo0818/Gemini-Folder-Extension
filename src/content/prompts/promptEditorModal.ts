@@ -1,3 +1,5 @@
+import { t } from '../../shared/i18n';
+import { extractPromptVariables } from '../../shared/prompts';
 import {
   clearAdaptReader,
   clearDomSnapshotScratch,
@@ -74,6 +76,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   let saveGlass: GlassLayerHandle | null = null;
   let cancelGlass: GlassLayerHandle | null = null;
   let deleteGlass: GlassLayerHandle | null = null;
+  let lastSaveGlassKey = '';
 
   function getSaveGlassPatch(disabled: boolean) {
     return {
@@ -87,11 +90,17 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
   }
 
   function syncSaveGlass() {
+    if (!saveGlass) return;
     const saveBtn = shadow.getElementById('modal-save') as HTMLButtonElement | null;
-    saveGlass?.update(getSaveGlassPatch(Boolean(saveBtn?.disabled || saving)));
+    const disabled = Boolean(saveBtn?.disabled || saving);
+    const key = `${currentTheme}:${disabled}`;
+    if (key === lastSaveGlassKey) return;
+    lastSaveGlassKey = key;
+    saveGlass.update(getSaveGlassPatch(disabled));
   }
 
   function unmountGlass() {
+    lastSaveGlassKey = '';
     saveGlass?.destroy();
     saveGlass = null;
     cancelGlass?.destroy();
@@ -112,12 +121,15 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     if (!dialog) return;
 
     if (saveBtn) {
+      const disabled = Boolean(saveBtn.disabled || saving);
+      lastSaveGlassKey = `${currentTheme}:${disabled}`;
       saveGlass = mountGlassLayer(saveBtn, {
         surface: 'liquid',
         blur: 1.6,
-        restHeight: 40,
+        restHeight: 36,
+        backdropStatic: true,
         backdropRoot: () => dialog,
-        ...getSaveGlassPatch(Boolean(saveBtn.disabled || saving))
+        ...getSaveGlassPatch(disabled)
       });
     }
     if (cancelBtn) {
@@ -126,10 +138,11 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         theme: currentTheme,
         tint: 0.72,
         blur: 2.0,
-        restHeight: 40,
+        restHeight: 36,
         swell: true,
         pull: true,
         button: true,
+        backdropStatic: true,
         backdropRoot: () => dialog,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
@@ -140,10 +153,11 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
         theme: currentTheme,
         tint: 0.72,
         blur: 2.0,
-        restHeight: 40,
+        restHeight: 36,
         swell: true,
         pull: true,
         button: true,
+        backdropStatic: true,
         backdropRoot: () => dialog,
         optics: NEUTRAL_CONTROL_GLASS_OPTICS
       });
@@ -247,10 +261,10 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     if (status) {
       status.dataset.gpDiscardNotice = '1';
       status.textContent = source === 'escape'
-        ? 'Unsaved changes — press Esc again to discard.'
+        ? t('promptUnsavedEsc', 'Unsaved changes — press Esc again to discard.')
         : source === 'backdrop'
-          ? 'Unsaved changes — click outside again to discard.'
-          : 'Unsaved changes — click again to discard.';
+          ? t('promptUnsavedBackdrop', 'Unsaved changes — click outside again to discard.')
+          : t('promptUnsavedButton', 'Unsaved changes — click again to discard.');
     }
     if (discardTimer !== null) window.clearTimeout(discardTimer);
     discardTimer = window.setTimeout(() => {
@@ -268,7 +282,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
 
     if (shadow.querySelector<HTMLButtonElement>('#modal-save')?.disabled) return;
     if (!title || !content) {
-      if (status) status.textContent = 'Please fill in both Name and Prompt Content.';
+      if (status) status.textContent = t('promptRequiredFields', 'Please fill in both Name and Prompt Content.');
       return;
     }
 
@@ -276,8 +290,9 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     const currentSession = sessionId;
     setBusy(true);
     if (saveButton) {
-      saveButton.setAttribute('aria-label', 'Saving…');
-      saveButton.title = 'Saving…';
+      const savingLabel = t('actionSaving', 'Saving…');
+      saveButton.setAttribute('aria-label', savingLabel);
+      saveButton.title = savingLabel;
     }
     if (status) status.textContent = '';
     try {
@@ -293,12 +308,13 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       if (sessionId !== currentSession) return;
       setBusy(false);
       if (saveButton) {
-        saveButton.setAttribute('aria-label', 'Save');
-        saveButton.title = 'Save';
+        const saveLabel = t('actionSave', 'Save');
+        saveButton.setAttribute('aria-label', saveLabel);
+        saveButton.title = saveLabel;
         saveButton.disabled = !(title.length > 0 && content.length > 0);
       }
       syncSaveGlass();
-      if (status) status.textContent = 'Could not save this prompt. Your draft is still here; please try again.';
+      if (status) status.textContent = t('promptSaveError', 'Could not save this prompt. Your draft is still here; please try again.');
     }
   }
 
@@ -321,28 +337,30 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     overlay.innerHTML = `
       <div class="modal" data-gp-motion-surface role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
         <div class="modal-header">
-          <h2 class="modal-title" id="prompt-editor-title">${prompt ? 'Edit Prompt' : 'New Prompt'}</h2>
+          <h2 class="modal-title" id="prompt-editor-title">${prompt ? t('editPromptTitle', 'Edit Prompt') : t('newPromptTitle', 'New Prompt')}</h2>
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <input class="form-input" id="prompt-title" aria-label="Name" type="text" placeholder="Name" value="${safeTitle}" />
+            <input class="form-input" id="prompt-title" aria-label="${t('promptNamePlaceholder', 'Name')}" type="text" placeholder="${t('promptNamePlaceholder', 'Name')}" value="${safeTitle}" />
           </div>
           <div class="form-group content-group">
-            <textarea class="form-textarea" id="prompt-content" aria-label="Prompt" placeholder="Prompt">${safeContent}</textarea>
-            <div class="content-meta">
-              <div class="form-hint"><code>{{variable}}</code></div>
-              <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
+            <div class="textarea-shell">
+              <textarea class="form-textarea" id="prompt-content" aria-label="${t('promptContentPlaceholder', 'Prompt')}" placeholder="${t('promptContentPlaceholder', 'Prompt')}">${safeContent}</textarea>
+              <div class="content-meta">
+                <div class="content-vars" id="content-vars" hidden></div>
+                <span class="textarea-token" id="content-token-estimate">~0 tokens</span>
+              </div>
             </div>
           </div>
         </div>
         <p class="form-status" id="form-status" role="alert"></p>
         <div class="modal-footer">
           <div class="modal-footer-left">
-            <button class="btn btn-cancel" type="button" data-gp-press id="modal-cancel">Cancel</button>
-            ${prompt ? '<button class="btn btn-delete" type="button" data-gp-press id="modal-delete">Delete</button>' : ''}
+            <button class="btn btn-cancel" type="button" data-gp-press id="modal-cancel">${t('actionCancel', 'Cancel')}</button>
+            ${prompt ? `<button class="btn btn-delete" type="button" data-gp-press id="modal-delete">${t('actionDelete', 'Delete')}</button>` : ''}
           </div>
           <div class="modal-footer-right">
-            <button class="btn btn-save" type="button" data-gp-press id="modal-save" aria-label="Save" title="Save">${SAVE_ICON}</button>
+            <button class="btn btn-save" type="button" data-gp-press id="modal-save" aria-label="${t('actionSave', 'Save')}" title="${t('actionSave', 'Save')}">${SAVE_ICON}</button>
           </div>
         </div>
       </div>
@@ -351,12 +369,38 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
     showSurface(overlay, 'modal', 'flex');
 
     const titleInput = overlay.querySelector('#prompt-title') as HTMLInputElement | null;
+    const contentShell = overlay.querySelector('.textarea-shell') as HTMLElement | null;
     const contentInput = overlay.querySelector('#prompt-content') as HTMLTextAreaElement | null;
+    contentShell?.addEventListener('mousedown', (event) => {
+      if (event.target !== contentInput) {
+        event.preventDefault();
+        contentInput?.focus({ preventScroll: true });
+      }
+    });
+    const contentVarsEl = overlay.querySelector('#content-vars') as HTMLElement | null;
     const tokenEstimateEl = overlay.querySelector('#content-token-estimate') as HTMLElement | null;
     const saveBtn = overlay.querySelector('#modal-save') as HTMLButtonElement | null;
     const updateContentMeta = () => {
+      const value = contentInput?.value || '';
       if (tokenEstimateEl) {
-        tokenEstimateEl.textContent = `~${estimateTokens(contentInput?.value || '')} tokens`;
+        tokenEstimateEl.textContent = `~${estimateTokens(value)} tokens`;
+      }
+      if (contentVarsEl) {
+        const vars = extractPromptVariables(value);
+        contentVarsEl.replaceChildren();
+        contentVarsEl.hidden = vars.length === 0;
+        for (const name of vars.slice(0, 6)) {
+          const chip = document.createElement('code');
+          chip.className = 'content-var-chip';
+          chip.textContent = `{{${name}}}`;
+          contentVarsEl.appendChild(chip);
+        }
+        if (vars.length > 6) {
+          const more = document.createElement('span');
+          more.className = 'content-var-more';
+          more.textContent = `+${vars.length - 6}`;
+          contentVarsEl.appendChild(more);
+        }
       }
     };
     const updateSaveEnabled = () => {
@@ -405,14 +449,14 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
 
       if (!deleteConfirm) {
         deleteConfirm = true;
-        deleteBtn.textContent = 'Confirm';
-        deleteBtn.setAttribute('aria-label', 'Confirm Delete');
+        deleteBtn.textContent = t('actionConfirm', 'Confirm');
+        deleteBtn.setAttribute('aria-label', t('actionConfirmDelete', 'Confirm Delete'));
         deleteBtn.classList.add('confirming');
         clearDeleteTimer();
         deleteTimer = window.setTimeout(() => {
           deleteConfirm = false;
           deleteTimer = null;
-          deleteBtn.textContent = 'Delete';
+          deleteBtn.textContent = t('actionDelete', 'Delete');
           deleteBtn.removeAttribute('aria-label');
           deleteBtn.classList.remove('confirming');
         }, 2200);
@@ -432,7 +476,7 @@ export function createPromptEditorModal(options: PromptEditorModalOptions): Prom
       } catch {
         if (sessionId !== currentSession) return;
         setBusy(false);
-        status.textContent = 'Could not delete this prompt. Please try again.';
+        status.textContent = t('promptDeleteError', 'Could not delete this prompt. Please try again.');
         updateSaveEnabled();
       }
     });

@@ -13,6 +13,7 @@ import {
   resolveManifestString,
   SUPPORTED_CHROME_LOCALES
 } from '../scripts/package-lib.mjs';
+import { t } from '../src/shared/i18n';
 
 const REPO_ROOT = process.cwd();
 const EXPECTED_LOCALES = ['de', 'en', 'it', 'ja', 'ko', 'pt_BR', 'vi', 'zh_CN', 'zh_TW'];
@@ -221,5 +222,58 @@ test('package-store --firefox builds sanitized AMO-ready package and rejects --g
     assert.equal(backgroundJs.includes('sourceMappingURL'), false);
   } finally {
     await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('all static t() UI keys exist across all 9 locales with consistent $1 placeholders and fallback substitution works', async () => {
+  assert.equal(t('nonexistentKeyForFallback', 'Moved to $1', 'Research'), 'Moved to Research');
+  assert.equal(t('nonexistentKeyForFallback', '$1 -> $2', ['Alpha', 'Beta']), 'Alpha -> Beta');
+
+  async function collectTsFiles(dir: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await collectTsFiles(full)));
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  }
+
+  const tsFiles = await collectTsFiles(resolve(REPO_ROOT, 'src'));
+  const usedKeys = new Set<string>();
+  const keyPattern = /\bt\(\s*['"]([A-Za-z0-9_]+)['"]/g;
+  for (const file of tsFiles) {
+    const text = await readFile(file, 'utf8');
+    let match: RegExpExecArray | null;
+    while ((match = keyPattern.exec(text)) !== null) {
+      usedKeys.add(match[1]);
+    }
+  }
+  assert.ok(usedKeys.size >= 100, `Expected >= 100 UI i18n keys, found ${usedKeys.size}`);
+
+  const localesDir = resolve(REPO_ROOT, 'public/_locales');
+  const enData = JSON.parse(await readFile(resolve(localesDir, 'en/messages.json'), 'utf8')) as Record<
+    string,
+    { message: string }
+  >;
+  const enKeys = Object.keys(enData).sort();
+
+  for (const key of usedKeys) {
+    assert.ok(Object.hasOwn(enData, key), `en/messages.json missing used UI key: ${key}`);
+  }
+
+  for (const locale of EXPECTED_LOCALES) {
+    const data = JSON.parse(await readFile(resolve(localesDir, locale, 'messages.json'), 'utf8')) as Record<
+      string,
+      { message: string }
+    >;
+    assert.deepEqual(Object.keys(data).sort(), enKeys, `${locale}: key set mismatch vs en`);
+    for (const key of enKeys) {
+      const msg = data[key]?.message;
+      assert.ok(typeof msg === 'string' && msg.trim().length > 0, `${locale}: empty message for ${key}`);
+      const enPlaceholders = (enData[key].message.match(/\$\d+/g) ?? []).sort();
+      const locPlaceholders = (msg.match(/\$\d+/g) ?? []).sort();
+      assert.deepEqual(locPlaceholders, enPlaceholders, `${locale}.${key}: placeholder mismatch`);
+    }
   }
 });

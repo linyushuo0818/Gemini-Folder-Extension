@@ -1,23 +1,262 @@
 {
-  "extName": {
-    "message": "Projects & Folders for Gemini™ — Gemini 資料夾分組與提示詞管理",
-    "description": "Extension name in Traditional Chinese."
+  "accountConfirming": {
+    "message": "正在確認你的 Google 帳戶..."
+  },
+  "accountUnavailable": {
+    "message": "無法確認你的 Google 帳戶。"
+  },
+  "actionBack": {
+    "message": "返回"
+  },
+  "actionBackup": {
+    "message": "備份"
+  },
+  "actionCancel": {
+    "message": "取消"
+  },
+  "actionClose": {
+    "message": "關閉"
+  },
+  "actionConfirm": {
+    "message": "確認"
+  },
+  "actionConfirmDelete": {
+    "message": "確認刪除"
+  },
+  "actionDelete": {
+    "message": "刪除"
+  },
+  "actionDone": {
+    "message": "完成"
+  },
+  "actionEdit": {
+    "message": "編輯"
+  },
+  "actionInsert": {
+    "message": "插入"
+  },
+  "actionPin": {
+    "message": "釘選"
+  },
+  "actionReloadGemini": {
+    "message": "重新載入 Gemini"
+  },
+  "actionRename": {
+    "message": "重新命名"
+  },
+  "actionRestore": {
+    "message": "還原"
+  },
+  "actionSave": {
+    "message": "儲存"
+  },
+  "actionSaving": {
+    "message": "正在儲存…"
+  },
+  "actionShare": {
+    "message": "分享"
+  },
+  "actionTryAgain": {
+    "message": "重試"
+  },
+  "actionUndo": {
+    "message": "復原"
+  },
+  "actionUnpin": {
+    "message": "取消釘選"
+  },
+  "chatMenuAria": {
+    "message": "對話選單"
+  },
+  "colorMulticolor": {
+    "message": "多彩"
+  },
+  "createProjectTitle": {
+    "message": "建立專案"
+  },
+  "editProjectTitle": {
+    "message": "編輯專案"
+  },
+  "editPromptTitle": {
+    "message": "編輯提示詞"
   },
   "extDescription": {
     "message": "用彩色專案資料夾整理 Gemini 對話，內建 / 提示詞庫。本地優先隱私儲存，支援可選 Google Drive 跨瀏覽器同步。",
     "description": "Short description in Traditional Chinese."
   },
-  "reviewPromptTitle": {
-    "message": "覺得 Projects for Gemini 好用嗎？",
-    "description": "Heading of the gentle in-app rating prompt."
+  "extName": {
+    "message": "Projects & Folders for Gemini™ — Gemini 資料夾分組與提示詞管理",
+    "description": "Extension name in Traditional Chinese."
+  },
+  "iconStyleDuotone": {
+    "message": "雙色"
+  },
+  "iconStyleOutline": {
+    "message": "線框"
+  },
+  "iconStyleSolid": {
+    "message": "實心"
+  },
+  "legacyDriveBody": {
+    "message": "偵測到 $1 存在舊版 Google Drive 同步資料。請選擇連線前是否將其複製到此帳戶。"
+  },
+  "legacyDriveCopy": {
+    "message": "複製舊資料並連線"
+  },
+  "legacyDriveError": {
+    "message": "無法完成 Google Drive 資料遷移，請重試。"
+  },
+  "legacyDriveSkip": {
+    "message": "不複製直接連線"
+  },
+  "legacyDriveTitle": {
+    "message": "複製舊版 Drive 同步資料？"
+  },
+  "moveToProject": {
+    "message": "移至專案"
+  },
+  "newChatInProject": {
+    "message": "在專案中建立新對話"
+  },
+  "newProject": {
+    "message": "新增專案"
+  },
+  "newPromptTitle": {
+    "message": "新增提示詞"
+  },
+  "noChatsYet": {
+    "message": "尚無對話"
+  },
+  "outlineExpandAll": {
+    "message": "展開全部回覆"
+  },
+  "outlineFoldAll": {
+    "message": "摺疊全部回覆"
+  },
+  "outlineFoldedBadge": {
+    "message": "已摺疊"
+  },
+  "outlineTitle": {
+    "message": "對話目錄"
+  },
+  "outlineToggleAria": {
+    "message": "對話目錄"
+  },
+  "pendingNewChatCancelAria": {
+    "message": "取消在專案中建立新對話"
+  },
+  "pendingNewChatPrefix": {
+    "message": "新對話至"
+  },
+  "prefIconMotion": {
+    "message": "圖示動效"
+  },
+  "prefResponseFolding": {
+    "message": "回覆摺疊"
+  },
+  "projectActionsAria": {
+    "message": "專案操作"
+  },
+  "projectCreatePlaceholder": {
+    "message": "建立"
+  },
+  "projectDeleteChatsRemainHint": {
+    "message": "對話仍會保留在 Gemini 中"
+  },
+  "projectMenuAria": {
+    "message": "專案選單"
+  },
+  "projectNamePlaceholder": {
+    "message": "名稱"
+  },
+  "projectSaveError": {
+    "message": "無法儲存此專案，你的變更仍保留在目前頁面，請重試。"
+  },
+  "projectsHeading": {
+    "message": "專案"
+  },
+  "projectsOptionsAria": {
+    "message": "專案選項"
+  },
+  "projectsUnreadAria": {
+    "message": "專案（有未讀）"
+  },
+  "promptBackToList": {
+    "message": "返回提示詞清單"
+  },
+  "promptContentPlaceholder": {
+    "message": "提示詞內容"
+  },
+  "promptDeleteError": {
+    "message": "無法刪除此提示詞，請重試。"
+  },
+  "promptEmptyLibrary": {
+    "message": "提示詞庫為空，新增你的第一條提示詞吧。"
+  },
+  "promptFillVarsAria": {
+    "message": "填寫提示詞變數"
+  },
+  "promptInsertAria": {
+    "message": "插入提示詞"
+  },
+  "promptInsertRaw": {
+    "message": "原樣插入"
+  },
+  "promptLibraryTitle": {
+    "message": "提示詞庫"
+  },
+  "promptLoadError": {
+    "message": "無法載入提示詞，重新開啟以重試。"
+  },
+  "promptLoading": {
+    "message": "正在載入提示詞..."
+  },
+  "promptNamePlaceholder": {
+    "message": "名稱"
+  },
+  "promptNoMatch": {
+    "message": "沒有相符的提示詞"
+  },
+  "promptRequiredFields": {
+    "message": "請填寫名稱和提示詞內容。"
+  },
+  "promptSaveError": {
+    "message": "無法儲存此提示詞，草稿仍保留在目前頁面，請重試。"
+  },
+  "promptSearchAria": {
+    "message": "搜尋提示詞"
+  },
+  "promptSearchPlaceholder": {
+    "message": "搜尋"
+  },
+  "promptsListAria": {
+    "message": "提示詞"
+  },
+  "promptUnsavedBackdrop": {
+    "message": "有未儲存的變更 — 再次點擊外部以捨棄。"
+  },
+  "promptUnsavedButton": {
+    "message": "有未儲存的變更 — 再次點擊以捨棄。"
+  },
+  "promptUnsavedEsc": {
+    "message": "有未儲存的變更 — 再按一次 Esc 捨棄。"
+  },
+  "removeFromProjectNamed": {
+    "message": "從 $1 中移出"
+  },
+  "responseFoldCollapse": {
+    "message": "摺疊回覆"
+  },
+  "responseFoldExpand": {
+    "message": "展開回覆"
   },
   "reviewPromptBody": {
     "message": "如果它幫你更順手地整理 Gemini 對話，歡迎到商店留個評分；有建議或遇到問題也可以直接回報。",
     "description": "Body copy of the gentle in-app rating prompt."
   },
-  "reviewPromptRateCta": {
-    "message": "好用，去評分",
-    "description": "Primary CTA button opening the extension store reviews page."
+  "reviewPromptCloseAria": {
+    "message": "關閉提示",
+    "description": "Accessible label for closing the rating prompt."
   },
   "reviewPromptFeedbackCta": {
     "message": "提供建議 / 回報",
@@ -27,8 +266,105 @@
     "message": "不再提示",
     "description": "Link button to permanently dismiss the rating prompt."
   },
-  "reviewPromptCloseAria": {
-    "message": "關閉提示",
-    "description": "Accessible label for closing the rating prompt."
+  "reviewPromptRateCta": {
+    "message": "好用，去評分",
+    "description": "Primary CTA button opening the extension store reviews page."
+  },
+  "reviewPromptTitle": {
+    "message": "覺得 Projects for Gemini 好用嗎？",
+    "description": "Heading of the gentle in-app rating prompt."
+  },
+  "syncConnect": {
+    "message": "連線"
+  },
+  "syncConnecting": {
+    "message": "正在連線…"
+  },
+  "syncDisconnect": {
+    "message": "中斷連線"
+  },
+  "syncErrorGeneric": {
+    "message": "Google Drive 同步發生錯誤"
+  },
+  "syncHelpAria": {
+    "message": "關於 Google Drive 同步"
+  },
+  "syncHelpDisabled": {
+    "message": "透過隱藏的應用程式專屬 Drive 資料夾跨瀏覽器（Chrome、Aside、Edge、Brave）同步。絕不存取你的一般 Drive 檔案。預設關閉。"
+  },
+  "syncHelpEnabled": {
+    "message": "正透過隱藏的應用程式專屬 Drive 資料夾同步。在其他裝置上也連線即可 — 約每 15 秒自動同步，或隨時點擊「立即同步」。"
+  },
+  "syncNow": {
+    "message": "立即同步"
+  },
+  "syncReconnect": {
+    "message": "重新連線"
+  },
+  "syncReconnecting": {
+    "message": "正在重新連線…"
+  },
+  "syncSessionExpired": {
+    "message": "Google Drive 工作階段已過期，點擊重新連線。"
+  },
+  "syncStatusError": {
+    "message": "錯誤"
+  },
+  "syncStatusReconnectNeeded": {
+    "message": "需要重新連線"
+  },
+  "syncStatusSynced": {
+    "message": "已同步"
+  },
+  "syncStatusSyncing": {
+    "message": "同步中…"
+  },
+  "syncStatusUnavailable": {
+    "message": "無法使用"
+  },
+  "toastAddedToProject": {
+    "message": "已加入 $1"
+  },
+  "toastBackupFailed": {
+    "message": "備份失敗，請重試。"
+  },
+  "toastChatAlreadyMoved": {
+    "message": "對話已移至別處"
+  },
+  "toastMovedToProject": {
+    "message": "已移至 $1"
+  },
+  "toastMoveFailed": {
+    "message": "無法移動對話，請重試。"
+  },
+  "toastProjectCreated": {
+    "message": "已建立專案"
+  },
+  "toastProjectCreatedMoveFailed": {
+    "message": "已建立專案，但無法移動對話，請重試。"
+  },
+  "toastProjectDeleted": {
+    "message": "專案已刪除 — 對話仍保留在 Gemini 中"
+  },
+  "toastProjectPinFailed": {
+    "message": "無法更新專案釘選狀態，請重試。"
+  },
+  "toastProjectPinned": {
+    "message": "專案已釘選"
+  },
+  "toastProjectSaved": {
+    "message": "專案已儲存"
+  },
+  "toastProjectUnpinned": {
+    "message": "已取消釘選"
+  },
+  "toastRemovedFromProject": {
+    "message": "已從專案中移出"
+  },
+  "toastSyncedWithDrive": {
+    "message": "已與 Google Drive 同步"
+  },
+  "untitledChat": {
+    "message": "未命名對話"
   }
 }
